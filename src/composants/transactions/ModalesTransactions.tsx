@@ -40,6 +40,11 @@ import {
   ModaleRecuVenteComptoir,
   ModaleSaisieParLots,
 } from './ModalesLotsEtRecurrence';
+import {
+  ModaleDepotBancaire,
+  ModaleRemboursementClient,
+  ModaleTacheInterne,
+} from './ModalesComplementaires';
 
 export function ModalesCreationRapide() {
   const { quickModal, definirModaleRapide } = utiliserMagasinApplication();
@@ -48,14 +53,28 @@ export function ModalesCreationRapide() {
 
   return (
     <>
-      {(quickModal === 'invoice' || quickModal === 'quote') && (
+      {(quickModal === 'invoice' ||
+        quickModal === 'quote' ||
+        quickModal === 'prefacture' ||
+        quickModal === 'customer_order') && (
         <ModaleEditeurVente
-          docType={quickModal === 'quote' ? 'devis' : 'facture'}
+          docType={
+            quickModal === 'quote'
+              ? 'devis'
+              : quickModal === 'prefacture'
+                ? 'prefacture'
+                : quickModal === 'customer_order'
+                  ? 'commande'
+                  : 'facture'
+          }
           onClose={() => definirModaleRapide(null)}
         />
       )}
       {quickModal === 'payment_in' && (
         <ModaleEncaissementClient onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'customer_refund' && (
+        <ModaleRemboursementClient onClose={() => definirModaleRapide(null)} />
       )}
       {(quickModal === 'expense' || quickModal === 'bill') && (
         <ModaleEditeurAchat
@@ -68,10 +87,12 @@ export function ModalesCreationRapide() {
       {quickModal === 'product' && <ModaleNouveauProduit onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'journal' && <ModaleEcritureManuelle onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'transfer' && <ModaleVirementBancaire onClose={() => definirModaleRapide(null)} />}
+      {quickModal === 'bank_deposit' && <ModaleDepotBancaire onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'sales_receipt' && <ModaleRecuVenteComptoir onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'purchase_order' && <ModaleBonCommande onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'batch_entry' && <ModaleSaisieParLots onClose={() => definirModaleRapide(null)} />}
       {quickModal === 'recurring_tpl' && <ModaleModeleRecurrent onClose={() => definirModaleRapide(null)} />}
+      {quickModal === 'internal_task' && <ModaleTacheInterne onClose={() => definirModaleRapide(null)} />}
     </>
   );
 }
@@ -237,6 +258,7 @@ export function ModaleEditeurVente({
 
   const prefixes: Record<TypeDocumentVente, string> = {
     facture: entreprise.settings.invoicePrefix,
+    prefacture: 'PRF',
     devis: entreprise.settings.quotePrefix,
     commande: 'CMD',
     note_credit: 'NCR',
@@ -351,6 +373,7 @@ export function ModaleEditeurVente({
                 className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="facture">Facture</option>
+                <option value="prefacture">Préfacture / Proforma</option>
                 <option value="devis">Devis / Estimation</option>
                 <option value="commande">Bon de commande</option>
                 <option value="note_credit">Note de crédit</option>
@@ -727,7 +750,17 @@ export function ModaleEditeurVente({
                 </div>
                 <div className="text-right">
                   <div className="font-display font-bold text-sm text-emerald-700 uppercase">
-                    {typeDoc === 'devis' ? 'Devis' : typeDoc === 'note_credit' ? 'Note de crédit' : 'Facture'}
+                    {typeDoc === 'devis'
+                      ? 'Devis'
+                      : typeDoc === 'prefacture'
+                        ? 'Préfacture'
+                        : typeDoc === 'commande'
+                          ? 'Bon de commande'
+                          : typeDoc === 'note_credit'
+                            ? 'Note de crédit'
+                            : typeDoc === 'recu_vente'
+                              ? 'Reçu de vente'
+                              : 'Facture'}
                   </div>
                   <div className="font-mono font-semibold text-xs">{numeroDoc}</div>
                   <div className="text-[10px] text-slate-500">Date : {formaterDateFr(date)}</div>
@@ -1013,6 +1046,7 @@ export function ModaleEditeurAchat({
   const { obtenirEntrepriseActive, enregistrerDocumentAchat, ajouterPieceJointe, afficherNotification } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
 
+  const [typeDoc, setTypeDoc] = useState<TypeDocumentAchat>(docType);
   const [fournisseurId, setFournisseurId] = useState(entreprise.vendors[0]?.id || '');
   const [date, setDate] = useState('2026-11-22');
   const [echeance, setEcheance] = useState('2026-12-22');
@@ -1071,14 +1105,14 @@ export function ModaleEditeurAchat({
 
     const doc: DocumentAchat = {
       id: identifiantSuivantMoteur('pur'),
-      type: docType,
-      number: `${docType === 'depense' ? 'DEP' : 'FFR'}-2026-${String(entreprise.purchaseDocuments.length + 1).padStart(4, '0')}`,
+      type: typeDoc,
+      number: `${typeDoc === 'depense' ? 'DEP' : typeDoc === 'avoir_fournisseur' ? 'AVF' : 'FFR'}-2026-${String(entreprise.purchaseDocuments.length + 1).padStart(4, '0')}`,
       vendorId: fournisseurId,
       date,
       dueDate: echeance,
       currency: devise,
       exchangeRate: taux,
-      bankAccountId: docType === 'depense' ? compteBancaireId : undefined,
+      bankAccountId: typeDoc === 'depense' ? compteBancaireId : undefined,
       lines: [
         {
           id: identifiantSuivantMoteur('pl'),
@@ -1097,8 +1131,8 @@ export function ModaleEditeurAchat({
       taxTotalCents: calc.taxCents,
       withholdingCents: calc.withholdingCents,
       totalCents: calc.totalCents,
-      paidCents: docType === 'depense' ? calc.totalCents : 0,
-      status: docType === 'depense' ? 'payée' : 'approuvée',
+      paidCents: typeDoc === 'depense' ? calc.totalCents : 0,
+      status: typeDoc === 'depense' ? 'payée' : 'approuvée',
       isBillableToCustomer: estRefacturable,
       billableCustomerId: estRefacturable ? clientRefacturableId : undefined,
       createdAt: new Date().toISOString(),
@@ -1114,11 +1148,30 @@ export function ModaleEditeurAchat({
     <Modale
       open={true}
       onClose={onClose}
-      title={docType === 'depense' ? 'Nouvelle dépense rapide' : 'Nouvelle facture fournisseur'}
+      title={
+        typeDoc === 'depense'
+          ? 'Nouvelle dépense rapide'
+          : typeDoc === 'avoir_fournisseur'
+            ? 'Nouvel avoir fournisseur / crédit carte'
+            : 'Nouvelle facture fournisseur'
+      }
       subtitle="Capture de reçu avec pré-remplissage simulé et comptabilisation immédiate."
       maxWidthClass="max-w-2xl"
     >
       <form onSubmit={gererSoumission} className="space-y-4">
+        {docType !== 'depense' && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-500">Type de pièce :</span>
+            <select
+              value={typeDoc}
+              onChange={(e) => setTypeDoc(e.target.value as TypeDocumentAchat)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold"
+            >
+              <option value="facture_fournisseur">Facture fournisseur</option>
+              <option value="avoir_fournisseur">Avoir fournisseur / Crédit sur carte</option>
+            </select>
+          </div>
+        )}
         {/* Zone capture de reçu */}
         <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-xl p-4 text-center cursor-pointer transition-colors bg-slate-50/70 dark:bg-slate-950/60">
           <input
@@ -1186,7 +1239,7 @@ export function ModaleEditeurAchat({
               className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
-          {docType === 'depense' ? (
+          {typeDoc === 'depense' ? (
             <div>
               <label className="block text-xs font-semibold mb-1">Payé par</label>
               <select

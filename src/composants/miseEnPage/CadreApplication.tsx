@@ -13,6 +13,7 @@ import {
   Briefcase,
   Building2,
   Calculator,
+  CheckSquare,
   ChevronDown,
   CircleHelp,
   Clock,
@@ -35,6 +36,7 @@ import {
   Plus,
   Receipt,
   Repeat,
+  RotateCcw,
   Search,
   Settings,
   ShieldCheck,
@@ -630,13 +632,16 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 </button>
 
                 {menuNouveauOuvert && (
-                  <div className="absolute left-0 mt-1.5 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40 grid grid-cols-1 gap-0.5">
+                  <div className="absolute left-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40 grid grid-cols-1 gap-0.5">
                     {(
                       [
                         ['invoice', FR.creationRapide.facture, FileText],
-                        ['sales_receipt', FR.creationRapide.recuVente, Receipt],
+                        ['prefacture', FR.creationRapide.prefacture, FileText],
                         ['quote', FR.creationRapide.devis, BookOpen],
+                        ['customer_order', FR.creationRapide.commandeClient, ShoppingCart],
+                        ['sales_receipt', FR.creationRapide.recuVente, Receipt],
                         ['payment_in', FR.creationRapide.encaissement, Coins],
+                        ['customer_refund', FR.creationRapide.remboursementClient, RotateCcw],
                         ['expense', FR.creationRapide.depense, Receipt],
                         ['bill', FR.creationRapide.factureFournisseur, FileText],
                         ['purchase_order', FR.creationRapide.bonCommande, ShoppingCart],
@@ -647,6 +652,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         ['product', FR.creationRapide.produit, Grid2x2],
                         ['journal', FR.creationRapide.ecriture, Calculator],
                         ['transfer', FR.creationRapide.virement, ArrowLeftRight],
+                        ['bank_deposit', FR.creationRapide.depotBancaire, Landmark],
+                        ['internal_task', FR.creationRapide.tacheInterne, CheckSquare],
                       ] as const
                     ).map(([cle, libelle, Icone]) => (
                       <button

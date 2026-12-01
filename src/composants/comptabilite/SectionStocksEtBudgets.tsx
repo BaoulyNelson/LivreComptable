@@ -50,8 +50,55 @@ export function PanneauBudgetsEtPrevisionnel({
   const [saisieBudgetAnnuel, setSaisieBudgetAnnuel] = useState('600000');
   const [budgetEnEdition, setBudgetEnEdition] = useState<LigneBudget | null>(null);
   const [valeursMensuelles, setValeursMensuelles] = useState<string[]>([]);
+  const [scenario, setScenario] = useState<'optimiste' | 'realiste' | 'prudent' | 'personnalise'>('realiste');
+  const [deltaRevenusPct, setDeltaRevenusPct] = useState<number>(10);
+  const [deltaChargesPct, setDeltaChargesPct] = useState<number>(4);
+  const [tauxEncaissementPct, setTauxEncaissementPct] = useState<number>(92);
 
   const prevision = useMemo(() => calculerPrevisionTresorerie90Jours(entreprise, '2026-11-22'), [entreprise]);
+
+  const simulation12Mois = useMemo(() => {
+    let revenusBaseCentimes = 0;
+    let chargesBaseCentimes = 0;
+    entreprise.accounts.forEach((acc) => {
+      const val = ytdActualByAccount.get(acc.id) || 0;
+      if (acc.nature === 'produits') revenusBaseCentimes += val;
+      if (acc.nature === 'charges') chargesBaseCentimes += val;
+    });
+    // Annualisation sur 12 mois si la base YTD est issue de la période en cours (~2 mois) ou plancher démo
+    const revenusAnnuelsBase = Math.max(revenusBaseCentimes * 3, versCentimes(2_400_000));
+    const chargesAnnuellesBase = Math.max(chargesBaseCentimes * 3, versCentimes(1_650_000));
+
+    const revenusProjetes = Math.round(revenusAnnuelsBase * (1 + deltaRevenusPct / 100));
+    const chargesProjetees = Math.round(chargesAnnuellesBase * (1 + deltaChargesPct / 100));
+    const resultatNetProjete = revenusProjetes - chargesProjetees;
+    const encaissementsProjetes = Math.round(revenusProjetes * (tauxEncaissementPct / 100));
+    const tresorerieFin12M = prevision.currentCashCents + encaissementsProjetes - chargesProjetees;
+
+    return {
+      revenusProjetes,
+      chargesProjetees,
+      resultatNetProjete,
+      tresorerieFin12M,
+    };
+  }, [entreprise.accounts, ytdActualByAccount, deltaRevenusPct, deltaChargesPct, tauxEncaissementPct, prevision.currentCashCents]);
+
+  const appliquerPresetScenario = (preset: 'optimiste' | 'realiste' | 'prudent') => {
+    setScenario(preset);
+    if (preset === 'optimiste') {
+      setDeltaRevenusPct(25);
+      setDeltaChargesPct(5);
+      setTauxEncaissementPct(96);
+    } else if (preset === 'realiste') {
+      setDeltaRevenusPct(10);
+      setDeltaChargesPct(4);
+      setTauxEncaissementPct(92);
+    } else {
+      setDeltaRevenusPct(-8);
+      setDeltaChargesPct(8);
+      setTauxEncaissementPct(82);
+    }
+  };
 
   const gererAjoutLigneBudget = (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,6 +171,129 @@ export function PanneauBudgetsEtPrevisionnel({
               ))}
             </tbody>
           </table>
+        </div>
+      </Carte>
+
+      {/* Simulateur de prévisions « What-If » (12 mois) */}
+      <Carte
+        title="Simulateur de prévisions « What-If » (12 mois)"
+        subtitle="Testez des hypothèses de croissance, d'inflation des charges et de vitesse d'encaissement client"
+        action={
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['optimiste', 'Optimiste'],
+                ['realiste', 'Réaliste'],
+                ['prudent', 'Prudent'],
+              ] as const
+            ).map(([cle, libelle]) => (
+              <button
+                key={cle}
+                type="button"
+                onClick={() => appliquerPresetScenario(cle)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold border cursor-pointer ${
+                  scenario === cle
+                    ? 'bg-emerald-600 text-white border-transparent'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {libelle}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+          <div className="lg:col-span-5 space-y-3">
+            <div>
+              <div className="flex justify-between font-semibold mb-1">
+                <span>Variation du chiffre d'affaires</span>
+                <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                  {deltaRevenusPct >= 0 ? '+' : ''}{deltaRevenusPct} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-30}
+                max={60}
+                value={deltaRevenusPct}
+                onChange={(e) => {
+                  setScenario('personnalise');
+                  setDeltaRevenusPct(Number(e.target.value));
+                }}
+                className="w-full accent-emerald-600"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between font-semibold mb-1">
+                <span>Évolution des charges d'exploitation</span>
+                <span className="font-mono text-amber-700 dark:text-amber-400">
+                  {deltaChargesPct >= 0 ? '+' : ''}{deltaChargesPct} %
+                </span>
+              </div>
+              <input
+                type="range"
+                min={-25}
+                max={40}
+                value={deltaChargesPct}
+                onChange={(e) => {
+                  setScenario('personnalise');
+                  setDeltaChargesPct(Number(e.target.value));
+                }}
+                className="w-full accent-emerald-600"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between font-semibold mb-1">
+                <span>Taux d'encaissement sur ventes</span>
+                <span className="font-mono">{tauxEncaissementPct} %</span>
+              </div>
+              <input
+                type="range"
+                min={70}
+                max={100}
+                value={tauxEncaissementPct}
+                onChange={(e) => {
+                  setScenario('personnalise');
+                  setTauxEncaissementPct(Number(e.target.value));
+                }}
+                className="w-full accent-emerald-600"
+              />
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">CA projeté (12m)</div>
+              <div className="mt-1 font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
+                {formaterMontant(simulation12Mois.revenusProjetes, 'HTG')}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Charges projetées</div>
+              <div className="mt-1 font-mono font-bold text-sm text-red-600 dark:text-red-400">
+                {formaterMontant(simulation12Mois.chargesProjetees, 'HTG')}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Résultat net simulé</div>
+              <div
+                className={`mt-1 font-mono font-bold text-sm ${
+                  simulation12Mois.resultatNetProjete >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-600'
+                }`}
+              >
+                {formaterMontant(simulation12Mois.resultatNetProjete, 'HTG')}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-300">Trésorerie fin 12m</div>
+              <div className="mt-1 font-mono font-bold text-sm text-emerald-700 dark:text-emerald-400">
+                {formaterMontant(simulation12Mois.tresorerieFin12M, 'HTG')}
+              </div>
+            </div>
+          </div>
         </div>
       </Carte>
 

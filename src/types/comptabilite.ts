@@ -64,7 +64,10 @@ export type TypeSourceEcriture =
   | 'declaration_taxe'
   | 'ecriture_manuelle'
   | 'reevaluation_change'
-  | 'extourne';
+  | 'extourne'
+  | 'remboursement_client'
+  | 'remboursement_fournisseur'
+  | 'depot_bancaire';
 
 export interface LigneEcriture {
   id: string;
@@ -231,6 +234,7 @@ export interface MouvementStock {
 
 export type TypeDocumentVente =
   | 'devis'
+  | 'prefacture'
   | 'commande'
   | 'facture'
   | 'note_credit'
@@ -1139,6 +1143,68 @@ export interface DossierEntreprise {
   exchangeRates: TauxChange[];
   accountantChecklist: TacheRevisionComptable[];
   accountantComments: CommentaireComptable[];
+  crmOpportunities?: OpportuniteCrm[];
+  crmContracts?: ContratClient[];
+  customerReviews?: AvisClient[];
+  internalTasks?: TacheInterne[];
+}
+
+export interface OpportuniteCrm {
+  id: string;
+  code: string;
+  title: string;
+  customerId?: string;
+  prospectName: string;
+  prospectEmail?: string;
+  prospectPhone?: string;
+  stage: 'prospect' | 'qualification' | 'offre_envoyee' | 'negociation' | 'gagnee' | 'perdue';
+  estimatedAmountCents: number;
+  currency: CodeDevise;
+  probabilityPercent: number;
+  expectedCloseDate: string;
+  notes?: string;
+  convertedDocId?: string;
+  createdAt: string;
+}
+
+export interface ContratClient {
+  id: string;
+  number: string;
+  title: string;
+  customerId: string;
+  startDate: string;
+  endDate: string;
+  valueCents: number;
+  currency: CodeDevise;
+  billingFrequency: 'mensuel' | 'trimestriel' | 'annuel' | 'ponctuel';
+  autoRenew: boolean;
+  status: 'actif' | 'a_renouveler' | 'expire' | 'resilie';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface AvisClient {
+  id: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
+  source: 'portail' | 'manuel' | 'courriel';
+  date: string;
+  isPublished: boolean;
+}
+
+export interface TacheInterne {
+  id: string;
+  title: string;
+  description?: string;
+  priority: 'basse' | 'normale' | 'haute';
+  dueDate: string;
+  assigneeName: string;
+  linkedType?: 'client' | 'projet' | 'facture' | 'general';
+  linkedLabel?: string;
+  status: 'à_faire' | 'en_cours' | 'terminée';
+  createdAt: string;
 }
 
 export type RouteApplication =

@@ -32,6 +32,7 @@ type ActionsBanqueEtTaxes = Pick<
   | 'finaliserRapprochement'
   | 'rouvrirRapprochement'
   | 'creerVirementBancaire'
+  | 'comptabiliserDepotBancaire'
   | 'importerTransactionsBancaires'
   | 'emettreCheque'
   | 'ventilerTransactionBancaire'
@@ -479,6 +480,143 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         return { ok: true };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+
+    comptabiliserDepotBancaire: ({ targetBankAccountId, date, memo, items }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const banqueCible = entreprise.bankAccounts.find((b) => b.id === targetBankAccountId);
+      if (!banqueCible) return { ok: false, error: 'Compte bancaire destinataire introuvable.' };
+
+      const lignesValides = items.filter((it) => it.sourceAccountId && it.amountCents > 0);
+      if (lignesValides.length === 0) {
+        return { ok: false, error: 'Ajoutez au moins une ligne de remise avec un montant > 0.' };
+      }
+
+      const taux =
+        entreprise.exchangeRates.find((r) => r.currency === banqueCible.currency)?.rateToBase || 1;
+      const totalForeignCents = lignesValides.reduce((s, it) => s + it.amountCents, 0);
+      const totalBaseCents = convertirCentimesVersBase(totalForeignCents, taux);
+      const compteBanqueGl =
+        entreprise.accounts.find((a) => a.id === banqueCible.glAccountId) || entreprise.accounts[0];
+
+      const lignesCredit: LigneEcriture[] = lignesValides.map((it) => {
+        const acc = entreprise.accounts.find((a) => a.id === it.sourceAccountId) || entreprise.accounts[0];
+        return {
+          id: identifiantSuivantMoteur('jl'),
+          accountId: acc.id,
+          accountCode: acc.code,
+          accountName: acc.name,
+          description: it.description || 'Remise en dépôt groupé',
+          debitCents: 0,
+          creditCents: convertirCentimesVersBase(it.amountCents, taux),
+          currency: banqueCible.currency,
+        };
+      });
+
+      // Ajustement éventuel d'arrondi multi-devises pour équilibre exact Débit === Crédit
+      const sumCredit = lignesCredit.reduce((s, l) => s + l.creditCents, 0);
+      if (sumCredit !== totalBaseCents && lignesCredit.length > 0) {
+        lignesCredit[0] = {
+          ...lignesCredit[0],
+          creditCents: lignesCredit[0].creditCents + (totalBaseCents - sumCredit),
+        };
+      }
+
+      const ref = `DEP-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`;
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `BQ-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date,
+          journal: 'BQ',
+          reference: ref,
+          memo: memo || `Dépôt bancaire groupé (${lignesValides.length} remise(s))`,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteBanqueGl.id,
+              accountCode: compteBanqueGl.code,
+              accountName: compteBanqueGl.name,
+              description: memo || `Dépôt groupé sur ${banqueCible.name}`,
+              debitCents: totalBaseCents,
+              creditCents: 0,
+              currency: banqueCible.currency,
+            },
+            ...lignesCredit,
+          ],
+          sourceType: 'depot_bancaire',
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+
+        const txsSup: TransactionBancaire[] = [
+          {
+            id: identifiantSuivantMoteur('bt'),
+            bankAccountId: banqueCible.id,
+            date,
+            description: memo || `Dépôt bancaire groupé (${lignesValides.length} effets)`,
+            payeeName: 'Remise groupée',
+            amountCents: totalForeignCents,
+            currency: banqueCible.currency,
+            status: 'catégorisée',
+            journalEntryId: je.id,
+            reference: ref,
+          },
+        ];
+
+        // Si une ligne source correspond à un autre compte de trésorerie (ex. Caisse 1130), tracer la sortie
+        lignesValides.forEach((it) => {
+          const sourceBank = entreprise.bankAccounts.find(
+            (b) => b.glAccountId === it.sourceAccountId && b.id !== banqueCible.id
+          );
+          if (sourceBank) {
+            txsSup.push({
+              id: identifiantSuivantMoteur('bt'),
+              bankAccountId: sourceBank.id,
+              date,
+              description: `Remise vers ${banqueCible.name} (${ref})`,
+              payeeName: banqueCible.name,
+              amountCents: -it.amountCents,
+              currency: sourceBank.currency,
+              status: 'catégorisée',
+              journalEntryId: je.id,
+              reference: ref,
+            });
+          }
+        });
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          bankTransactions: [...txsSup, ...comp.bankTransactions],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'création',
+              'Dépôt bancaire groupé',
+              je.id,
+              ref,
+              `${banqueCible.name} · ${lignesValides.length} lignes`
+            )
+          ),
+        }), true);
+
+        etat.afficherNotification({
+          title: `Dépôt groupé ${ref} comptabilisé`,
+          description: `${lignesValides.length} remise(s) portée(s) au crédit du compte.`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        etat.afficherNotification({
+          title: 'Dépôt refusé',
+          description: msg,
+          variant: 'erreur',
+        });
+        return { ok: false, error: msg };
       }
     },
 

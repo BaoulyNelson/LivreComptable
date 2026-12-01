@@ -23,6 +23,7 @@ import type { VueRapportEnregistree } from '../types/comptabilite';
 import {
   exporterVersCsv,
   exporterVersExcel,
+  genererPdfRapportGestion,
   genererPdfRapportSimple,
 } from '../utilitaires/exportations';
 import { formaterDateFr, formaterMontant } from '../utilitaires/monnaie';
@@ -36,6 +37,7 @@ export function PageRapports() {
     enregistrerVueRapport,
     supprimerVueRapport,
     afficherNotification,
+    currentUserName,
   } = utiliserMagasinApplication();
   const company = obtenirEntrepriseActive();
   const tab = activeSubTab || 'resultat';
@@ -179,6 +181,21 @@ export function PageRapports() {
             </BoutonSecondaire>
             <BoutonSecondaire onClick={() => handleExportCurrent('pdf')}>
               <Printer className="w-3.5 h-3.5" /> PDF A4
+            </BoutonSecondaire>
+            <BoutonSecondaire
+              onClick={() =>
+                genererPdfRapportGestion({
+                  company: company.settings,
+                  authorName: currentUserName,
+                  startDate,
+                  endDate,
+                  pnl,
+                  balanceSheet,
+                  cashFlow,
+                })
+              }
+            >
+              <Printer className="w-3.5 h-3.5" /> Dossier gestion PDF
             </BoutonSecondaire>
             <BoutonPrincipal
               onClick={() =>

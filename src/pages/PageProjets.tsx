@@ -3,7 +3,7 @@
 // ============================================================================
 
 import React, { useEffect, useState } from 'react';
-import { Clock, Pause, Play } from 'lucide-react';
+import { Clock, Pause, Play, Plus, Trash2 } from 'lucide-react';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -20,7 +20,13 @@ import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
 
 export function PageProjets() {
-  const { obtenirEntrepriseActive, enregistrerTempsPasse } = utiliserMagasinApplication();
+  const {
+    obtenirEntrepriseActive,
+    enregistrerTempsPasse,
+    basculerStatutTacheInterne,
+    supprimerTacheInterne,
+    definirModaleRapide,
+  } = utiliserMagasinApplication();
   const company = obtenirEntrepriseActive();
 
   const [timerRunning, setTimerRunning] = useState(false);
@@ -149,6 +155,58 @@ export function PageProjets() {
           { key: 'st', header: 'Statut', render: (t) => <BadgeStatut status={t.isBilled ? 'payée' : 'à_catégoriser'} /> },
         ]}
       />
+
+      {/* Tâches internes d'équipe */}
+      <Carte
+        title="Tâches internes d'équipe"
+        subtitle="Suivi des échéances comptables, fiscales et relances commerciales"
+        action={
+          <BoutonPrincipal onClick={() => definirModaleRapide('internal_task')}>
+            <Plus className="w-3.5 h-3.5" /> Nouvelle tâche
+          </BoutonPrincipal>
+        }
+      >
+        {(company.internalTasks || []).length === 0 ? (
+          <div className="py-6 text-center text-xs text-slate-500">
+            Aucune tâche interne planifiée.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+            {(company.internalTasks || []).map((t) => (
+              <div key={t.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className={`font-semibold ${t.status === 'terminée' ? 'line-through text-slate-400' : ''}`}>
+                    {t.title}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Responsable : {t.assigneeName} · Échéance : {formaterDateFr(t.dueDate)}
+                    {t.description ? ` · ${t.description}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <BadgeStatut status={t.priority} />
+                  <button
+                    type="button"
+                    onClick={() => basculerStatutTacheInterne(t.id)}
+                    className="cursor-pointer"
+                    title="Cliquer pour changer le statut"
+                  >
+                    <BadgeStatut status={t.status} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => supprimerTacheInterne(t.id)}
+                    className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                    aria-label="Supprimer la tâche"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Carte>
     </div>
   );
 }

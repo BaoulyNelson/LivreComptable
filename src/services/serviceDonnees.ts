@@ -197,6 +197,10 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
       expenseClaims: comp.expenseClaims || [],
       savedReports: comp.savedReports || [],
       invitations: comp.invitations || [],
+      crmOpportunities: comp.crmOpportunities || [],
+      crmContracts: comp.crmContracts || [],
+      customerReviews: comp.customerReviews || [],
+      internalTasks: comp.internalTasks || [],
     };
   }
 

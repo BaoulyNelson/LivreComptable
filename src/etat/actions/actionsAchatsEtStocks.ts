@@ -44,6 +44,7 @@ type ActionsAchatsEtStocks = Pick<
   | 'comptabiliserAjustementStockMulti'
   | 'assemblerKitProduit'
   | 'comptabiliserLotDepenses'
+  | 'encaisserRemboursementFournisseur'
 >;
 
 export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): ActionsAchatsEtStocks {
@@ -790,6 +791,131 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         creees += 1;
       }
       return { ok: true, created: creees };
+    },
+
+    encaisserRemboursementFournisseur: ({
+      vendorCreditId,
+      bankAccountId,
+      date,
+      amountCents,
+      reference,
+    }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const avoir = entreprise.purchaseDocuments.find(
+        (d) => d.id === vendorCreditId && d.type === 'avoir_fournisseur'
+      );
+      const banque = entreprise.bankAccounts.find((b) => b.id === bankAccountId);
+      if (!avoir || !banque) {
+        return { ok: false, error: 'Avoir fournisseur ou compte bancaire introuvable.' };
+      }
+      const fournisseur = entreprise.vendors.find((v) => v.id === avoir.vendorId);
+      const dispo = Math.max(0, avoir.totalCents - (avoir.withholdingCents || 0) - avoir.paidCents);
+      if (amountCents <= 0 || amountCents > dispo) {
+        return { ok: false, error: "Montant invalide par rapport au solde de l'avoir." };
+      }
+
+      const taux =
+        entreprise.exchangeRates.find((r) => r.currency === avoir.currency)?.rateToBase || 1;
+      const montantBase = convertirCentimesVersBase(amountCents, taux);
+      const compteBanqueGl =
+        entreprise.accounts.find((a) => a.id === banque.glAccountId) || entreprise.accounts[0];
+      const compteFourn =
+        entreprise.accounts.find((a) => a.code === '2100') || entreprise.accounts[0];
+
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `BQ-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date,
+          journal: 'BQ',
+          reference: reference || `RMB-FRN-${avoir.number}`,
+          memo: `Remboursement / Crédit carte fournisseur ${avoir.number} — ${fournisseur?.name || ''}`,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteBanqueGl.id,
+              accountCode: compteBanqueGl.code,
+              accountName: compteBanqueGl.name,
+              description: `Encaissement remboursement ${avoir.number}`,
+              debitCents: montantBase,
+              creditCents: 0,
+              currency: banque.currency,
+            },
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteFourn.id,
+              accountCode: compteFourn.code,
+              accountName: compteFourn.name,
+              description: `Apurement avoir fournisseur ${avoir.number}`,
+              debitCents: 0,
+              creditCents: montantBase,
+              currency: avoir.currency,
+              contactId: avoir.vendorId,
+            },
+          ],
+          sourceType: 'remboursement_fournisseur',
+          sourceId: avoir.id,
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          purchaseDocuments: comp.purchaseDocuments.map((d) => {
+            if (d.id !== avoir.id) return d;
+            const nouveauPaye = d.paidCents + amountCents;
+            const solde = nouveauPaye >= d.totalCents - (d.withholdingCents || 0);
+            return {
+              ...d,
+              paidCents: nouveauPaye,
+              status: solde ? 'payée' : 'partiellement_payée',
+            };
+          }),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          bankTransactions: [
+            {
+              id: identifiantSuivantMoteur('bt'),
+              bankAccountId: banque.id,
+              date,
+              description: `Crédit/Remboursement ${avoir.number} — ${fournisseur?.name || 'Fournisseur'}`,
+              payeeName: fournisseur?.name || 'Fournisseur',
+              amountCents,
+              currency: banque.currency,
+              status: 'catégorisée',
+              matchedDocId: avoir.id,
+              categoryAccountId: compteFourn.id,
+              journalEntryId: je.id,
+              reference: reference || avoir.number,
+            },
+            ...comp.bankTransactions,
+          ],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'validation',
+              'Remboursement fournisseur',
+              avoir.id,
+              avoir.number,
+              `${montantBase} cts`
+            )
+          ),
+        }), true);
+
+        etat.afficherNotification({
+          title: `Remboursement fournisseur ${avoir.number} encaissé`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        etat.afficherNotification({
+          title: 'Encaissement refusé',
+          description: msg,
+          variant: 'erreur',
+        });
+        return { ok: false, error: msg };
+      }
     },
   };
 }

@@ -29,6 +29,7 @@ export function PageDepenses() {
     definirModaleRapide,
     approuverDocumentAchat,
     enregistrerPaiementFournisseur,
+    encaisserRemboursementFournisseur,
     receptionnerBonCommande,
     convertirBonCommandeEnFacture,
   } = utiliserMagasinApplication();
@@ -36,6 +37,7 @@ export function PageDepenses() {
   const company = obtenirEntrepriseActive();
   const tab = activeSubTab || 'depenses';
   const [payingBill, setPayingBill] = useState<DocumentAchat | null>(null);
+  const [refundingCredit, setRefundingCredit] = useState<DocumentAchat | null>(null);
   const [payBankId, setPayBankId] = useState(company.bankAccounts[0]?.id || '');
   const [receivingPo, setReceivingPo] = useState<BonCommandeAchat | null>(null);
   const [receiveDate, setReceiveDate] = useState('2026-11-22');
@@ -269,6 +271,13 @@ export function PageDepenses() {
                   );
                 }
                 if (open > 0 && b.status !== 'annulée') {
+                  if (b.type === 'avoir_fournisseur') {
+                    return (
+                      <BoutonSecondaire onClick={() => setRefundingCredit(b)}>
+                        Encaisser remboursement
+                      </BoutonSecondaire>
+                    );
+                  }
                   return (
                     <BoutonPrincipal onClick={() => setPayingBill(b)}>Payer</BoutonPrincipal>
                   );
@@ -566,6 +575,64 @@ export function PageDepenses() {
               <BoutonPrincipal type="submit">Comptabiliser la réception</BoutonPrincipal>
             </div>
           </form>
+        </Modale>
+      )}
+      {refundingCredit && (
+        <Modale
+          open={true}
+          onClose={() => setRefundingCredit(null)}
+          title={`Encaisser crédit / remboursement — ${refundingCredit.number}`}
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4 text-xs">
+            <div>
+              <strong>Fournisseur :</strong> {getVendorName(refundingCredit.vendorId)}
+            </div>
+            <div>
+              <strong>Montant disponible :</strong>{' '}
+              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                {formaterMontant(
+                  refundingCredit.totalCents - refundingCredit.withholdingCents - refundingCredit.paidCents,
+                  refundingCredit.currency
+                )}
+              </span>
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Compte destinataire (Banque / Carte / Caisse)</label>
+              <select
+                value={payBankId}
+                onChange={(e) => setPayBankId(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {company.bankAccounts.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2">
+              <BoutonSecondaire onClick={() => setRefundingCredit(null)}>Annuler</BoutonSecondaire>
+              <BoutonPrincipal
+                onClick={() => {
+                  const due =
+                    refundingCredit.totalCents -
+                    refundingCredit.withholdingCents -
+                    refundingCredit.paidCents;
+                  encaisserRemboursementFournisseur({
+                    vendorCreditId: refundingCredit.id,
+                    bankAccountId: payBankId,
+                    date: '2026-11-22',
+                    amountCents: due,
+                    reference: `RMB-${refundingCredit.number}`,
+                  });
+                  setRefundingCredit(null);
+                }}
+              >
+                Confirmer l'encaissement
+              </BoutonPrincipal>
+            </div>
+          </div>
         </Modale>
       )}
     </div>

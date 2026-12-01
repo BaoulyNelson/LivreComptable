@@ -33,6 +33,12 @@ type ActionsVentes = Pick<
   | 'imputerAvoirSurFacture'
   | 'imputerAcompteSurFacture'
   | 'comptabiliserLotFacturesVente'
+  | 'enregistrerRemboursementClient'
+  | 'enregistrerOpportuniteCrm'
+  | 'convertirOpportuniteEnDevis'
+  | 'enregistrerContratClient'
+  | 'ajouterAvisClient'
+  | 'basculerPublicationAvisClient'
 >;
 
 export function creerActionsVentes(ctx: ContexteActionsMagasin): ActionsVentes {
@@ -300,7 +306,11 @@ export function creerActionsVentes(ctx: ContexteActionsMagasin): ActionsVentes {
     convertirDevisEnFacture: (devisId) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
-      const devis = entreprise.salesDocuments.find((d) => d.id === devisId && d.type === 'devis');
+      const devis = entreprise.salesDocuments.find(
+        (d) =>
+          d.id === devisId &&
+          (d.type === 'devis' || d.type === 'prefacture' || d.type === 'commande')
+      );
       if (!devis) return null;
 
       const numeroFacture = `${entreprise.settings.invoicePrefix}-${new Date().getFullYear()}-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
@@ -672,6 +682,287 @@ export function creerActionsVentes(ctx: ContexteActionsMagasin): ActionsVentes {
         creees += 1;
       }
       return { ok: true, created: creees };
+    },
+
+    enregistrerRemboursementClient: ({
+      customerId,
+      creditNoteId,
+      bankAccountId,
+      date,
+      amountCents,
+      method,
+      reference,
+      notes,
+    }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const client = entreprise.customers.find((c) => c.id === customerId);
+      const banque = entreprise.bankAccounts.find((b) => b.id === bankAccountId);
+      if (!client || !banque) return { ok: false, error: 'Client ou compte bancaire introuvable.' };
+      if (amountCents <= 0) return { ok: false, error: 'Le montant du remboursement doit être positif.' };
+
+      const avoir = creditNoteId
+        ? entreprise.salesDocuments.find((d) => d.id === creditNoteId && d.type === 'note_credit')
+        : undefined;
+      if (avoir) {
+        const disponible = Math.max(0, avoir.totalCents - (avoir.withholdingCents || 0) - avoir.paidCents);
+        if (amountCents > disponible) {
+          return { ok: false, error: "Le remboursement dépasse le solde disponible sur l'avoir." };
+        }
+      }
+
+      const taux =
+        entreprise.exchangeRates.find((r) => r.currency === banque.currency)?.rateToBase || 1;
+      const montantBase = convertirCentimesVersBase(amountCents, taux);
+      const compteClients =
+        entreprise.accounts.find((a) => a.code === '1200') || entreprise.accounts[0];
+      const compteBanqueGl =
+        entreprise.accounts.find((a) => a.id === banque.glAccountId) || entreprise.accounts[0];
+      const numRemb = `RMB-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`;
+
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `BQ-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date,
+          journal: 'BQ',
+          reference: reference || numRemb,
+          memo: `Remboursement client — ${client.name}${avoir ? ` (${avoir.number})` : ''}`,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteClients.id,
+              accountCode: compteClients.code,
+              accountName: compteClients.name,
+              description: notes || `Remboursement client ${client.name}`,
+              debitCents: montantBase,
+              creditCents: 0,
+              currency: banque.currency,
+              contactId: client.id,
+              contactName: client.name,
+            },
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteBanqueGl.id,
+              accountCode: compteBanqueGl.code,
+              accountName: compteBanqueGl.name,
+              description: `Sortie ${method} — ${reference || numRemb}`,
+              debitCents: 0,
+              creditCents: montantBase,
+              currency: banque.currency,
+            },
+          ],
+          sourceType: 'remboursement_client',
+          sourceId: avoir?.id || client.id,
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+
+        const txBanque: TransactionBancaire = {
+          id: identifiantSuivantMoteur('bt'),
+          bankAccountId: banque.id,
+          date,
+          description: `Remboursement client ${numRemb} — ${client.name}`,
+          payeeName: client.name,
+          amountCents: -amountCents,
+          currency: banque.currency,
+          status: 'catégorisée',
+          matchedDocId: avoir?.id,
+          categoryAccountId: compteClients.id,
+          journalEntryId: je.id,
+          reference: reference || numRemb,
+        };
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          salesDocuments: avoir
+            ? comp.salesDocuments.map((d) => {
+                if (d.id !== avoir.id) return d;
+                const nouveauPaye = d.paidCents + amountCents;
+                const solde = nouveauPaye >= d.totalCents - (d.withholdingCents || 0);
+                return {
+                  ...d,
+                  paidCents: nouveauPaye,
+                  status: solde ? 'payée' : 'partiellement_payée',
+                };
+              })
+            : comp.salesDocuments,
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          bankTransactions: [txBanque, ...comp.bankTransactions],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'validation',
+              'Remboursement client',
+              je.id,
+              numRemb,
+              `${client.name} · ${montantBase} cts`
+            )
+          ),
+        }), true);
+
+        etat.afficherNotification({
+          title: `Remboursement ${numRemb} comptabilisé`,
+          description: 'Grand livre, compte client et banque mis à jour.',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        etat.afficherNotification({
+          title: 'Remboursement refusé',
+          description: msg,
+          variant: 'erreur',
+        });
+        return { ok: false, error: msg };
+      }
+    },
+
+    enregistrerOpportuniteCrm: (opportunite) => {
+      ctx.modifierEntrepriseActive((comp) => {
+        const liste = comp.crmOpportunities || [];
+        const existe = liste.some((o) => o.id === opportunite.id);
+        return {
+          ...comp,
+          crmOpportunities: existe
+            ? liste.map((o) => (o.id === opportunite.id ? opportunite : o))
+            : [opportunite, ...liste],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              existe ? 'modification' : 'création',
+              'Opportunité CRM',
+              opportunite.id,
+              opportunite.title,
+              `Étape : ${opportunite.stage}`
+            )
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Opportunité « ${opportunite.title} » enregistrée`,
+        variant: 'succes',
+      });
+    },
+
+    convertirOpportuniteEnDevis: (opportuniteId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const opp = (entreprise.crmOpportunities || []).find((o) => o.id === opportuniteId);
+      if (!opp) return null;
+      const client =
+        entreprise.customers.find((c) => c.id === opp.customerId) || entreprise.customers[0];
+      if (!client) return null;
+
+      const numero = `${entreprise.settings.quotePrefix}-${new Date().getFullYear()}-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
+      const tr = entreprise.taxRates.find((t) => t.id === (client.defaultTaxId || 'tax_tca10'));
+      const taxe = pourcentageDeCentimes(opp.estimatedAmountCents, tr?.ratePercent || 0);
+      const devis: DocumentVente = {
+        id: identifiantSuivantMoteur('quo'),
+        type: 'devis',
+        number: numero,
+        customerId: client.id,
+        date: '2026-11-22',
+        dueDate: opp.expectedCloseDate || '2026-12-22',
+        currency: opp.currency || client.currency,
+        exchangeRate: 1,
+        lines: [
+          {
+            id: identifiantSuivantMoteur('sl'),
+            description: opp.title,
+            quantity: 1,
+            unitPriceCents: opp.estimatedAmountCents,
+            discountPercent: 0,
+            taxRateId: tr?.id || 'tax_tca10',
+            accountId: 'acc_4100',
+            subtotalCents: opp.estimatedAmountCents,
+            taxCents: taxe,
+            totalCents: opp.estimatedAmountCents + taxe,
+          },
+        ],
+        shippingCents: 0,
+        depositAppliedCents: 0,
+        subtotalCents: opp.estimatedAmountCents,
+        discountTotalCents: 0,
+        taxTotalCents: taxe,
+        withholdingCents: 0,
+        totalCents: opp.estimatedAmountCents + taxe,
+        paidCents: 0,
+        status: 'envoyée',
+        notes: opp.notes || `Devis issu de l'opportunité CRM : ${opp.title}`,
+        templateStyle: 'moderne',
+        shareToken: `pub_${Date.now().toString(36)}`,
+        createdAt: new Date().toISOString(),
+      };
+
+      const res = etat.enregistrerDocumentVente(devis, false);
+      if (!res.ok) return null;
+
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        crmOpportunities: (comp.crmOpportunities || []).map((o) =>
+          o.id === opp.id
+            ? {
+                ...o,
+                stage: o.stage === 'prospect' || o.stage === 'qualification' ? 'offre_envoyee' : o.stage,
+                convertedDocId: devis.id,
+              }
+            : o
+        ),
+      }));
+      etat.afficherNotification({
+        title: `Devis ${devis.number} créé depuis l'opportunité`,
+        variant: 'succes',
+      });
+      return devis;
+    },
+
+    enregistrerContratClient: (contrat) => {
+      ctx.modifierEntrepriseActive((comp) => {
+        const liste = comp.crmContracts || [];
+        const existe = liste.some((c) => c.id === contrat.id);
+        return {
+          ...comp,
+          crmContracts: existe
+            ? liste.map((c) => (c.id === contrat.id ? contrat : c))
+            : [contrat, ...liste],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              existe ? 'modification' : 'création',
+              'Contrat client',
+              contrat.id,
+              contrat.number,
+              contrat.title
+            )
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Contrat ${contrat.number} enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    ajouterAvisClient: (avis) => {
+      const cree = { ...avis, id: identifiantSuivantMoteur('rev') };
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        customerReviews: [cree, ...(comp.customerReviews || [])],
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: `Avis client (${avis.rating}/5) ajouté`,
+        variant: 'succes',
+      });
+    },
+
+    basculerPublicationAvisClient: (avisId) => {
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        customerReviews: (comp.customerReviews || []).map((r) =>
+          r.id === avisId ? { ...r, isPublished: !r.isPublished } : r
+        ),
+      }));
     },
   };
 }

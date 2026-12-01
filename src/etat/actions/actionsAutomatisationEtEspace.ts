@@ -20,6 +20,7 @@ import type {
   DocumentVente,
   InvitationUtilisateur,
   LigneEcriture,
+  TacheInterne,
   VueRapportEnregistree,
 } from '../../types/comptabilite';
 import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
@@ -49,6 +50,9 @@ type ActionsAutomatisationEtEspace = Pick<
   | 'comptabiliserTrancheEtalement'
   | 'enregistrerVueRapport'
   | 'supprimerVueRapport'
+  | 'enregistrerTacheInterne'
+  | 'basculerStatutTacheInterne'
+  | 'supprimerTacheInterne'
 >;
 
 export function creerActionsAutomatisationEtEspace(
@@ -667,6 +671,40 @@ export function creerActionsAutomatisationEtEspace(
       ctx.modifierEntrepriseActive((c) => ({
         ...c,
         savedReports: (c.savedReports || []).filter((r) => r.id !== id),
+      }));
+    },
+
+    enregistrerTacheInterne: (tache: TacheInterne) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const liste = c.internalTasks || [];
+        const existe = liste.some((t) => t.id === tache.id);
+        return {
+          ...c,
+          internalTasks: existe ? liste.map((t) => (t.id === tache.id ? tache : t)) : [tache, ...liste],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Tâche « ${tache.title} » enregistrée`,
+        variant: 'succes',
+      });
+    },
+
+    basculerStatutTacheInterne: (tacheId: string) => {
+      const ordre: TacheInterne['status'][] = ['à_faire', 'en_cours', 'terminée'];
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        internalTasks: (c.internalTasks || []).map((t) => {
+          if (t.id !== tacheId) return t;
+          const idx = ordre.indexOf(t.status);
+          return { ...t, status: ordre[(idx + 1) % ordre.length] };
+        }),
+      }));
+    },
+
+    supprimerTacheInterne: (tacheId: string) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        internalTasks: (c.internalTasks || []).filter((t) => t.id !== tacheId),
       }));
     },
   };

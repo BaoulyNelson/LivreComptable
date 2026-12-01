@@ -27,6 +27,7 @@ import {
   ModaleEditeurVente,
   ModaleEncaissementClient,
 } from '../composants/transactions/ModalesTransactions';
+import { SectionCrmClients } from '../composants/ventes/SectionCrmClients';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { calculerBalanceAgee } from '../moteur/moteurComptable';
 import type { DocumentVente } from '../types/comptabilite';
@@ -34,6 +35,7 @@ import {
   exporterVersCsv,
   exporterVersExcel,
   genererPdfDocumentVente,
+  genererPdfReleveClient,
 } from '../utilitaires/exportations';
 import {
   convertirCentimesVersBase,
@@ -78,7 +80,7 @@ export function PageVentes() {
   const quotes = useMemo(
     () =>
       company.salesDocuments
-        .filter((d) => d.type === 'devis' || d.type === 'commande')
+        .filter((d) => d.type === 'devis' || d.type === 'prefacture' || d.type === 'commande')
         .sort((a, b) => b.date.localeCompare(a.date)),
     [company.salesDocuments]
   );
@@ -200,9 +202,10 @@ export function PageVentes() {
         onChange={(id) => definirSousOnglet(id)}
         tabs={[
           { id: 'factures', label: 'Factures & avoirs', count: invoices.length },
-          { id: 'devis', label: 'Devis & commandes', count: quotes.length },
+          { id: 'devis', label: 'Devis, préfactures & BC', count: quotes.length },
           { id: 'avoirs', label: 'Avoirs & acomptes' },
           { id: 'clients', label: 'Clients', count: company.customers.length },
+          { id: 'crm', label: 'CRM, offres & contrats' },
           { id: 'produits', label: 'Produits & services', count: company.products.length },
           { id: 'encaissements', label: 'Encaissements', count: company.customerPayments.length },
           { id: 'agee', label: 'Balance âgée clients' },
@@ -389,38 +392,73 @@ export function PageVentes() {
         </div>
       )}
 
-      {/* ONGLET 2 : DEVIS & COMMANDES */}
+      {/* ONGLET 2 : DEVIS, PRÉFACTURES & COMMANDES */}
       {tab === 'devis' && (
-        <TableauDonnees
-          data={quotes}
-          searchPlaceholder="Rechercher un devis…"
-          searchFilter={(r, q) => r.number.toLowerCase().includes(q) || getCustomerName(r.customerId).toLowerCase().includes(q)}
-          columns={[
-            { key: 'num', header: 'N° Devis', render: (r) => <span className="font-mono font-semibold text-xs">{r.number}</span> },
-            { key: 'date', header: 'Date', render: (r) => <span className="font-mono text-xs">{formaterDateFr(r.date)}</span> },
-            { key: 'client', header: 'Client', render: (r) => <span className="text-xs font-medium">{getCustomerName(r.customerId)}</span> },
-            { key: 'tot', header: 'Total TTC', align: 'right', render: (r) => <span className="text-xs font-semibold">{formaterMontant(r.totalCents, r.currency)}</span> },
-            { key: 'st', header: 'Statut', render: (r) => <BadgeStatut status={r.status} /> },
-            {
-              key: 'act',
-              header: 'Actions',
-              align: 'right',
-              render: (r) =>
-                r.status !== 'converti' ? (
-                  <BoutonPrincipal
-                    onClick={() => {
-                      const inv = convertirDevisEnFacture(r.id);
-                      if (inv) definirSousOnglet('factures');
-                    }}
-                  >
-                    <ArrowRight className="w-3.5 h-3.5" /> Convertir en facture
-                  </BoutonPrincipal>
-                ) : (
-                  <span className="text-xs text-slate-400">Facturé</span>
+        <div className="space-y-3">
+          <div className="flex flex-wrap justify-end gap-2">
+            <BoutonSecondaire onClick={() => definirModaleRapide('prefacture')}>
+              <Plus className="w-3.5 h-3.5" /> Nouvelle préfacture
+            </BoutonSecondaire>
+            <BoutonSecondaire onClick={() => definirModaleRapide('customer_order')}>
+              <Plus className="w-3.5 h-3.5" /> Bon de commande client
+            </BoutonSecondaire>
+          </div>
+          <TableauDonnees
+            data={quotes}
+            searchPlaceholder="Rechercher devis, préfacture ou commande…"
+            searchFilter={(r, q) => r.number.toLowerCase().includes(q) || getCustomerName(r.customerId).toLowerCase().includes(q)}
+            columns={[
+              {
+                key: 'num',
+                header: 'N° Document',
+                render: (r) => (
+                  <div>
+                    <span className="font-mono font-semibold text-xs">{r.number}</span>
+                    <div className="text-[10px] text-slate-400">
+                      {r.type === 'prefacture' ? 'Préfacture' : r.type === 'commande' ? 'Commande' : 'Devis'}
+                    </div>
+                  </div>
                 ),
-            },
-          ]}
-        />
+              },
+              { key: 'date', header: 'Date', render: (r) => <span className="font-mono text-xs">{formaterDateFr(r.date)}</span> },
+              { key: 'client', header: 'Client', render: (r) => <span className="text-xs font-medium">{getCustomerName(r.customerId)}</span> },
+              { key: 'tot', header: 'Total TTC', align: 'right', render: (r) => <span className="text-xs font-semibold">{formaterMontant(r.totalCents, r.currency)}</span> },
+              { key: 'st', header: 'Statut', render: (r) => <BadgeStatut status={r.status} /> },
+              {
+                key: 'act',
+                header: 'Actions',
+                align: 'right',
+                render: (r) => {
+                  const cust = company.customers.find((c) => c.id === r.customerId);
+                  return (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => cust && genererPdfDocumentVente({ doc: r, customer: cust, company: company.settings })}
+                        className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        title="Télécharger PDF A4"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                      </button>
+                      {r.status !== 'converti' ? (
+                        <BoutonPrincipal
+                          onClick={() => {
+                            const inv = convertirDevisEnFacture(r.id);
+                            if (inv) definirSousOnglet('factures');
+                          }}
+                        >
+                          <ArrowRight className="w-3.5 h-3.5" /> Convertir en facture
+                        </BoutonPrincipal>
+                      ) : (
+                        <span className="text-xs text-slate-400">Facturé</span>
+                      )}
+                    </div>
+                  );
+                },
+              },
+            ]}
+          />
+        </div>
       )}
 
       {/* ONGLET 2B : AVOIRS & ACOMPTES À IMPUTER */}
@@ -438,8 +476,14 @@ export function PageVentes() {
         });
 
         return (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <Carte title="Avoirs clients disponibles" subtitle="Imputez une note de crédit sur une facture ouverte du même client">
+          <div className="space-y-3">
+            <div className="flex justify-end">
+              <BoutonSecondaire onClick={() => definirModaleRapide('customer_refund')}>
+                <Plus className="w-3.5 h-3.5" /> Émettre un reçu de remboursement
+              </BoutonSecondaire>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <Carte title="Avoirs clients disponibles" subtitle="Imputez une note de crédit sur une facture ouverte ou remboursez le client">
               {openCredits.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-500">Aucun avoir client non imputé.</div>
               ) : (
@@ -560,6 +604,7 @@ export function PageVentes() {
                 </div>
               )}
             </Carte>
+            </div>
           </div>
         );
       })()}
@@ -605,10 +650,35 @@ export function PageVentes() {
                   return <span className="font-semibold text-xs">{formaterMontant(bal, c.currency)}</span>;
                 },
               },
+              {
+                key: 'stmt',
+                header: 'Relevé',
+                align: 'right',
+                render: (c) => (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      genererPdfReleveClient({
+                        customer: c,
+                        company: company.settings,
+                        documents: company.salesDocuments,
+                        payments: company.customerPayments,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" /> Relevé PDF
+                  </button>
+                ),
+              },
             ]}
           />
         </div>
       )}
+
+      {/* ONGLET 3B : CRM, OFFRES, CONTRATS & AVIS */}
+      {tab === 'crm' && <SectionCrmClients />}
 
       {/* ONGLET 4 : PRODUITS & SERVICES */}
       {tab === 'produits' && (
@@ -778,40 +848,59 @@ export function PageVentes() {
         </Modale>
       )}
 
-      {selectedCustomerId && (
-        <Modale
-          open={true}
-          onClose={() => setSelectedCustomerId(null)}
-          title={`Fiche & relevé client — ${getCustomerName(selectedCustomerId)}`}
-          maxWidthClass="max-w-2xl"
-        >
-          <div className="space-y-3">
-            {company.salesDocuments
-              .filter((d) => d.customerId === selectedCustomerId)
-              .slice(0, 12)
-              .map((inv) => (
-                <div key={inv.id} className="flex items-center justify-between p-2.5 rounded border border-slate-200 dark:border-slate-800 text-xs">
-                  <div>
-                    <span className="font-mono font-bold">{inv.number}</span> · {formaterDateFr(inv.date)}
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <BadgeStatut status={inv.status} />
-                    <span className="font-mono font-semibold">{formaterMontant(inv.totalCents, inv.currency)}</span>
-                    {inv.status === 'en_retard' && (
-                      <button
-                        type="button"
-                        onClick={() => radierCreanceIrrecouvrable(inv.id)}
-                        className="text-[11px] text-red-600 hover:underline cursor-pointer"
-                      >
-                        Radier
-                      </button>
-                    )}
-                  </div>
+      {selectedCustomerId && (() => {
+        const custObj = company.customers.find((c) => c.id === selectedCustomerId);
+        return (
+          <Modale
+            open={true}
+            onClose={() => setSelectedCustomerId(null)}
+            title={`Fiche & relevé client — ${getCustomerName(selectedCustomerId)}`}
+            maxWidthClass="max-w-2xl"
+          >
+            <div className="space-y-3">
+              {custObj && (
+                <div className="flex justify-end">
+                  <BoutonSecondaire
+                    onClick={() =>
+                      genererPdfReleveClient({
+                        customer: custObj,
+                        company: company.settings,
+                        documents: company.salesDocuments,
+                        payments: company.customerPayments,
+                      })
+                    }
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Télécharger le relevé PDF A4
+                  </BoutonSecondaire>
                 </div>
-              ))}
-          </div>
-        </Modale>
-      )}
+              )}
+              {company.salesDocuments
+                .filter((d) => d.customerId === selectedCustomerId)
+                .slice(0, 12)
+                .map((inv) => (
+                  <div key={inv.id} className="flex items-center justify-between p-2.5 rounded border border-slate-200 dark:border-slate-800 text-xs">
+                    <div>
+                      <span className="font-mono font-bold">{inv.number}</span> · {formaterDateFr(inv.date)}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <BadgeStatut status={inv.status} />
+                      <span className="font-mono font-semibold">{formaterMontant(inv.totalCents, inv.currency)}</span>
+                      {inv.status === 'en_retard' && (
+                        <button
+                          type="button"
+                          onClick={() => radierCreanceIrrecouvrable(inv.id)}
+                          className="text-[11px] text-red-600 hover:underline cursor-pointer"
+                        >
+                          Radier
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </Modale>
+        );
+      })()}
     </div>
   );
 }

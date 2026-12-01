@@ -205,6 +205,10 @@ export function PageBanque() {
               <RefreshCw className="w-4 h-4" />
               Synchroniser le relevé (simulé)
             </BoutonSecondaire>
+            <BoutonSecondaire onClick={() => definirModaleRapide('bank_deposit')}>
+              <Plus className="w-4 h-4" />
+              Dépôt groupé
+            </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('transfer')}>
               <ArrowLeftRight className="w-4 h-4" />
               Virement interne

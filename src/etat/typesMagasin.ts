@@ -5,6 +5,7 @@
 import type { InstantaneEspace } from '../services/serviceDonnees';
 import type {
   ApercuAdminPlateforme,
+  AvisClient,
   BonCommandeAchat,
   CalendrierEtalement,
   CentreCout,
@@ -16,6 +17,7 @@ import type {
   CompteComptable,
   CompteUtilisateur,
   ConfigPlateforme,
+  ContratClient,
   DefinitionChampPersonnalise,
   DemandeConge,
   DocumentAchat,
@@ -35,6 +37,7 @@ import type {
   ModaliteSouscription,
   ModeleRecurrent,
   NoteFraisEmploye,
+  OpportuniteCrm,
   PaiementAbonnement,
   PaiementFournisseur,
   ParametresEntreprise,
@@ -48,6 +51,7 @@ import type {
   SaisieTemps,
   StatutAbonnement,
   StatutDocumentVente,
+  TacheInterne,
   TacheProjet,
   TauxTaxe,
   TransactionBancaire,
@@ -60,9 +64,12 @@ import type { ReponseMonAbonnementApi } from '../services/clientApi';
 export type TypeModaleRapide =
   | null
   | 'invoice'
+  | 'prefacture'
+  | 'customer_order'
   | 'quote'
   | 'sales_receipt'
   | 'payment_in'
+  | 'customer_refund'
   | 'expense'
   | 'bill'
   | 'purchase_order'
@@ -71,8 +78,10 @@ export type TypeModaleRapide =
   | 'product'
   | 'journal'
   | 'transfer'
+  | 'bank_deposit'
   | 'batch_entry'
-  | 'recurring_tpl';
+  | 'recurring_tpl'
+  | 'internal_task';
 
 export interface MessageNotification {
   id: string;
@@ -359,6 +368,21 @@ export interface EtatMagasinApplication {
       date: string;
     }[]
   ) => { ok: boolean; created: number; error?: string };
+  enregistrerRemboursementClient: (parametres: {
+    customerId: string;
+    creditNoteId?: string;
+    bankAccountId: string;
+    date: string;
+    amountCents: number;
+    method: EncaissementClient['method'];
+    reference: string;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  enregistrerOpportuniteCrm: (opportunite: OpportuniteCrm) => void;
+  convertirOpportuniteEnDevis: (opportuniteId: string) => DocumentVente | null;
+  enregistrerContratClient: (contrat: ContratClient) => void;
+  ajouterAvisClient: (avis: Omit<AvisClient, 'id'>) => void;
+  basculerPublicationAvisClient: (avisId: string) => void;
 
   // Achats, Fournisseurs & Stocks
   enregistrerFournisseur: (fournisseur: Fournisseur) => void;
@@ -406,6 +430,13 @@ export interface EtatMagasinApplication {
       date: string;
     }[]
   ) => { ok: boolean; created: number; error?: string };
+  encaisserRemboursementFournisseur: (parametres: {
+    vendorCreditId: string;
+    bankAccountId: string;
+    date: string;
+    amountCents: number;
+    reference: string;
+  }) => { ok: boolean; error?: string };
 
   // Banque, Rapprochement, Multi-devises & Taxes
   categoriserTransactionBancaire: (
@@ -431,6 +462,12 @@ export interface EtatMagasinApplication {
     amountBaseCents: number;
     date: string;
     memo: string;
+  }) => { ok: boolean; error?: string };
+  comptabiliserDepotBancaire: (parametres: {
+    targetBankAccountId: string;
+    date: string;
+    memo: string;
+    items: { sourceAccountId: string; description: string; amountCents: number }[];
   }) => { ok: boolean; error?: string };
   importerTransactionsBancaires: (
     compteBancaireId: string,
@@ -569,6 +606,9 @@ export interface EtatMagasinApplication {
   ) => { ok: boolean; error?: string };
   enregistrerVueRapport: (vue: Omit<VueRapportEnregistree, 'id' | 'createdAt'>) => void;
   supprimerVueRapport: (id: string) => void;
+  enregistrerTacheInterne: (tache: TacheInterne) => void;
+  basculerStatutTacheInterne: (tacheId: string) => void;
+  supprimerTacheInterne: (tacheId: string) => void;
 }
 
 export interface ContexteActionsMagasin {
