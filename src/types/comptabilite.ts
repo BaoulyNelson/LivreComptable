@@ -1,0 +1,1213 @@
+// ============================================================================
+// TYPES CENTRAUX — CLAIRLIVRE (COMPTABILITÉ EN PARTIE DOUBLE & GESTION PME)
+// NOTE : Les clés d'objets sérialisées dans le stockage local et les exports JSON
+// restent stables afin de préserver la rétrocompatibilité des sauvegardes.
+// ============================================================================
+
+export type CodeDevise = 'HTG' | 'USD' | 'EUR' | 'CAD';
+
+export type TypeCompte =
+  | 'actif_courant'
+  | 'actif_immobilise'
+  | 'banque_caisse'
+  | 'creances_clients'
+  | 'stocks'
+  | 'passif_courant'
+  | 'dettes_fournisseurs'
+  | 'dettes_fiscales_sociales'
+  | 'passif_non_courant'
+  | 'capitaux_propres'
+  | 'produits'
+  | 'cout_ventes'
+  | 'charges_exploitation'
+  | 'charges_financieres'
+  | 'autres_produits_charges';
+
+export type NatureCompte = 'actif' | 'passif' | 'capitaux' | 'produits' | 'charges';
+
+export interface CompteComptable {
+  id: string;
+  code: string;
+  name: string;
+  type: TypeCompte;
+  nature: NatureCompte;
+  normalBalance: 'debit' | 'credit';
+  parentCode?: string;
+  currency: CodeDevise;
+  isActive: boolean;
+  isSystem?: boolean;
+  description?: string;
+}
+
+export type CodeJournal = 'VE' | 'AC' | 'BQ' | 'OD' | 'PA' | 'IM' | 'AN';
+
+export type TypeSourceEcriture =
+  | 'facture_vente'
+  | 'note_credit'
+  | 'recu_vente'
+  | 'encaissement'
+  | 'facture_fournisseur'
+  | 'depense'
+  | 'avoir_fournisseur'
+  | 'paiement_fournisseur'
+  | 'reception_commande'
+  | 'ventilation_bancaire'
+  | 'virement'
+  | 'paie'
+  | 'note_frais_employe'
+  | 'remboursement_employe'
+  | 'amortissement'
+  | 'cession_immobilisation'
+  | 'ajustement_stock'
+  | 'assemblage_kit'
+  | 'etalement_differe'
+  | 'declaration_taxe'
+  | 'ecriture_manuelle'
+  | 'reevaluation_change'
+  | 'extourne';
+
+export interface LigneEcriture {
+  id: string;
+  accountId: string;
+  accountCode: string;
+  accountName: string;
+  description: string;
+  debitCents: number; // Montant exact en centimes dans la devise de base (HTG)
+  creditCents: number;
+  currency: CodeDevise;
+  foreignAmountCents?: number;
+  exchangeRate?: number;
+  contactId?: string;
+  contactName?: string;
+  costCenterId?: string;
+  locationId?: string;
+  projectId?: string;
+  taxRateId?: string;
+}
+
+export interface EcritureComptable {
+  id: string;
+  entryNumber: string;
+  date: string; // AAAA-MM-JJ
+  journal: CodeJournal;
+  reference: string;
+  memo: string;
+  lines: LigneEcriture[];
+  status: 'validée' | 'extournée';
+  reversedById?: string;
+  reversesEntryId?: string;
+  sourceType: TypeSourceEcriture;
+  sourceId?: string;
+  isRecurring?: boolean;
+  recurringFrequency?: 'mensuelle' | 'trimestrielle' | 'annuelle';
+  createdBy: string;
+  createdAt: string;
+  chainIndex?: number;
+  previousHash?: string;
+  hash?: string;
+}
+
+export interface PeriodeFiscale {
+  id: string;
+  name: string; // Ex: "Exercice 2025-2026" ou "Octobre 2026"
+  startDate: string;
+  endDate: string;
+  isLocked: boolean;
+  lockedAt?: string;
+  lockedBy?: string;
+}
+
+export interface TauxTaxe {
+  id: string;
+  code: string;
+  name: string;
+  ratePercent: number; // ex: 10 pour 10 %
+  scope: 'ventes' | 'achats' | 'les_deux';
+  category: 'tca' | 'retenue_source' | 'acompte' | 'exonere';
+  isCompound: boolean;
+  isWithholding: boolean; // Retenue à la source (diminue le net à encaisser/payer)
+  collectedAccountId: string;
+  deductibleAccountId: string;
+  isActive: boolean;
+}
+
+export interface DeclarationTaxe {
+  id: string;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  dueDate: string;
+  taxableSalesCents: number;
+  tcaCollectedCents: number;
+  taxablePurchasesCents: number;
+  tcaDeductibleCents: number;
+  withholdingCents: number;
+  acomptesVersesCents: number;
+  netPayableCents: number;
+  status: 'préparée' | 'déclarée' | 'payée';
+  filedAt?: string;
+  paidAt?: string;
+  journalEntryId?: string;
+}
+
+export interface Client {
+  id: string;
+  code: string;
+  name: string;
+  companyName?: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  nif?: string; // Numéro d'Identification Fiscale
+  paymentTermsDays: number;
+  currency: CodeDevise;
+  defaultTaxId: string;
+  category: 'commerce' | 'services' | 'ong' | 'ecole' | 'construction' | 'particulier';
+  notes?: string;
+  customFields?: Record<string, string>;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface Fournisseur {
+  id: string;
+  code: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  nif?: string;
+  paymentTermsDays: number;
+  currency: CodeDevise;
+  defaultExpenseAccountId: string;
+  defaultTaxId: string;
+  subjectToWithholding: boolean;
+  isContractor?: boolean; // Prestataire indépendant suivi pour relevé annuel
+  notes?: string;
+  customFields?: Record<string, string>;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type MethodeValorisationStock = 'CMUP' | 'FIFO';
+
+export interface Produit {
+  id: string;
+  sku: string;
+  name: string;
+  description: string;
+  type: 'produit' | 'service' | 'lot';
+  category: string;
+  unit: string;
+  salePriceCents: number;
+  purchaseCostCents: number;
+  taxRateId: string;
+  salesAccountId: string;
+  cogsAccountId: string;
+  inventoryAccountId: string;
+  trackInventory: boolean;
+  stockQty: number;
+  reorderPoint: number;
+  kitItems?: { productId: string; qty: number }[];
+  stockByWarehouse?: Record<string, number>;
+  isActive: boolean;
+}
+
+export interface MouvementStock {
+  id: string;
+  date: string;
+  productId: string;
+  warehouseId?: string;
+  type: 'entrée' | 'sortie' | 'ajustement' | 'assemblage';
+  qty: number;
+  unitCostCents: number;
+  totalCostCents: number;
+  reference: string;
+  reason: string;
+  journalEntryId?: string;
+}
+
+export type TypeDocumentVente =
+  | 'devis'
+  | 'commande'
+  | 'facture'
+  | 'note_credit'
+  | 'recu_vente'
+  | 'bon_livraison';
+
+export type StatutDocumentVente =
+  | 'brouillon'
+  | 'envoyée'
+  | 'vue'
+  | 'partiellement_payée'
+  | 'payée'
+  | 'en_retard'
+  | 'annulée'
+  | 'accepté'
+  | 'converti';
+
+export interface LigneDocument {
+  id: string;
+  productId?: string;
+  description: string;
+  quantity: number;
+  unitPriceCents: number;
+  discountPercent: number;
+  taxRateId: string;
+  accountId: string;
+  costCenterId?: string;
+  locationId?: string;
+  projectId?: string;
+  billableCustomerId?: string;
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+}
+
+export interface DocumentVente {
+  id: string;
+  type: TypeDocumentVente;
+  number: string;
+  customerId: string;
+  date: string;
+  dueDate: string;
+  currency: CodeDevise;
+  exchangeRate: number; // 1 unité devise étrangère = X HTG
+  lines: LigneDocument[];
+  shippingCents: number;
+  depositAppliedCents: number;
+  subtotalCents: number;
+  discountTotalCents: number;
+  taxTotalCents: number;
+  withholdingCents: number;
+  totalCents: number; // En devise du document
+  paidCents: number;
+  status: StatutDocumentVente;
+  notes?: string;
+  legalMentions?: string;
+  templateStyle: 'classique' | 'moderne' | 'minimal';
+  locationId?: string;
+  costCenterId?: string;
+  customFields?: Record<string, string>;
+  isRecurring?: boolean;
+  recurringInterval?: 'hebdomadaire' | 'mensuel' | 'trimestriel' | 'annuel';
+  nextRecurringDate?: string;
+  convertedFromId?: string;
+  shareToken: string;
+  sentAt?: string;
+  viewedAt?: string;
+  journalEntryId?: string;
+  createdAt: string;
+}
+
+export interface AffectationPaiement {
+  documentId: string;
+  documentNumber: string;
+  amountCents: number;
+}
+
+export interface EncaissementClient {
+  id: string;
+  number: string;
+  customerId: string;
+  date: string;
+  bankAccountId: string;
+  method: 'virement' | 'especes' | 'cheque' | 'carte' | 'mobile_money';
+  currency: CodeDevise;
+  exchangeRate: number;
+  amountCents: number;
+  isDeposit?: boolean;
+  allocations: AffectationPaiement[];
+  reference: string;
+  notes?: string;
+  journalEntryId?: string;
+  createdAt: string;
+}
+
+export type TypeDocumentAchat =
+  | 'bon_commande'
+  | 'facture_fournisseur'
+  | 'depense'
+  | 'avoir_fournisseur';
+
+export type StatutDocumentAchat =
+  | 'brouillon'
+  | 'à_approuver'
+  | 'approuvée'
+  | 'partiellement_payée'
+  | 'payée'
+  | 'en_retard'
+  | 'annulée';
+
+export interface DocumentAchat {
+  id: string;
+  type: TypeDocumentAchat;
+  number: string;
+  vendorId: string;
+  date: string;
+  dueDate: string;
+  currency: CodeDevise;
+  exchangeRate: number;
+  paymentMethod?: 'virement' | 'especes' | 'cheque' | 'carte' | 'mobile_money';
+  bankAccountId?: string;
+  lines: LigneDocument[];
+  subtotalCents: number;
+  taxTotalCents: number;
+  withholdingCents: number;
+  totalCents: number;
+  paidCents: number;
+  status: StatutDocumentAchat;
+  isBillableToCustomer?: boolean;
+  billableCustomerId?: string;
+  purchaseOrderId?: string;
+  locationId?: string;
+  costCenterId?: string;
+  customFields?: Record<string, string>;
+  isRecurring?: boolean;
+  recurringInterval?: 'mensuel' | 'trimestriel' | 'annuel';
+  attachmentId?: string;
+  notes?: string;
+  journalEntryId?: string;
+  createdAt: string;
+}
+
+export interface PaiementFournisseur {
+  id: string;
+  number: string;
+  vendorId: string;
+  date: string;
+  bankAccountId: string;
+  method: 'virement' | 'especes' | 'cheque' | 'mobile_money';
+  currency: CodeDevise;
+  exchangeRate: number;
+  amountCents: number;
+  allocations: AffectationPaiement[];
+  reference: string;
+  journalEntryId?: string;
+  createdAt: string;
+}
+
+export interface CompteBancaire {
+  id: string;
+  name: string;
+  bankName: string;
+  accountNumberMasked: string;
+  type: 'courant' | 'epargne' | 'caisse' | 'mobile_money';
+  currency: CodeDevise;
+  glAccountId: string;
+  openingBalanceCents: number;
+  lastSyncedAt: string;
+  isSimulatedConnected: boolean;
+}
+
+export interface TransactionBancaire {
+  id: string;
+  bankAccountId: string;
+  date: string;
+  description: string;
+  payeeName: string;
+  amountCents: number; // positif = entrée, négatif = sortie
+  currency: CodeDevise;
+  status: 'à_catégoriser' | 'catégorisée' | 'rapprochée' | 'exclue';
+  suggestedAccountId?: string;
+  suggestedContactId?: string;
+  suggestedTaxRateId?: string;
+  matchedDocId?: string;
+  matchedDocType?: 'facture' | 'facture_fournisseur' | 'depense' | 'encaissement';
+  categoryAccountId?: string;
+  taxRateId?: string;
+  journalEntryId?: string;
+  reconciliationId?: string;
+  reference?: string;
+}
+
+export interface RegleBancaire {
+  id: string;
+  name: string;
+  priority: number;
+  direction: 'entrée' | 'sortie' | 'les_deux';
+  matchField: 'description' | 'payee';
+  matchOperator: 'contient' | 'commence_par' | 'egal';
+  matchValue: string;
+  assignAccountId: string;
+  assignTaxRateId?: string;
+  assignContactId?: string;
+  autoApply: boolean;
+  isActive: boolean;
+}
+
+export interface RapprochementBancaire {
+  id: string;
+  bankAccountId: string;
+  statementDate: string;
+  openingBalanceCents: number;
+  statementEndingBalanceCents: number;
+  clearedTransactionIds: string[];
+  status: 'en_cours' | 'clôturé';
+  closedAt?: string;
+  closedBy?: string;
+}
+
+export interface ChequeEmis {
+  id: string;
+  checkNumber: string;
+  bankAccountId: string;
+  date: string;
+  payeeName: string;
+  vendorId?: string;
+  amountCents: number;
+  memo: string;
+  status: 'émis' | 'encaissé' | 'annulé';
+  journalEntryId?: string;
+}
+
+export interface Employe {
+  id: string;
+  code: string;
+  firstName: string;
+  lastName: string;
+  roleTitle: string;
+  department: string;
+  email: string;
+  phone: string;
+  nif?: string;
+  cin?: string;
+  hireDate: string;
+  contractType: 'CDI' | 'CDD' | 'Consultant';
+  baseSalaryCents: number;
+  transportAllowanceCents: number;
+  paymentMethod: 'virement' | 'especes' | 'cheque';
+  bankAccountInfo?: string;
+  leaveBalanceDays: number;
+  isActive: boolean;
+}
+
+export interface BulletinPaie {
+  id: string;
+  payRunId: string;
+  employeeId: string;
+  employeeName: string;
+  periodLabel: string;
+  baseSalaryCents: number;
+  overtimeCents: number;
+  bonusCents: number;
+  allowanceCents: number;
+  grossSalaryCents: number;
+  onaEmployeeCents: number; // 6 % ONA salarié (Haïti)
+  iriTaxCents: number; // Impôt sur le Revenu Individuel progressif
+  otherDeductionsCents: number;
+  netPayableCents: number;
+  onaEmployerCents: number; // 6 % ONA patronal
+  ofatmaEmployerCents: number; // 2 % OFATMA patronal
+  totalEmployerCostCents: number;
+  status: 'calculé' | 'payé';
+}
+
+export interface CyclePaie {
+  id: string;
+  periodLabel: string;
+  payDate: string;
+  startDate: string;
+  endDate: string;
+  payslips: BulletinPaie[];
+  totalGrossCents: number;
+  totalNetCents: number;
+  totalEmployerCostCents: number;
+  status: 'brouillon' | 'validé' | 'payé';
+  bankAccountId?: string;
+  journalEntryId?: string;
+}
+
+export interface DemandeConge {
+  id: string;
+  employeeId: string;
+  type: 'annuel' | 'maladie' | 'sans_solde' | 'maternite';
+  startDate: string;
+  endDate: string;
+  daysCount: number;
+  reason: string;
+  status: 'en_attente' | 'approuvé' | 'refusé';
+}
+
+export interface TacheProjet {
+  id: string;
+  title: string;
+  assigneeName: string;
+  estimatedHours: number;
+  loggedHours: number;
+  status: 'à_faire' | 'en_cours' | 'terminée';
+}
+
+export interface Projet {
+  id: string;
+  code: string;
+  name: string;
+  customerId: string;
+  startDate: string;
+  endDate: string;
+  budgetRevenueCents: number;
+  budgetCostCents: number;
+  hourlyRateCents: number;
+  status: 'actif' | 'en_pause' | 'terminé';
+  progressPercent: number;
+  tasks: TacheProjet[];
+}
+
+export interface SaisieTemps {
+  id: string;
+  projectId: string;
+  taskId?: string;
+  employeeId: string;
+  date: string;
+  hours: number;
+  hourlyRateCents: number;
+  description: string;
+  isBillable: boolean;
+  isBilled: boolean;
+  invoiceId?: string;
+}
+
+export interface Immobilisation {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  acquisitionDate: string;
+  acquisitionCostCents: number;
+  residualValueCents: number;
+  usefulLifeYears: number;
+  method: 'lineaire' | 'degressif';
+  assetAccountId: string;
+  accumulatedDepAccountId: string;
+  expenseDepAccountId: string;
+  accumulatedDepCents: number;
+  status: 'en_service' | 'cédée';
+  disposalDate?: string;
+  disposalAmountCents?: number;
+}
+
+export interface LigneBudget {
+  id: string;
+  fiscalYear: string;
+  accountId: string;
+  costCenterId?: string;
+  projectId?: string;
+  monthlyAmountsCents: number[]; // 12 mois (Oct -> Sep)
+}
+
+export interface CentreCout {
+  id: string;
+  code: string;
+  name: string;
+  type: 'departement' | 'boutique' | 'projet';
+  isActive: boolean;
+}
+
+export interface Etablissement {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  address?: string;
+  isDefault?: boolean;
+  isActive: boolean;
+}
+
+export interface Entrepot {
+  id: string;
+  code: string;
+  name: string;
+  locationId?: string;
+  city: string;
+  isDefault?: boolean;
+  isActive: boolean;
+}
+
+export interface DefinitionChampPersonnalise {
+  id: string;
+  key: string;
+  label: string;
+  entityScope: 'facture' | 'depense' | 'tiers' | 'tous';
+  fieldType: 'texte' | 'nombre' | 'date' | 'liste';
+  options?: string[];
+  required?: boolean;
+  isActive: boolean;
+}
+
+export interface ModeleRecurrent {
+  id: string;
+  name: string;
+  docCategory: 'facture' | 'depense' | 'facture_fournisseur' | 'ecriture';
+  frequency: 'hebdomadaire' | 'mensuel' | 'trimestriel' | 'annuel';
+  nextRunDate: string;
+  endDate?: string;
+  autoPost: boolean;
+  status: 'actif' | 'en_pause' | 'terminé';
+  contactId?: string;
+  contactName?: string;
+  currency: CodeDevise;
+  exchangeRate: number;
+  bankAccountId?: string;
+  lines: LigneDocument[];
+  journalLines?: { accountId: string; description: string; debitCents: number; creditCents: number }[];
+  memo: string;
+  occurrencesGenerated: number;
+  lastRunAt?: string;
+}
+
+export interface LigneBonCommande {
+  id: string;
+  productId?: string;
+  description: string;
+  qtyOrdered: number;
+  qtyReceived: number;
+  unitCostCents: number;
+  taxRateId: string;
+  accountId: string;
+}
+
+export interface BonCommandeAchat {
+  id: string;
+  number: string;
+  vendorId: string;
+  warehouseId?: string;
+  locationId?: string;
+  date: string;
+  expectedDate: string;
+  currency: CodeDevise;
+  exchangeRate: number;
+  lines: LigneBonCommande[];
+  subtotalCents: number;
+  taxTotalCents: number;
+  totalCents: number;
+  status: 'brouillon' | 'envoyé' | 'partiellement_reçu' | 'reçu' | 'facturé' | 'annulé';
+  convertedBillId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface ReceptionMarchandise {
+  id: string;
+  number: string;
+  purchaseOrderId: string;
+  purchaseOrderNumber: string;
+  vendorId: string;
+  warehouseId?: string;
+  date: string;
+  items: { productId?: string; description: string; qtyReceived: number; unitCostCents: number }[];
+  totalValueBaseCents: number;
+  journalEntryId?: string;
+  createdAt: string;
+}
+
+export interface EcheanceEtalement {
+  index: number;
+  dueDate: string;
+  amountCents: number;
+  posted: boolean;
+  journalEntryId?: string;
+}
+
+export interface CalendrierEtalement {
+  id: string;
+  code: string;
+  kind: 'produit_constate_avance' | 'charge_constatee_avance';
+  label: string;
+  sourceDocNumber?: string;
+  totalAmountCents: number;
+  startDate: string;
+  monthsCount: number;
+  balanceAccountId: string; // 4870 PCA ou 4860 CCA
+  recognitionAccountId: string; // 41xx ou 61xx
+  installments: EcheanceEtalement[];
+  status: 'en_cours' | 'terminé';
+}
+
+export interface RegleAutomatisation {
+  id: string;
+  name: string;
+  trigger:
+    | 'facture_retard_jours'
+    | 'depense_seuil_approbation'
+    | 'stock_sous_seuil'
+    | 'echeance_recurrente'
+    | 'ecart_rapprochement';
+  thresholdValue: number;
+  actionLabel: string;
+  notifyEmail?: string;
+  isActive: boolean;
+  lastTriggeredCount?: number;
+}
+
+export interface NoteFraisEmploye {
+  id: string;
+  number: string;
+  employeeId: string;
+  employeeName: string;
+  date: string;
+  categoryAccountId: string;
+  taxRateId: string;
+  projectId?: string;
+  description: string;
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+  status: 'brouillon' | 'soumise' | 'approuvée' | 'remboursée' | 'refusée';
+  accrualEntryId?: string;
+  reimbursementEntryId?: string;
+  reimbursedBankAccountId?: string;
+  reimbursedAt?: string;
+}
+
+export interface VueRapportEnregistree {
+  id: string;
+  name: string;
+  reportTab: 'resultat' | 'bilan' | 'tresorerie' | 'constructeur' | 'analytique';
+  startDate: string;
+  endDate: string;
+  costCenterId?: string;
+  locationId?: string;
+  comparePrior: boolean;
+  showPercentOfRevenue?: boolean;
+  createdAt: string;
+}
+
+export interface PieceJointe {
+  id: string;
+  fileName: string;
+  fileType: string;
+  sizeBytes: number;
+  fiscalYear: string;
+  uploadedAt: string;
+  uploadedBy: string;
+  linkedType?: string;
+  linkedId?: string;
+  linkedLabel?: string;
+  extractedVendor?: string;
+  extractedDate?: string;
+  extractedAmountCents?: number;
+  extractedTaxCents?: number;
+  previewDataUrl?: string;
+}
+
+export interface IntegrationExterne {
+  id: string;
+  name: string;
+  category: 'banque' | 'paiement_mobile' | 'passerelle' | 'ecommerce' | 'crm' | 'courriel' | 'comptable';
+  description: string;
+  status: 'connectée' | 'déconnectée';
+  lastSyncAt?: string;
+  syncLogs: { date: string; message: string; status: 'succès' | 'info' }[];
+}
+
+export type TypeRole =
+  | 'Propriétaire'
+  | 'Administrateur'
+  | 'Comptable'
+  | 'Gestionnaire de ventes'
+  | 'Gestionnaire d\'achats'
+  | 'Caissier'
+  | 'Employé'
+  | 'Lecture seule'
+  | 'Comptable externe';
+
+export interface CompteUtilisateur {
+  id: string;
+  name: string;
+  username?: string;
+  email: string;
+  role: TypeRole;
+  twoFactorEnabled: boolean;
+  lastLoginAt: string;
+  isActive: boolean;
+  approvalLimitCents?: number;
+  avatarDataUrl?: string;
+  jobTitle?: string;
+  phone?: string;
+  phoneE164?: string;
+  phoneVerified?: boolean;
+  phoneVerifiedAt?: string;
+  bio?: string;
+  passwordHash?: string;
+  planTier?: 'essai_30j' | 'gratuit_limite' | 'pro' | 'invitation';
+  authProvider?: 'local' | 'google';
+  googleSub?: string;
+  googleEmail?: string;
+  hasUsablePassword?: boolean;
+  isSuperuser?: boolean;
+  isStaff?: boolean;
+}
+
+export interface InvitationUtilisateur {
+  id: string;
+  code: string;
+  email: string;
+  recipientName: string;
+  role: TypeRole;
+  companyId: string;
+  companyName: string;
+  invitedByName: string;
+  createdAt: string;
+  expiresAt: string;
+  status: 'en_attente' | 'acceptée' | 'révoquée';
+  acceptedAt?: string;
+}
+
+export interface JournalAudit {
+  id: string;
+  timestamp: string;
+  userId: string;
+  userName: string;
+  userRole: TypeRole;
+  action: 'création' | 'modification' | 'extourne' | 'suppression' | 'validation' | 'verrouillage' | 'connexion';
+  entityType: string;
+  entityId: string;
+  entityLabel: string;
+  beforeSummary?: string;
+  afterSummary?: string;
+  chainIndex?: number;
+  previousHash?: string;
+  hash?: string;
+}
+
+export interface TacheRevisionComptable {
+  id: string;
+  category: string;
+  title: string;
+  isCompleted: boolean;
+  assignedTo: string;
+  dueDate: string;
+}
+
+export interface CommentaireComptable {
+  id: string;
+  targetType: string;
+  targetId: string;
+  targetLabel: string;
+  authorName: string;
+  createdAt: string;
+  message: string;
+  isResolved: boolean;
+}
+
+export interface TauxChange {
+  currency: CodeDevise;
+  rateToBase: number; // 1 unité de devise -> X HTG
+  updatedAt: string;
+}
+
+export interface ConfigPlateforme {
+  platformName: string;
+  tagline: string;
+  description: string;
+  logoDataUrl?: string;
+  accentColor: string;
+  supportEmail: string;
+  supportPhone: string;
+  cityCountry: string;
+  defaultCurrency: CodeDevise;
+  copyrightText: string;
+  legalNotice: string;
+  allowPublicSignup: boolean;
+  maintenanceNotice?: string;
+}
+
+export interface ParametresEntreprise {
+  id: string;
+  name: string;
+  sector: 'commerce' | 'services' | 'ong' | 'ecole' | 'construction' | 'restaurant';
+  country: string;
+  city: string;
+  address: string;
+  phone: string;
+  email: string;
+  nif: string;
+  registreCommerce: string;
+  primaryCurrency: CodeDevise;
+  secondaryCurrencies: CodeDevise[];
+  fiscalYearStartMonth: number; // 10 = Octobre
+  fiscalYearLabel: string;
+  costingMethod: MethodeValorisationStock;
+  invoicePrefix: string;
+  quotePrefix: string;
+  billPrefix: string;
+  defaultInvoiceTerms: string;
+  defaultLegalMentions: string;
+  expenseApprovalThresholdCents: number;
+  brandColor: string;
+  logoDataUrl?: string;
+  onboardingCompleted: boolean;
+  onboardingSteps: {
+    identity: boolean;
+    taxes: boolean;
+    bank: boolean;
+    firstInvoice: boolean;
+    firstExpense: boolean;
+  };
+}
+
+export type CodeForfait = 'gratuit_limite' | 'pro';
+export type ModaliteSouscription = 'gratuit' | 'essai' | 'achat';
+export type FrequenceFacturation = 'aucun' | 'mensuel' | 'annuel';
+export type StatutAbonnement =
+  | 'gratuit'
+  | 'essai'
+  | 'en_attente_paiement'
+  | 'actif'
+  | 'expire'
+  | 'annule';
+export type StatutPaiementAbonnement = 'EN_ATTENTE' | 'REUSSI' | 'ECHOUE' | 'REMBOURSE';
+
+export interface LimitesForfait {
+  maxUsers: number | null;
+  maxCompanies: number | null;
+  multiCurrency: boolean;
+  payroll: boolean;
+  projects: boolean;
+  automation: boolean;
+  externalAccountant: boolean;
+  bankReconciliation: boolean;
+  inventoryAdvanced: boolean;
+}
+
+export interface PlanAbonnement {
+  code: CodeForfait | string;
+  name: string;
+  description: string;
+  tagline: string;
+  currency: CodeDevise;
+  monthlyPriceCents: number;
+  annualPriceCents: number;
+  allowsMonthly: boolean;
+  allowsAnnual: boolean;
+  trialEligible: boolean;
+  trialDurationDays: number;
+  isFree: boolean;
+  isActive: boolean;
+  displayOrder: number;
+  features: string[];
+  limits: LimitesForfait;
+  updatedAt: string;
+}
+
+export interface AbonnementEntreprise {
+  id: string;
+  companyId: string;
+  planCode: string;
+  planNameSnapshot: string;
+  status: StatutAbonnement;
+  modality: ModaliteSouscription;
+  billingCycle: FrequenceFacturation;
+  unitPriceCentsSnapshot: number;
+  currencySnapshot: CodeDevise;
+  trialDaysSnapshot: number;
+  startedAt: string;
+  trialStartAt: string | null;
+  trialEndAt: string | null;
+  currentPeriodStart: string | null;
+  currentPeriodEnd: string | null;
+  nextBillingAt: string | null;
+  autoRenew: boolean;
+  cancelAtPeriodEnd: boolean;
+  cancelledAt: string | null;
+  expirationNotifiedAt: string | null;
+  pendingUpgradePlanCode?: string;
+  pendingUpgradeCycle?: FrequenceFacturation;
+  updatedAt: string;
+}
+
+export interface PaiementAbonnement {
+  id: string;
+  companyId: string;
+  subscriptionId: string;
+  planCode: string;
+  planName: string;
+  billingCycle: FrequenceFacturation;
+  initiatedByUserId: string;
+  initiatedByName: string;
+  transactionReference: string;
+  provider: string;
+  providerTransactionId?: string;
+  status: StatutPaiementAbonnement;
+  amountCents: number;
+  currency: CodeDevise;
+  idempotencyKey?: string;
+  targetAction: 'creation' | 'upgrade' | 'renewal' | 'cycle_change';
+  failureReason?: string;
+  paidAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HistoriqueAbonnement {
+  id: string;
+  companyId: string;
+  subscriptionId: string;
+  action:
+    | 'creation'
+    | 'essai_demarre'
+    | 'essai_expire'
+    | 'paiement_initie'
+    | 'paiement_confirme'
+    | 'paiement_echoue'
+    | 'changement_forfait'
+    | 'changement_cycle'
+    | 'annulation_renouvellement'
+    | 'reactivation';
+  previousPlanCode?: string;
+  newPlanCode: string;
+  previousStatus?: StatutAbonnement;
+  newStatus: StatutAbonnement;
+  previousCycle?: FrequenceFacturation;
+  newCycle: FrequenceFacturation;
+  amountCents: number;
+  currency: CodeDevise;
+  actorUserId?: string;
+  actorName: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface DevisSouscription {
+  planCode: string;
+  planName: string;
+  isFree: boolean;
+  modality: ModaliteSouscription;
+  billingCycle: FrequenceFacturation;
+  currency: CodeDevise;
+  unitPriceCents: number;
+  immediateAmountCents: number;
+  annualSavingsCents: number;
+  annualSavingsPercent: number | null;
+  trialDays: number;
+  startDate: string;
+  trialEndDate: string | null;
+  endOrRenewalDate: string | null;
+  nextBillingDate: string | null;
+  requiresPaymentGateway: boolean;
+  pricingConfigured: boolean;
+}
+
+export interface DossierEntreprise {
+  settings: ParametresEntreprise;
+  subscription?: AbonnementEntreprise;
+  payments?: PaiementAbonnement[];
+  subscriptionHistory?: HistoriqueAbonnement[];
+  accounts: CompteComptable[];
+  journalEntries: EcritureComptable[];
+  fiscalPeriods: PeriodeFiscale[];
+  taxRates: TauxTaxe[];
+  taxDeclarations: DeclarationTaxe[];
+  customers: Client[];
+  vendors: Fournisseur[];
+  products: Produit[];
+  inventoryMovements: MouvementStock[];
+  salesDocuments: DocumentVente[];
+  customerPayments: EncaissementClient[];
+  purchaseDocuments: DocumentAchat[];
+  vendorPayments: PaiementFournisseur[];
+  bankAccounts: CompteBancaire[];
+  bankTransactions: TransactionBancaire[];
+  bankRules: RegleBancaire[];
+  bankReconciliations: RapprochementBancaire[];
+  checks: ChequeEmis[];
+  employees: Employe[];
+  payRuns: CyclePaie[];
+  leaveRequests: DemandeConge[];
+  projects: Projet[];
+  timeEntries: SaisieTemps[];
+  fixedAssets: Immobilisation[];
+  budgets: LigneBudget[];
+  costCenters: CentreCout[];
+  locations: Etablissement[];
+  warehouses: Entrepot[];
+  customFieldDefs: DefinitionChampPersonnalise[];
+  recurringTemplates: ModeleRecurrent[];
+  purchaseOrders: BonCommandeAchat[];
+  goodsReceipts: ReceptionMarchandise[];
+  deferredSchedules: CalendrierEtalement[];
+  workflowRules: RegleAutomatisation[];
+  expenseClaims: NoteFraisEmploye[];
+  savedReports: VueRapportEnregistree[];
+  attachments: PieceJointe[];
+  integrations: IntegrationExterne[];
+  users: CompteUtilisateur[];
+  invitations: InvitationUtilisateur[];
+  auditLogs: JournalAudit[];
+  exchangeRates: TauxChange[];
+  accountantChecklist: TacheRevisionComptable[];
+  accountantComments: CommentaireComptable[];
+}
+
+export type RouteApplication =
+  | 'tableau-de-bord'
+  | 'banque'
+  | 'ventes'
+  | 'depenses'
+  | 'comptabilite'
+  | 'multi-devises'
+  | 'taxes'
+  | 'paie'
+  | 'projets'
+  | 'rapports'
+  | 'automatisation'
+  | 'documents'
+  | 'integrations'
+  | 'espace-comptable'
+  | 'abonnement'
+  | 'profil'
+  | 'utilisateurs'
+  | 'parametres'
+  | 'admin-plateforme'
+  | 'aide';
+
+export interface EntrepriseResumePlateforme {
+  id: string;
+  name: string;
+  sector: ParametresEntreprise['sector'] | string;
+  country: string;
+  city: string;
+  primaryCurrency: CodeDevise | string;
+  nif: string;
+  createdAt: string | null;
+  membersCount: number;
+  subscription: AbonnementEntreprise | null;
+}
+
+export interface UtilisateurResumePlateforme {
+  id: string;
+  email: string;
+  username?: string;
+  fullName: string;
+  phoneE164?: string;
+  phoneVerified?: boolean;
+  isActive: boolean;
+  isStaff: boolean;
+  isSuperuser: boolean;
+  authProvider?: string;
+  lastLogin: string | null;
+  companiesCount: number;
+  rolesSummary: string;
+}
+
+export interface KpisAdminPlateforme {
+  totalCompanies: number;
+  activeUsers: number;
+  totalUsers: number;
+  trialsCount: number;
+  activePaidCount: number;
+  pendingPaymentsCount: number;
+  freeCount: number;
+  expiredCount: number;
+}
+
+export interface ApercuAdminPlateforme {
+  ok: boolean;
+  kpis: KpisAdminPlateforme;
+  platform: ConfigPlateforme;
+  plans: PlanAbonnement[];
+  companies: EntrepriseResumePlateforme[];
+  users: UtilisateurResumePlateforme[];
+}

@@ -1,0 +1,181 @@
+"""Modèles utilisateurs, appartenances RBAC multi-entreprises et invitations."""
+import secrets
+import uuid
+from django.contrib.auth.models import AbstractUser, BaseUserManager
+from django.db import models
+from django.utils import timezone
+from apps.noyau.models import Entreprise
+
+
+class GestionnaireUtilisateur(BaseUserManager):
+    use_in_migrations = True
+
+    def _create_user(self, email: str, password: str | None, **extra_fields):
+        if not email:
+            raise ValueError("L'adresse courriel est obligatoire.")
+        email_norm = self.normalize_email(email).lower()
+        username_brut = (extra_fields.pop("username", None) or "").strip()
+        username_final = username_brut or email_norm
+        user = self.model(email=email_norm, username=username_final, **extra_fields)
+        if password:
+            user.set_password(password)
+        else:
+            user.set_unusable_password()
+        user.save(using=self._db)
+        return user
+
+    def create_user(self, email: str, password: str | None = None, **extra_fields):
+        extra_fields.setdefault("is_staff", False)
+        extra_fields.setdefault("is_superuser", False)
+        return self._create_user(email, password, **extra_fields)
+
+    def create_superuser(self, email: str, password: str, **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        return self._create_user(email, password, **extra_fields)
+
+
+class Utilisateur(AbstractUser):
+    class FournisseurAuth(models.TextChoices):
+        LOCAL = "local", "Identifiant local"
+        GOOGLE = "google", "Google OAuth 2.0"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    email = models.EmailField(unique=True)
+    full_name = models.CharField(max_length=160)
+    avatar_data_url = models.TextField(blank=True, default="")
+    job_title = models.CharField(max_length=120, blank=True, default="")
+    phone = models.CharField(max_length=60, blank=True, default="")
+    phone_e164 = models.CharField(max_length=24, unique=True, null=True, blank=True, default=None, db_index=True)
+    phone_verified = models.BooleanField(default=False)
+    phone_verified_at = models.DateTimeField(null=True, blank=True)
+    bio = models.TextField(blank=True, default="")
+    two_factor_enabled = models.BooleanField(default=False)
+    auth_provider = models.CharField(max_length=16, choices=FournisseurAuth.choices, default=FournisseurAuth.LOCAL)
+    google_sub = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    google_email = models.EmailField(blank=True, default="")
+    last_active_company = models.ForeignKey(Entreprise, null=True, blank=True, on_delete=models.SET_NULL)
+
+    USERNAME_FIELD = "email"
+    REQUIRED_FIELDS = ["full_name"]
+
+    objects = GestionnaireUtilisateur()
+
+    def __str__(self) -> str:
+        return f"{self.full_name} ({self.email})"
+
+
+class CodeVerificationSMS(models.Model):
+    """Défi OTP SMS haché en HMAC-SHA256 avec expiration, usage unique et plafond de tentatives."""
+
+    class Objectif(models.TextChoices):
+        CONNEXION = "login", "Connexion par téléphone"
+        VERIFICATION_PROFIL = "verify_phone", "Vérification du numéro sur le profil"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    utilisateur = models.ForeignKey(Utilisateur, on_delete=models.CASCADE, related_name="codes_sms")
+    challenge_id = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    purpose = models.CharField(max_length=24, choices=Objectif.choices, default=Objectif.CONNEXION)
+    phone_e164 = models.CharField(max_length=24, db_index=True)
+    code_hash = models.CharField(max_length=64)
+    salt = models.CharField(max_length=32)
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    invalidated_at = models.DateTimeField(null=True, blank=True)
+    attempts_count = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=5)
+    resend_available_at = models.DateTimeField()
+    request_ip = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Code de vérification SMS"
+        verbose_name_plural = "Codes de vérification SMS"
+        indexes = [
+            models.Index(fields=["utilisateur", "purpose", "created_at"]),
+        ]
+
+    def est_actif(self) -> bool:
+        now = timezone.now()
+        return (
+            self.used_at is None
+            and self.invalidated_at is None
+            and self.attempts_count < self.max_attempts
+            and now <= self.expires_at
+        )
+
+
+class JournalLimiteAuth(models.Model):
+    """Journal persistant des tentatives d'authentification et d'envoi SMS (compatible multi-workers WSGI)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    scope = models.CharField(max_length=32, db_index=True)
+    key_hash = models.CharField(max_length=64, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["scope", "key_hash", "created_at"]),
+        ]
+
+
+class MembreEntreprise(models.Model):
+    """Association utilisateur <-> entreprise avec l'un des 9 rôles ClairLivre."""
+
+    class Role(models.TextChoices):
+        PROPRIETAIRE = "Propriétaire", "Propriétaire"
+        ADMINISTRATEUR = "Administrateur", "Administrateur"
+        COMPTABLE = "Comptable", "Comptable"
+        GESTIONNAIRE_VENTES = "Gestionnaire de ventes", "Gestionnaire de ventes"
+        GESTIONNAIRE_ACHATS = "Gestionnaire d'achats", "Gestionnaire d'achats"
+        CAISSIER = "Caissier", "Caissier"
+        EMPLOYE = "Employé", "Employé"
+        LECTURE_SEULE = "Lecture seule", "Lecture seule"
+        COMPTABLE_EXTERNE = "Comptable externe", "Comptable externe"
+
+    class Formule(models.TextChoices):
+        ESSAI_30J = "essai_30j", "Essai 30 jours"
+        GRATUIT_LIMITE = "gratuit_limite", "Gratuit limité"
+        PRO = "pro", "Pro PME"
+        INVITATION = "invitation", "Invitation"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    utilisateur = models.ForeignKey(Utilisateur, on_delete=models.CASCADE, related_name="appartenances")
+    entreprise = models.ForeignKey(Entreprise, on_delete=models.CASCADE, related_name="membres")
+    role = models.CharField(max_length=40, choices=Role.choices, default=Role.EMPLOYE)
+    approval_limit_cents = models.BigIntegerField(null=True, blank=True)
+    plan_tier = models.CharField(max_length=24, choices=Formule.choices, default=Formule.ESSAI_30J)
+    is_active = models.BooleanField(default=True)
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("utilisateur", "entreprise")]
+        verbose_name = "Membre d'entreprise"
+        verbose_name_plural = "Membres d'entreprise"
+
+
+class InvitationUtilisateur(models.Model):
+    class Statut(models.TextChoices):
+        EN_ATTENTE = "en_attente", "En attente"
+        ACCEPTEE = "acceptée", "Acceptée"
+        REVOQUEE = "révoquée", "Révoquée"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    entreprise = models.ForeignKey(Entreprise, on_delete=models.CASCADE, related_name="invitations")
+    code = models.CharField(max_length=40, unique=True)
+    email = models.EmailField()
+    recipient_name = models.CharField(max_length=160)
+    role = models.CharField(max_length=40, choices=MembreEntreprise.Role.choices)
+    invited_by_name = models.CharField(max_length=160)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.EN_ATTENTE)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+
+    @classmethod
+    def generer_code(cls) -> str:
+        return f"INV-{secrets.token_hex(3).upper()}"
+
+    def est_expiree(self) -> bool:
+        return timezone.now() > self.expires_at
+

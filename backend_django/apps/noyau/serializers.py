@@ -1,0 +1,276 @@
+from rest_framework import serializers
+from .models import (
+    AbonnementEntreprise,
+    CentreCout,
+    DeclarationTaxe,
+    Entrepot,
+    Entreprise,
+    Etablissement,
+    HistoriqueAbonnement,
+    IntegrationExterne,
+    JournalAudit,
+    PaiementAbonnement,
+    PeriodeFiscale,
+    PieceJointe,
+    PlanAbonnement,
+    PlateformeConfig,
+    RegleAutomatisation,
+    TauxChange,
+    TauxTaxe,
+)
+
+
+class PlateformeConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PlateformeConfig
+        fields = "__all__"
+
+
+class EntrepriseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Entreprise
+        fields = "__all__"
+
+
+class EtablissementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Etablissement
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class EntrepotSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Entrepot
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class CentreCoutSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CentreCout
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class TauxChangeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TauxChange
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class PeriodeFiscaleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PeriodeFiscale
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class TauxTaxeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TauxTaxe
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class DeclarationTaxeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DeclarationTaxe
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class JournalAuditSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JournalAudit
+        fields = "__all__"
+        read_only_fields = ["entreprise", "chain_index", "previous_hash", "hash"]
+
+
+class PieceJointeSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PieceJointe
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class IntegrationExterneSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = IntegrationExterne
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class RegleAutomatisationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RegleAutomatisation
+        fields = "__all__"
+        read_only_fields = ["entreprise"]
+
+
+class PlanAbonnementSerializer(serializers.ModelSerializer):
+    monthlyPriceCents = serializers.IntegerField(source="monthly_price_cents")
+    annualPriceCents = serializers.IntegerField(source="annual_price_cents")
+    allowsMonthly = serializers.BooleanField(source="allows_monthly")
+    allowsAnnual = serializers.BooleanField(source="allows_annual")
+    trialEligible = serializers.BooleanField(source="trial_eligible")
+    trialDurationDays = serializers.IntegerField(source="trial_duration_days")
+    isFree = serializers.BooleanField(source="is_free")
+    isActive = serializers.BooleanField(source="is_active")
+    displayOrder = serializers.IntegerField(source="display_order")
+    updatedAt = serializers.DateTimeField(source="updated_at", read_only=True)
+
+    class Meta:
+        model = PlanAbonnement
+        fields = [
+            "code",
+            "name",
+            "tagline",
+            "description",
+            "currency",
+            "monthlyPriceCents",
+            "annualPriceCents",
+            "allowsMonthly",
+            "allowsAnnual",
+            "trialEligible",
+            "trialDurationDays",
+            "isFree",
+            "isActive",
+            "displayOrder",
+            "features",
+            "limits",
+            "updatedAt",
+        ]
+        read_only_fields = ["code", "isFree", "updatedAt"]
+
+
+class AbonnementEntrepriseSerializer(serializers.ModelSerializer):
+    companyId = serializers.UUIDField(source="entreprise_id", read_only=True)
+    planCode = serializers.CharField(source="plan_code", read_only=True)
+    planNameSnapshot = serializers.CharField(source="plan_name_snapshot", read_only=True)
+    billingCycle = serializers.CharField(source="billing_cycle", read_only=True)
+    unitPriceCentsSnapshot = serializers.IntegerField(source="unit_price_cents_snapshot", read_only=True)
+    currencySnapshot = serializers.CharField(source="currency_snapshot", read_only=True)
+    trialDaysSnapshot = serializers.IntegerField(source="trial_days_snapshot", read_only=True)
+    startedAt = serializers.DateTimeField(source="started_at", read_only=True)
+    trialStartAt = serializers.DateTimeField(source="trial_start_at", read_only=True)
+    trialEndAt = serializers.DateTimeField(source="trial_end_at", read_only=True)
+    currentPeriodStart = serializers.DateTimeField(source="current_period_start", read_only=True)
+    currentPeriodEnd = serializers.DateTimeField(source="current_period_end", read_only=True)
+    nextBillingAt = serializers.DateTimeField(source="next_billing_at", read_only=True)
+    autoRenew = serializers.BooleanField(source="auto_renew", read_only=True)
+    cancelAtPeriodEnd = serializers.BooleanField(source="cancel_at_period_end", read_only=True)
+    cancelledAt = serializers.DateTimeField(source="cancelled_at", read_only=True)
+    expirationNotifiedAt = serializers.DateTimeField(source="expiration_notified_at", read_only=True)
+    pendingUpgradePlanCode = serializers.CharField(source="pending_upgrade_plan_code", read_only=True)
+    pendingUpgradeCycle = serializers.CharField(source="pending_upgrade_cycle", read_only=True)
+    updatedAt = serializers.DateTimeField(source="updated_at", read_only=True)
+
+    class Meta:
+        model = AbonnementEntreprise
+        fields = [
+            "id",
+            "companyId",
+            "planCode",
+            "planNameSnapshot",
+            "status",
+            "modality",
+            "billingCycle",
+            "unitPriceCentsSnapshot",
+            "currencySnapshot",
+            "trialDaysSnapshot",
+            "startedAt",
+            "trialStartAt",
+            "trialEndAt",
+            "currentPeriodStart",
+            "currentPeriodEnd",
+            "nextBillingAt",
+            "autoRenew",
+            "cancelAtPeriodEnd",
+            "cancelledAt",
+            "expirationNotifiedAt",
+            "pendingUpgradePlanCode",
+            "pendingUpgradeCycle",
+            "updatedAt",
+        ]
+
+
+class PaiementAbonnementSerializer(serializers.ModelSerializer):
+    companyId = serializers.UUIDField(source="entreprise_id", read_only=True)
+    subscriptionId = serializers.UUIDField(source="abonnement_id", read_only=True)
+    planCode = serializers.CharField(source="plan_code", read_only=True)
+    planNameSnapshot = serializers.CharField(source="plan_name_snapshot", read_only=True)
+    billingCycle = serializers.CharField(source="billing_cycle", read_only=True)
+    amountCents = serializers.IntegerField(source="amount_cents", read_only=True)
+    gatewayCode = serializers.CharField(source="gateway_code", read_only=True)
+    transactionReference = serializers.CharField(source="transaction_reference", read_only=True)
+    providerTransactionId = serializers.CharField(source="provider_transaction_id", read_only=True)
+    checkoutUrl = serializers.CharField(source="checkout_url", read_only=True)
+    idempotencyKey = serializers.CharField(source="idempotency_key", read_only=True)
+    targetAction = serializers.CharField(source="target_action", read_only=True)
+    failureReason = serializers.CharField(source="failure_reason", read_only=True)
+    paidAt = serializers.DateTimeField(source="paid_at", read_only=True)
+    createdAt = serializers.DateTimeField(source="created_at", read_only=True)
+    updatedAt = serializers.DateTimeField(source="updated_at", read_only=True)
+
+    class Meta:
+        model = PaiementAbonnement
+        fields = [
+            "id",
+            "companyId",
+            "subscriptionId",
+            "planCode",
+            "planNameSnapshot",
+            "billingCycle",
+            "amountCents",
+            "currency",
+            "status",
+            "gatewayCode",
+            "transactionReference",
+            "providerTransactionId",
+            "checkoutUrl",
+            "idempotencyKey",
+            "targetAction",
+            "failureReason",
+            "paidAt",
+            "createdAt",
+            "updatedAt",
+        ]
+
+
+class HistoriqueAbonnementSerializer(serializers.ModelSerializer):
+    companyId = serializers.UUIDField(source="entreprise_id", read_only=True)
+    subscriptionId = serializers.UUIDField(source="abonnement_id", read_only=True)
+    previousPlanCode = serializers.CharField(source="previous_plan_code", read_only=True)
+    newPlanCode = serializers.CharField(source="new_plan_code", read_only=True)
+    previousStatus = serializers.CharField(source="previous_status", read_only=True)
+    newStatus = serializers.CharField(source="new_status", read_only=True)
+    previousCycle = serializers.CharField(source="previous_cycle", read_only=True)
+    newCycle = serializers.CharField(source="new_cycle", read_only=True)
+    amountCents = serializers.IntegerField(source="amount_cents", read_only=True)
+    actorUserId = serializers.CharField(source="actor_user_id", read_only=True)
+    actorName = serializers.CharField(source="actor_name", read_only=True)
+    createdAt = serializers.DateTimeField(source="created_at", read_only=True)
+
+    class Meta:
+        model = HistoriqueAbonnement
+        fields = [
+            "id",
+            "companyId",
+            "subscriptionId",
+            "action",
+            "previousPlanCode",
+            "newPlanCode",
+            "previousStatus",
+            "newStatus",
+            "previousCycle",
+            "newCycle",
+            "amountCents",
+            "currency",
+            "actorUserId",
+            "actorName",
+            "reason",
+            "createdAt",
+        ]
+

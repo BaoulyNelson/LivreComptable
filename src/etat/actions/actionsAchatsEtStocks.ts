@@ -1,0 +1,795 @@
+// ============================================================================
+// ACTIONS ACHATS, FOURNISSEURS, BONS DE COMMANDE & STOCKS — CLAIRLIVRE
+// ============================================================================
+
+import {
+  avancerDateRecurrente,
+  comptabiliserAjustementStockMultiLignes,
+  comptabiliserAssemblageKit,
+  comptabiliserFactureDepuisBonCommande,
+  comptabiliserReceptionCommande,
+} from '../../moteur/moteurAvance';
+import {
+  ajouterEcritureScellee,
+  ajouterJournalAuditScelle,
+  comptabiliserDocumentAchat,
+  comptabiliserPaiementFournisseur,
+  construireEcritureValidee,
+  identifiantSuivantMoteur,
+} from '../../moteur/moteurComptable';
+import type {
+  BonCommandeAchat,
+  DocumentAchat,
+  Produit,
+  ReceptionMarchandise,
+} from '../../types/comptabilite';
+import {
+  convertirCentimesVersBase,
+  pourcentageDeCentimes,
+  versCentimes,
+} from '../../utilitaires/monnaie';
+import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
+
+type ActionsAchatsEtStocks = Pick<
+  EtatMagasinApplication,
+  | 'enregistrerFournisseur'
+  | 'enregistrerDocumentAchat'
+  | 'approuverDocumentAchat'
+  | 'enregistrerPaiementFournisseur'
+  | 'enregistrerBonCommande'
+  | 'receptionnerBonCommande'
+  | 'convertirBonCommandeEnFacture'
+  | 'creerBonsCommandeReapprovisionnement'
+  | 'ajusterStockProduit'
+  | 'comptabiliserAjustementStockMulti'
+  | 'assemblerKitProduit'
+  | 'comptabiliserLotDepenses'
+>;
+
+export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): ActionsAchatsEtStocks {
+  return {
+    enregistrerFournisseur: (fournisseur) => {
+      ctx.modifierEntrepriseActive((entreprise) => {
+        const existe = entreprise.vendors.some((v) => v.id === fournisseur.id);
+        return {
+          ...entreprise,
+          vendors: existe
+            ? entreprise.vendors.map((v) => (v.id === fournisseur.id ? fournisseur : v))
+            : [fournisseur, ...entreprise.vendors],
+          auditLogs: ajouterJournalAuditScelle(
+            entreprise.auditLogs,
+            ctx.creerAudit(existe ? 'modification' : 'création', 'Fournisseur', fournisseur.id, fournisseur.name)
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({ title: `Fournisseur ${fournisseur.name} enregistré`, variant: 'succes' });
+    },
+
+    enregistrerDocumentAchat: (doc, comptabiliserMaintenant) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const fournisseur = entreprise.vendors.find((v) => v.id === doc.vendorId);
+      if (!fournisseur) return { ok: false, error: 'Fournisseur introuvable.' };
+      const compteBanque = doc.bankAccountId
+        ? entreprise.bankAccounts.find((b) => b.id === doc.bankAccountId)
+        : undefined;
+
+      const totalBase = convertirCentimesVersBase(doc.totalCents, doc.exchangeRate || 1);
+      const approbationRequise =
+        doc.status === 'à_approuver' ||
+        (totalBase > entreprise.settings.expenseApprovalThresholdCents &&
+          etat.currentUserRole !== 'Propriétaire' &&
+          etat.currentUserRole !== 'Administrateur' &&
+          etat.currentUserRole !== 'Comptable');
+
+      try {
+        let nouvelleEcriture = null;
+        const statutEffectif = approbationRequise ? 'à_approuver' : doc.status;
+        const docAEnregistrer: DocumentAchat = { ...doc, status: statutEffectif };
+
+        if (comptabiliserMaintenant && !approbationRequise && doc.type !== 'bon_commande') {
+          nouvelleEcriture = comptabiliserDocumentAchat({
+            doc: docAEnregistrer,
+            vendorName: fournisseur.name,
+            bankAccount: compteBanque,
+            accounts: entreprise.accounts,
+            taxRates: entreprise.taxRates,
+            periods: entreprise.fiscalPeriods,
+            entryNumber: `${doc.type === 'depense' ? 'BQ' : 'AC'}-${doc.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+            createdBy: etat.currentUserName,
+          });
+          docAEnregistrer.journalEntryId = nouvelleEcriture.id;
+        }
+
+        ctx.modifierEntrepriseActive((comp) => {
+          const existe = comp.purchaseDocuments.some((d) => d.id === docAEnregistrer.id);
+          const txsBanqueSuppl =
+            nouvelleEcriture && docAEnregistrer.type === 'depense' && compteBanque
+              ? [
+                  {
+                    id: identifiantSuivantMoteur('bt'),
+                    bankAccountId: compteBanque.id,
+                    date: docAEnregistrer.date,
+                    description: `${docAEnregistrer.lines[0]?.description || 'Dépense'} — ${fournisseur.name}`,
+                    payeeName: fournisseur.name,
+                    amountCents: -docAEnregistrer.totalCents,
+                    currency: compteBanque.currency,
+                    status: 'catégorisée' as const,
+                    matchedDocId: docAEnregistrer.id,
+                    matchedDocType: 'depense' as const,
+                    categoryAccountId: docAEnregistrer.lines[0]?.accountId,
+                    journalEntryId: nouvelleEcriture.id,
+                  },
+                  ...comp.bankTransactions,
+                ]
+              : comp.bankTransactions;
+
+          return {
+            ...comp,
+            purchaseDocuments: existe
+              ? comp.purchaseDocuments.map((d) => (d.id === docAEnregistrer.id ? docAEnregistrer : d))
+              : [docAEnregistrer, ...comp.purchaseDocuments],
+            journalEntries: nouvelleEcriture
+              ? ajouterEcritureScellee(comp.journalEntries, nouvelleEcriture)
+              : comp.journalEntries,
+            bankTransactions: txsBanqueSuppl,
+            settings: {
+              ...comp.settings,
+              onboardingSteps: { ...comp.settings.onboardingSteps, firstExpense: true },
+            },
+            auditLogs: ajouterJournalAuditScelle(
+              comp.auditLogs,
+              ctx.creerAudit(
+                existe ? 'modification' : 'création',
+                "Document d'achat",
+                docAEnregistrer.id,
+                docAEnregistrer.number,
+                `Statut : ${docAEnregistrer.status}`
+              )
+            ),
+          };
+        }, true);
+
+        etat.afficherNotification({
+          title: approbationRequise
+            ? `${docAEnregistrer.number} soumis pour approbation`
+            : `${docAEnregistrer.number} comptabilisé`,
+          variant: approbationRequise ? 'info' : 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        etat.afficherNotification({ title: 'Enregistrement refusé', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    approuverDocumentAchat: (docId) => {
+      const etat = ctx.lireEtat();
+      const doc = etat.obtenirEntrepriseActive().purchaseDocuments.find((d) => d.id === docId);
+      if (!doc) return { ok: false, error: 'Document introuvable.' };
+      return etat.enregistrerDocumentAchat(
+        { ...doc, status: doc.type === 'depense' ? 'payée' : 'approuvée' },
+        true
+      );
+    },
+
+    enregistrerPaiementFournisseur: (paiement) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const fournisseur = entreprise.vendors.find((v) => v.id === paiement.vendorId);
+      const banque = entreprise.bankAccounts.find((b) => b.id === paiement.bankAccountId);
+      if (!fournisseur || !banque) return { ok: false, error: 'Fournisseur ou banque introuvable.' };
+
+      try {
+        const je = comptabiliserPaiementFournisseur({
+          payment: paiement,
+          vendorName: fournisseur.name,
+          bankAccount: banque,
+          bills: entreprise.purchaseDocuments,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `BQ-${paiement.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          purchaseDocuments: comp.purchaseDocuments.map((doc) => {
+            const alloc = paiement.allocations.find((a) => a.documentId === doc.id);
+            if (!alloc) return doc;
+            const netDu = Math.max(0, doc.totalCents - (doc.withholdingCents || 0));
+            const nouveauPaye = Math.min(netDu, doc.paidCents + alloc.amountCents);
+            return {
+              ...doc,
+              paidCents: nouveauPaye,
+              status: nouveauPaye >= netDu ? 'payée' : 'partiellement_payée',
+            };
+          }),
+          vendorPayments: [{ ...paiement, journalEntryId: je.id }, ...comp.vendorPayments],
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          bankTransactions: [
+            {
+              id: identifiantSuivantMoteur('bt'),
+              bankAccountId: banque.id,
+              date: paiement.date,
+              description: `Paiement fournisseur ${paiement.number} — ${fournisseur.name}`,
+              payeeName: fournisseur.name,
+              amountCents: -paiement.amountCents,
+              currency: banque.currency,
+              status: 'catégorisée',
+              matchedDocId: paiement.allocations[0]?.documentId,
+              matchedDocType: 'facture_fournisseur',
+              categoryAccountId: 'acc_2100',
+              journalEntryId: je.id,
+            },
+            ...comp.bankTransactions,
+          ],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('création', 'Paiement fournisseur', paiement.id, paiement.number, fournisseur.name)
+          ),
+        }), true);
+
+        etat.afficherNotification({
+          title: `Paiement ${paiement.number} comptabilisé`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Paiement refusé', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    enregistrerBonCommande: (bc) => {
+      ctx.modifierEntrepriseActive((entreprise) => {
+        const existe = (entreprise.purchaseOrders || []).some((x) => x.id === bc.id);
+        return {
+          ...entreprise,
+          purchaseOrders: existe
+            ? entreprise.purchaseOrders.map((x) => (x.id === bc.id ? bc : x))
+            : [bc, ...(entreprise.purchaseOrders || [])],
+          auditLogs: ajouterJournalAuditScelle(
+            entreprise.auditLogs,
+            ctx.creerAudit(existe ? 'modification' : 'création', 'Bon de commande', bc.id, bc.number)
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({ title: `Bon de commande ${bc.number} enregistré`, variant: 'succes' });
+    },
+
+    receptionnerBonCommande: ({ poId, date, warehouseId, receivedByLine }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const bc = (entreprise.purchaseOrders || []).find((p) => p.id === poId);
+      if (!bc) return { ok: false, error: 'Bon de commande introuvable.' };
+      if (bc.status === 'annulé' || bc.status === 'facturé') {
+        return { ok: false, error: 'Ce bon de commande ne peut plus être réceptionné.' };
+      }
+
+      const fournisseur = entreprise.vendors.find((v) => v.id === bc.vendorId);
+      const articlesARecevoir = bc.lines
+        .map((l) => {
+          const demande = Math.max(0, Math.min(l.qtyOrdered - l.qtyReceived, receivedByLine[l.id] || 0));
+          return { line: l, qtyReceived: demande };
+        })
+        .filter((x) => x.qtyReceived > 0);
+
+      if (articlesARecevoir.length === 0) {
+        return { ok: false, error: 'Saisissez au moins une quantité réceptionnée > 0.' };
+      }
+
+      const taux = bc.exchangeRate || 1;
+      const reception: ReceptionMarchandise = {
+        id: identifiantSuivantMoteur('recp'),
+        number: `REC-2026-${String((entreprise.goodsReceipts || []).length + 1).padStart(4, '0')}`,
+        purchaseOrderId: bc.id,
+        purchaseOrderNumber: bc.number,
+        vendorId: bc.vendorId,
+        warehouseId: warehouseId || bc.warehouseId,
+        date,
+        items: articlesARecevoir.map(({ line, qtyReceived }) => ({
+          productId: line.productId,
+          description: line.description,
+          qtyReceived,
+          unitCostCents: line.unitCostCents,
+        })),
+        totalValueBaseCents: articlesARecevoir.reduce(
+          (s, { line, qtyReceived }) => s + convertirCentimesVersBase(Math.round(qtyReceived * line.unitCostCents), taux),
+          0
+        ),
+        createdAt: new Date().toISOString(),
+      };
+
+      try {
+        const je = comptabiliserReceptionCommande({
+          receipt: reception,
+          po: bc,
+          vendorName: fournisseur?.name || 'Fournisseur',
+          products: entreprise.products,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `AC-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        reception.journalEntryId = je.id;
+
+        ctx.modifierEntrepriseActive((comp) => {
+          const produitsMaj = comp.products.map((p) => {
+            const artRecu = articlesARecevoir.find((x) => x.line.productId === p.id);
+            if (!artRecu || !p.trackInventory) return p;
+            const ajoutQte = artRecu.qtyReceived;
+            const ajoutCoutBase = convertirCentimesVersBase(artRecu.line.unitCostCents, taux);
+            const ancienneVal = p.stockQty * p.purchaseCostCents;
+            const nouvelleQte = p.stockQty + ajoutQte;
+            const nouveauCout =
+              nouvelleQte > 0 ? Math.round((ancienneVal + ajoutQte * ajoutCoutBase) / nouvelleQte) : ajoutCoutBase;
+            return { ...p, stockQty: nouvelleQte, purchaseCostCents: nouveauCout };
+          });
+
+          const nouveauxMouvements = articlesARecevoir
+            .filter((x) => x.line.productId)
+            .map((x) => ({
+              id: identifiantSuivantMoteur('im'),
+              date,
+              productId: x.line.productId!,
+              warehouseId: reception.warehouseId,
+              type: 'entrée' as const,
+              qty: x.qtyReceived,
+              unitCostCents: convertirCentimesVersBase(x.line.unitCostCents, taux),
+              totalCostCents: convertirCentimesVersBase(Math.round(x.qtyReceived * x.line.unitCostCents), taux),
+              reference: reception.number,
+              reason: `Réception BC ${bc.number}`,
+              journalEntryId: je.id,
+            }));
+
+          const lignesBcMaj = bc.lines.map((l) => {
+            const artRecu = articlesARecevoir.find((x) => x.line.id === l.id);
+            return artRecu ? { ...l, qtyReceived: l.qtyReceived + artRecu.qtyReceived } : l;
+          });
+          const toutRecu = lignesBcMaj.every((l) => l.qtyReceived >= l.qtyOrdered);
+
+          return {
+            ...comp,
+            products: produitsMaj,
+            inventoryMovements: [...nouveauxMouvements, ...comp.inventoryMovements],
+            goodsReceipts: [reception, ...(comp.goodsReceipts || [])],
+            purchaseOrders: (comp.purchaseOrders || []).map((p) =>
+              p.id === bc.id
+                ? { ...p, lines: lignesBcMaj, status: toutRecu ? 'reçu' : 'partiellement_reçu' }
+                : p
+            ),
+            journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+            auditLogs: ajouterJournalAuditScelle(
+              comp.auditLogs,
+              ctx.creerAudit('validation', 'Réception commande', reception.id, reception.number, `BC ${bc.number}`)
+            ),
+          };
+        }, true);
+
+        etat.afficherNotification({
+          title: `Réception ${reception.number} comptabilisée en stock`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Réception refusée', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    convertirBonCommandeEnFacture: (poId, date) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const bc = (entreprise.purchaseOrders || []).find((p) => p.id === poId);
+      if (!bc) return { ok: false, error: 'Bon de commande introuvable.' };
+      if (bc.status === 'facturé') return { ok: false, error: 'Ce bon de commande est déjà facturé.' };
+      const fournisseur = entreprise.vendors.find((v) => v.id === bc.vendorId);
+
+      const lignesDoc = bc.lines.map((l) => {
+        const tr = entreprise.taxRates.find((t) => t.id === l.taxRateId);
+        const sub = Math.round(l.qtyOrdered * l.unitCostCents);
+        const taxe = pourcentageDeCentimes(sub, tr?.ratePercent || 0);
+        return {
+          id: identifiantSuivantMoteur('pl'),
+          productId: l.productId,
+          description: l.description,
+          quantity: l.qtyOrdered,
+          unitPriceCents: l.unitCostCents,
+          discountPercent: 0,
+          taxRateId: l.taxRateId,
+          accountId: l.accountId,
+          locationId: bc.locationId,
+          subtotalCents: sub,
+          taxCents: taxe,
+          totalCents: sub + taxe,
+        };
+      });
+
+      const subTot = lignesDoc.reduce((s, l) => s + l.subtotalCents, 0);
+      const taxTot = lignesDoc.reduce((s, l) => s + l.taxCents, 0);
+      const numFacture = `${entreprise.settings.billPrefix}-2026-${String(entreprise.purchaseDocuments.length + 1).padStart(4, '0')}`;
+      const factureFourn: DocumentAchat = {
+        id: identifiantSuivantMoteur('bill'),
+        type: 'facture_fournisseur',
+        number: numFacture,
+        vendorId: bc.vendorId,
+        purchaseOrderId: bc.id,
+        locationId: bc.locationId,
+        date,
+        dueDate: avancerDateRecurrente(date, 'mensuel'),
+        currency: bc.currency,
+        exchangeRate: bc.exchangeRate,
+        lines: lignesDoc,
+        subtotalCents: subTot,
+        taxTotalCents: taxTot,
+        withholdingCents: 0,
+        totalCents: subTot + taxTot,
+        paidCents: 0,
+        status: 'approuvée',
+        notes: `Facture générée depuis bon de commande ${bc.number}`,
+        createdAt: new Date().toISOString(),
+      };
+
+      const dejaRecu = bc.lines.some((l) => l.qtyReceived > 0);
+      if (dejaRecu) {
+        try {
+          const je = comptabiliserFactureDepuisBonCommande({
+            bill: factureFourn,
+            po: bc,
+            vendorName: fournisseur?.name || 'Fournisseur',
+            accounts: entreprise.accounts,
+            taxRates: entreprise.taxRates,
+            periods: entreprise.fiscalPeriods,
+            entryNumber: `AC-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+            createdBy: etat.currentUserName,
+          });
+          factureFourn.journalEntryId = je.id;
+          ctx.modifierEntrepriseActive((comp) => ({
+            ...comp,
+            purchaseDocuments: [factureFourn, ...comp.purchaseDocuments],
+            purchaseOrders: (comp.purchaseOrders || []).map((p) =>
+              p.id === bc.id ? { ...p, status: 'facturé', convertedBillId: factureFourn.id } : p
+            ),
+            journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+            auditLogs: ajouterJournalAuditScelle(
+              comp.auditLogs,
+              ctx.creerAudit('création', 'Facture fournisseur (BC)', factureFourn.id, factureFourn.number, `Apurement BC ${bc.number}`)
+            ),
+          }), true);
+          etat.afficherNotification({
+            title: `Facture ${numFacture} créée (BC ${bc.number} apuré)`,
+            variant: 'succes',
+            canUndo: true,
+          });
+          return { ok: true, billNumber: numFacture };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Erreur';
+          etat.afficherNotification({ title: 'Conversion impossible', description: msg, variant: 'erreur' });
+          return { ok: false, error: msg };
+        }
+      } else {
+        const res = etat.enregistrerDocumentAchat(factureFourn, true);
+        if (!res.ok) return res;
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          purchaseOrders: (comp.purchaseOrders || []).map((p) =>
+            p.id === bc.id ? { ...p, status: 'facturé', convertedBillId: factureFourn.id } : p
+          ),
+        }));
+        return { ok: true, billNumber: numFacture };
+      }
+    },
+
+    creerBonsCommandeReapprovisionnement: () => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const articlesBas = entreprise.products.filter(
+        (p) => p.trackInventory && p.stockQty <= p.reorderPoint
+      );
+      if (articlesBas.length === 0) {
+        etat.afficherNotification({ title: "Aucun article sous le seuil d'alerte", variant: 'info' });
+        return { ok: false, poCount: 0, error: "Aucun article sous le seuil d'alerte." };
+      }
+      const fournisseur = entreprise.vendors[0];
+      if (!fournisseur) return { ok: false, poCount: 0, error: 'Aucun fournisseur configuré.' };
+
+      const lignesBc = articlesBas.map((p) => ({
+        id: identifiantSuivantMoteur('pol'),
+        productId: p.id,
+        description: p.name,
+        qtyOrdered: Math.max(5, p.reorderPoint * 2 - p.stockQty),
+        qtyReceived: 0,
+        unitCostCents: p.purchaseCostCents || versCentimes(1_000),
+        taxRateId: p.taxRateId || 'tax_tca10',
+        accountId: p.inventoryAccountId || 'acc_1300',
+      }));
+      const sub = lignesBc.reduce((s, l) => s + l.qtyOrdered * l.unitCostCents, 0);
+      const taxe = pourcentageDeCentimes(sub, 10);
+      const bc: BonCommandeAchat = {
+        id: identifiantSuivantMoteur('po'),
+        number: `BC-2026-${String((entreprise.purchaseOrders || []).length + 19).padStart(4, '0')}`,
+        vendorId: fournisseur.id,
+        warehouseId: entreprise.warehouses?.[0]?.id,
+        locationId: entreprise.locations?.[0]?.id,
+        date: '2026-11-22',
+        expectedDate: '2026-12-02',
+        currency: 'HTG',
+        exchangeRate: 1,
+        lines: lignesBc,
+        subtotalCents: sub,
+        taxTotalCents: taxe,
+        totalCents: sub + taxe,
+        status: 'brouillon',
+        notes: `Réapprovisionnement automatique (${articlesBas.length} article(s) sous seuil).`,
+        createdAt: new Date().toISOString(),
+      };
+      etat.enregistrerBonCommande(bc);
+      return { ok: true, poCount: 1 };
+    },
+
+    ajusterStockProduit: (produitId, deltaQuantite, motif) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const prod = entreprise.products.find((p) => p.id === produitId);
+      if (!prod) return { ok: false, error: 'Produit introuvable.' };
+      if (prod.stockQty + deltaQuantite < 0) {
+        return { ok: false, error: 'Quantité résultante négative refusée.' };
+      }
+      const montantCentimes = Math.abs(deltaQuantite) * prod.purchaseCostCents;
+      const compteStock = entreprise.accounts.find((a) => a.id === prod.inventoryAccountId) || entreprise.accounts[0];
+      const compteCogs = entreprise.accounts.find((a) => a.id === prod.cogsAccountId) || entreprise.accounts[0];
+
+      try {
+        let je = null;
+        if (montantCentimes > 0) {
+          je = construireEcritureValidee({
+            entryNumber: `OD-STK-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+            date: '2026-11-22',
+            journal: 'OD',
+            reference: `ADJ-${prod.sku}`,
+            memo: `Ajustement stock (${motif}) — ${prod.name}`,
+            lines: [
+              {
+                id: identifiantSuivantMoteur('jl'),
+                accountId: deltaQuantite >= 0 ? compteStock.id : compteCogs.id,
+                accountCode: deltaQuantite >= 0 ? compteStock.code : compteCogs.code,
+                accountName: deltaQuantite >= 0 ? compteStock.name : compteCogs.name,
+                description: motif,
+                debitCents: montantCentimes,
+                creditCents: 0,
+                currency: 'HTG',
+              },
+              {
+                id: identifiantSuivantMoteur('jl'),
+                accountId: deltaQuantite >= 0 ? compteCogs.id : compteStock.id,
+                accountCode: deltaQuantite >= 0 ? compteCogs.code : compteStock.code,
+                accountName: deltaQuantite >= 0 ? compteCogs.name : compteStock.name,
+                description: motif,
+                debitCents: 0,
+                creditCents: montantCentimes,
+                currency: 'HTG',
+              },
+            ],
+            sourceType: 'ajustement_stock',
+            createdBy: etat.currentUserName,
+            periods: entreprise.fiscalPeriods,
+          });
+        }
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          products: comp.products.map((p) =>
+            p.id === produitId ? { ...p, stockQty: p.stockQty + deltaQuantite } : p
+          ),
+          inventoryMovements: [
+            {
+              id: identifiantSuivantMoteur('im'),
+              date: '2026-11-22',
+              productId: produitId,
+              type: 'ajustement',
+              qty: Math.abs(deltaQuantite),
+              unitCostCents: prod.purchaseCostCents,
+              totalCostCents: montantCentimes,
+              reference: `ADJ-${prod.sku}`,
+              reason: motif,
+              journalEntryId: je?.id,
+            },
+            ...comp.inventoryMovements,
+          ],
+          journalEntries: je ? ajouterEcritureScellee(comp.journalEntries, je) : comp.journalEntries,
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'modification',
+              'Ajustement stock',
+              prod.id,
+              prod.sku,
+              `${deltaQuantite >= 0 ? '+' : ''}${deltaQuantite} (${motif})`
+            )
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: 'Stock ajusté et comptabilisé',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+
+    comptabiliserAjustementStockMulti: ({ date, reason, items }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const mappes = items
+        .map((it) => ({ product: entreprise.products.find((p) => p.id === it.productId), qtyDelta: it.qtyDelta }))
+        .filter((x): x is { product: Produit; qtyDelta: number } => Boolean(x.product && x.qtyDelta !== 0));
+      if (mappes.length === 0) return { ok: false, error: "Aucune ligne d'ajustement non nulle." };
+
+      try {
+        const ref = `INV-ADJ-${String(entreprise.inventoryMovements.length + 1).padStart(4, '0')}`;
+        const je = comptabiliserAjustementStockMultiLignes({
+          date,
+          reference: ref,
+          reason: reason || 'Inventaire physique multi-lignes',
+          items: mappes,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `IM-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          products: comp.products.map((p) => {
+            const adj = mappes.find((m) => m.product.id === p.id);
+            return adj ? { ...p, stockQty: Math.max(0, p.stockQty + adj.qtyDelta) } : p;
+          }),
+          inventoryMovements: [
+            ...mappes.map((m) => ({
+              id: identifiantSuivantMoteur('im'),
+              date,
+              productId: m.product.id,
+              type: 'ajustement' as const,
+              qty: m.qtyDelta,
+              unitCostCents: m.product.purchaseCostCents,
+              totalCostCents: Math.round(Math.abs(m.qtyDelta) * m.product.purchaseCostCents),
+              reference: ref,
+              reason,
+              journalEntryId: je.id,
+            })),
+            ...comp.inventoryMovements,
+          ],
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Ajustement stock multi-lignes', je.id, ref, `${mappes.length} articles`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Ajustement multi-lignes (${mappes.length} articles) comptabilisé`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Ajustement refusé', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    assemblerKitProduit: ({ kitId, qty, date }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const kit = entreprise.products.find((p) => p.id === kitId);
+      if (!kit) return { ok: false, error: 'Kit introuvable.' };
+      try {
+        const ref = `KIT-${String(entreprise.inventoryMovements.length + 1).padStart(4, '0')}`;
+        const { entry, updatedProducts, unitKitCostCents } = comptabiliserAssemblageKit({
+          kit,
+          assembleQty: qty,
+          products: entreprise.products,
+          date,
+          reference: ref,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `IM-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          products: updatedProducts,
+          inventoryMovements: [
+            {
+              id: identifiantSuivantMoteur('im'),
+              date,
+              productId: kit.id,
+              type: 'assemblage',
+              qty,
+              unitCostCents: unitKitCostCents,
+              totalCostCents: qty * unitKitCostCents,
+              reference: ref,
+              reason: `Assemblage kit (${qty} unités)`,
+              journalEntryId: entry.id,
+            },
+            ...comp.inventoryMovements,
+          ],
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, entry),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Assemblage kit', kit.id, `${qty} × ${kit.name}`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `${qty} × ${kit.name} assemblé(s) en stock`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Assemblage impossible', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    comptabiliserLotDepenses: (lignes) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const valides = lignes.filter((r) => r.vendorId && r.amountCents > 0);
+      if (valides.length === 0) return { ok: false, created: 0, error: 'Aucune dépense valide saisie.' };
+
+      let creees = 0;
+      for (const r of valides) {
+        const tr = entreprise.taxRates.find((t) => t.id === r.taxRateId);
+        const taxe = pourcentageDeCentimes(r.amountCents, tr?.ratePercent || 0);
+        const num = `DEP-LOT-${String(etat.obtenirEntrepriseActive().purchaseDocuments.length + 1).padStart(4, '0')}`;
+        const pdoc: DocumentAchat = {
+          id: identifiantSuivantMoteur('exp'),
+          type: 'depense',
+          number: num,
+          vendorId: r.vendorId,
+          date: r.date,
+          dueDate: r.date,
+          currency: 'HTG',
+          exchangeRate: 1,
+          paymentMethod: 'virement',
+          bankAccountId: r.bankAccountId || entreprise.bankAccounts[0]?.id,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('pl'),
+              description: r.description || 'Dépense par lot',
+              quantity: 1,
+              unitPriceCents: r.amountCents,
+              discountPercent: 0,
+              taxRateId: r.taxRateId,
+              accountId: r.accountId || 'acc_6140',
+              subtotalCents: r.amountCents,
+              taxCents: taxe,
+              totalCents: r.amountCents + taxe,
+            },
+          ],
+          subtotalCents: r.amountCents,
+          taxTotalCents: taxe,
+          withholdingCents: 0,
+          totalCents: r.amountCents + taxe,
+          paidCents: r.amountCents + taxe,
+          status: 'payée',
+          createdAt: new Date().toISOString(),
+        };
+        const res = etat.enregistrerDocumentAchat(pdoc, true);
+        if (!res.ok) return { ok: false, created: creees, error: res.error };
+        creees += 1;
+      }
+      return { ok: true, created: creees };
+    },
+  };
+}

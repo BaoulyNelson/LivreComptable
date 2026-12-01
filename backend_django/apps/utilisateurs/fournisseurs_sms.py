@@ -1,0 +1,167 @@
+"""Adaptateurs d'envoi SMS configurables par environnement (compatible PythonAnywhere)."""
+from abc import ABC, abstractmethod
+import base64
+import json
+import logging
+import urllib.error
+import urllib.parse
+import urllib.request
+from django.conf import settings
+
+logger = logging.getLogger("clairlivre.sms")
+
+
+class ErreurFournisseurSMS(Exception):
+    """Erreur réseau ou fournisseur lors de l'envoi d'un SMS."""
+
+
+class ErreurFournisseurNonConfigure(ErreurFournisseurSMS):
+    """Le fournisseur SMS n'est pas configuré pour cet environnement."""
+
+
+class FournisseurSMS(ABC):
+    @abstractmethod
+    def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
+        """Envoie un SMS transactionnel vers un numéro E.164 validé."""
+
+
+class FournisseurTwilio(FournisseurSMS):
+    """Client HTTP Twilio (https://api.twilio.com autorisé même sur PythonAnywhere gratuit)."""
+
+    def __init__(self, account_sid: str, auth_token: str, from_number: str) -> None:
+        self.account_sid = account_sid
+        self.auth_token = auth_token
+        self.from_number = from_number
+
+    def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
+        url = f"https://api.twilio.com/2010-04-01/Accounts/{self.account_sid}/Messages.json"
+        payload = urllib.parse.urlencode(
+            {"To": destinataire_e164, "From": self.from_number, "Body": message}
+        ).encode("utf-8")
+        auth_b64 = base64.b64encode(f"{self.account_sid}:{self.auth_token}".encode("utf-8")).decode("ascii")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": f"Basic {auth_b64}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    raise ErreurFournisseurSMS(f"Twilio a répondu avec le statut HTTP {resp.status}.")
+        except urllib.error.HTTPError as exc:
+            logger.warning("Échec Twilio HTTP %s pour %s", exc.code, destinataire_e164[-4:])
+            raise ErreurFournisseurSMS("Échec de l'envoi SMS auprès du fournisseur Twilio.") from exc
+        except urllib.error.URLError as exc:
+            logger.warning("Erreur réseau Twilio : %s", exc.reason)
+            raise ErreurFournisseurSMS("Impossible de joindre le service SMS Twilio.") from exc
+
+
+class FournisseurVonage(FournisseurSMS):
+    """Client HTTP Vonage / Nexmo."""
+
+    def __init__(self, api_key: str, api_secret: str, from_name: str) -> None:
+        self.api_key = api_key
+        self.api_secret = api_secret
+        self.from_name = from_name
+
+    def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
+        url = "https://rest.nexmo.com/sms/json"
+        payload = json.dumps(
+            {
+                "api_key": self.api_key,
+                "api_secret": self.api_secret,
+                "to": destinataire_e164.lstrip("+"),
+                "from": self.from_name,
+                "text": message,
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                messages = body.get("messages") or []
+                if not messages or str(messages[0].get("status")) != "0":
+                    raise ErreurFournisseurSMS("Vonage a refusé l'envoi du SMS.")
+        except (urllib.error.URLError, urllib.error.HTTPError, ValueError) as exc:
+            raise ErreurFournisseurSMS("Impossible de joindre ou valider la réponse Vonage.") from exc
+
+
+class FournisseurWebhookHTTP(FournisseurSMS):
+    """Adaptateur Webhook HTTPS générique pour passerelle SMS personnalisée."""
+
+    def __init__(self, webhook_url: str, bearer_token: str = "") -> None:
+        self.webhook_url = webhook_url
+        self.bearer_token = bearer_token
+
+    def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
+        if not self.webhook_url.startswith("https://"):
+            raise ErreurFournisseurNonConfigure("SMS_WEBHOOK_URL doit utiliser HTTPS.")
+        payload = json.dumps({"to": destinataire_e164, "message": message, "app": "ClairLivre"}).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.bearer_token:
+            headers["Authorization"] = f"Bearer {self.bearer_token}"
+        req = urllib.request.Request(self.webhook_url, data=payload, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status < 200 or resp.status >= 300:
+                    raise ErreurFournisseurSMS(f"Passerelle SMS HTTP {resp.status}.")
+        except (urllib.error.URLError, urllib.error.HTTPError) as exc:
+            raise ErreurFournisseurSMS("Erreur réseau lors de l'appel à la passerelle SMS.") from exc
+
+
+class FournisseurConsoleDeveloppement(FournisseurSMS):
+    """Adaptateur strictement réservé au développement local (DJANGO_DEBUG=True uniquement)."""
+
+    def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
+        if not settings.DEBUG:
+            raise ErreurFournisseurNonConfigure(
+                "Le mode console SMS est strictement interdit hors mode développement (DJANGO_DEBUG=false)."
+            )
+        logger.info("[SMS-DEV %s] %s", destinataire_e164, message)
+
+
+def obtenir_fournisseur_sms() -> FournisseurSMS:
+    provider = (getattr(settings, "SMS_PROVIDER", "") or "").strip().lower()
+
+    if provider == "twilio":
+        sid = getattr(settings, "TWILIO_ACCOUNT_SID", "")
+        token = getattr(settings, "TWILIO_AUTH_TOKEN", "")
+        from_num = getattr(settings, "TWILIO_FROM_NUMBER", "")
+        if not (sid and token and from_num):
+            raise ErreurFournisseurNonConfigure(
+                "Configuration Twilio incomplète (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)."
+            )
+        return FournisseurTwilio(sid, token, from_num)
+
+    if provider == "vonage":
+        key = getattr(settings, "VONAGE_API_KEY", "")
+        secret = getattr(settings, "VONAGE_API_SECRET", "")
+        from_name = getattr(settings, "VONAGE_FROM_NAME", "ClairLivre")
+        if not (key and secret):
+            raise ErreurFournisseurNonConfigure(
+                "Configuration Vonage incomplète (VONAGE_API_KEY, VONAGE_API_SECRET)."
+            )
+        return FournisseurVonage(key, secret, from_name)
+
+    if provider == "webhook":
+        url = getattr(settings, "SMS_WEBHOOK_URL", "")
+        bearer = getattr(settings, "SMS_WEBHOOK_BEARER_TOKEN", "")
+        if not url:
+            raise ErreurFournisseurNonConfigure("SMS_WEBHOOK_URL manquant.")
+        return FournisseurWebhookHTTP(url, bearer)
+
+    if provider == "console" and settings.DEBUG:
+        return FournisseurConsoleDeveloppement()
+
+    raise ErreurFournisseurNonConfigure(
+        "Aucun fournisseur SMS de production configuré. Configurez SMS_PROVIDER (twilio, vonage ou webhook)."
+    )

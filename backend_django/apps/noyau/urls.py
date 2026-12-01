@@ -1,0 +1,56 @@
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+from .views import (
+    CentreCoutViewSet,
+    DeclarationTaxeViewSet,
+    EntrepotViewSet,
+    EntrepriseViewSet,
+    EspaceSnapshotView,
+    EtablissementViewSet,
+    IntegrationExterneViewSet,
+    JournalAuditViewSet,
+    PeriodeFiscaleViewSet,
+    PieceJointeViewSet,
+    PlateformeConfigView,
+    RegleAutomatisationViewSet,
+    ReinitialiserEspaceView,
+    TauxChangeViewSet,
+    TauxTaxeViewSet,
+)
+from .views_plateforme_admin import (
+    PlateformeAdminApercuView,
+    PlateformeAdminEntrepriseAbonnementView,
+    PlateformeAdminUtilisateurView,
+)
+
+router = DefaultRouter()
+router.register("entreprises", EntrepriseViewSet, basename="entreprise")
+router.register("etablissements", EtablissementViewSet, basename="etablissement")
+router.register("entrepots", EntrepotViewSet, basename="entrepot")
+router.register("centres-couts", CentreCoutViewSet, basename="centre-cout")
+router.register("taux-change", TauxChangeViewSet, basename="taux-change")
+router.register("periodes-fiscales", PeriodeFiscaleViewSet, basename="periode-fiscale")
+router.register("taxes", TauxTaxeViewSet, basename="taxe")
+router.register("declarations-taxes", DeclarationTaxeViewSet, basename="declaration-taxe")
+router.register("journal-audit", JournalAuditViewSet, basename="journal-audit")
+router.register("pieces-jointes", PieceJointeViewSet, basename="piece-jointe")
+router.register("integrations", IntegrationExterneViewSet, basename="integration")
+router.register("regles-automatisation", RegleAutomatisationViewSet, basename="regle-automatisation")
+
+urlpatterns = [
+    path("plateforme/", PlateformeConfigView.as_view(), name="plateforme-config"),
+    path("plateforme-admin/apercu/", PlateformeAdminApercuView.as_view(), name="plateforme-admin-apercu"),
+    path(
+        "plateforme-admin/entreprises/<uuid:company_id>/abonnement/",
+        PlateformeAdminEntrepriseAbonnementView.as_view(),
+        name="plateforme-admin-entreprise-abonnement",
+    ),
+    path(
+        "plateforme-admin/utilisateurs/<uuid:user_id>/",
+        PlateformeAdminUtilisateurView.as_view(),
+        name="plateforme-admin-utilisateur",
+    ),
+    path("espace/", EspaceSnapshotView.as_view(), name="espace-snapshot"),
+    path("espace/reinitialiser/", ReinitialiserEspaceView.as_view(), name="espace-reinitialiser"),
+    path("", include(router.urls)),
+]

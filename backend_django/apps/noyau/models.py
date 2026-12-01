@@ -1,0 +1,477 @@
+"""Modèles noyau : plateforme, entreprises, fiscalité, devises, dimensions et audit SHA-256."""
+import hashlib
+import json
+import uuid
+from django.db import models
+from django.utils import timezone
+
+
+class CodeDevise(models.TextChoices):
+    HTG = "HTG", "Gourde haïtienne (HTG)"
+    USD = "USD", "Dollar américain (USD)"
+    EUR = "EUR", "Euro (EUR)"
+    CAD = "CAD", "Dollar canadien (CAD)"
+
+
+class PlateformeConfig(models.Model):
+    """Configuration globale de la plateforme (logo, identité publique, footer, accès)."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    platform_name = models.CharField(max_length=120, default="ClairLivre")
+    tagline = models.CharField(max_length=255, default="Comptabilité & gestion d'entreprise")
+    description = models.TextField(
+        default="Plateforme complète de comptabilité en partie double, facturation multi-devises, rapprochement bancaire, stocks et paie locale pour PME."
+    )
+    logo_data_url = models.TextField(blank=True, default="")
+    accent_color = models.CharField(max_length=16, default="#059669")
+    support_email = models.EmailField(default="contact@clairlivre.ht")
+    support_phone = models.CharField(max_length=60, blank=True, default="+509 2811-4000")
+    city_country = models.CharField(max_length=120, default="Port-au-Prince, Haïti")
+    default_currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    copyright_text = models.CharField(max_length=255, default="© 2026 ClairLivre. Tous droits réservés.")
+    legal_notice = models.CharField(max_length=255, default="Stockage sécurisé · Empreintes SHA-256")
+    allow_public_signup = models.BooleanField(default=True)
+    maintenance_notice = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Configuration plateforme"
+        verbose_name_plural = "Configurations plateforme"
+
+
+class EspaceSnapshot(models.Model):
+    """Instantané JSON consolidé de l'espace de travail ClairLivre persisté en base MySQL."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    schema_version = models.PositiveSmallIntegerField(default=3)
+    payload = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Instantané espace ClairLivre"
+        verbose_name_plural = "Instantanés espace ClairLivre"
+
+
+class Entreprise(models.Model):
+    """Dossier entreprise isolé (ParametresEntreprise)."""
+
+    class Secteur(models.TextChoices):
+        COMMERCE = "commerce", "Commerce & distribution"
+        SERVICES = "services", "Prestations de services"
+        ONG = "ong", "ONG & associations"
+        ECOLE = "ecole", "Écoles & universités"
+        CONSTRUCTION = "construction", "Construction & BTP"
+        RESTAURANT = "restaurant", "Restauration & hôtellerie"
+
+    class ValorisationStock(models.TextChoices):
+        CMUP = "CMUP", "Coût Moyen Unitaire Pondéré (CMUP)"
+        FIFO = "FIFO", "Premier Entré, Premier Sorti (FIFO)"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=180)
+    sector = models.CharField(max_length=24, choices=Secteur.choices, default=Secteur.COMMERCE)
+    country = models.CharField(max_length=80, default="Haïti")
+    city = models.CharField(max_length=80, default="Port-au-Prince")
+    address = models.TextField(blank=True, default="")
+    phone = models.CharField(max_length=60, blank=True, default="")
+    email = models.EmailField(blank=True, default="")
+    nif = models.CharField(max_length=60, blank=True, default="")
+    registre_commerce = models.CharField(max_length=60, blank=True, default="")
+    primary_currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    secondary_currencies = models.JSONField(default=list, blank=True)
+    fiscal_year_start_month = models.PositiveSmallIntegerField(default=10)
+    fiscal_year_label = models.CharField(max_length=80, default="Exercice 2026-2027")
+    costing_method = models.CharField(max_length=8, choices=ValorisationStock.choices, default=ValorisationStock.CMUP)
+    invoice_prefix = models.CharField(max_length=16, default="FAC")
+    quote_prefix = models.CharField(max_length=16, default="DEV")
+    bill_prefix = models.CharField(max_length=16, default="ACH")
+    default_invoice_terms = models.TextField(blank=True, default="Paiement net à 30 jours.")
+    default_legal_mentions = models.TextField(blank=True, default="")
+    expense_approval_threshold_cents = models.BigIntegerField(default=5000000)
+    brand_color = models.CharField(max_length=16, default="#059669")
+    logo_data_url = models.TextField(blank=True, default="")
+    onboarding_completed = models.BooleanField(default=False)
+    onboarding_steps = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Entreprise"
+        verbose_name_plural = "Entreprises"
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ModeleEntreprise(models.Model):
+    """Classe abstraite rattachant chaque entité comptable à une entreprise."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    entreprise = models.ForeignKey(Entreprise, on_delete=models.CASCADE, related_name="%(class)s_set")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        abstract = True
+
+
+class Etablissement(ModeleEntreprise):
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=120)
+    city = models.CharField(max_length=80, blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+
+
+class Entrepot(ModeleEntreprise):
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=120)
+    location = models.ForeignKey(Etablissement, null=True, blank=True, on_delete=models.SET_NULL)
+    city = models.CharField(max_length=80, blank=True, default="")
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+
+
+class CentreCout(ModeleEntreprise):
+    class TypeCentre(models.TextChoices):
+        DEPARTEMENT = "departement", "Département"
+        BOUTIQUE = "boutique", "Boutique"
+        PROJET = "projet", "Projet"
+
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=120)
+    type = models.CharField(max_length=20, choices=TypeCentre.choices, default=TypeCentre.DEPARTEMENT)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+
+
+class TauxChange(ModeleEntreprise):
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices)
+    rate_to_base = models.DecimalField(max_digits=14, decimal_places=6)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [("entreprise", "currency")]
+
+
+class PeriodeFiscale(ModeleEntreprise):
+    name = models.CharField(max_length=120)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_locked = models.BooleanField(default=False)
+    locked_at = models.DateTimeField(null=True, blank=True)
+    locked_by = models.CharField(max_length=120, blank=True, default="")
+
+    class Meta:
+        ordering = ["start_date"]
+
+
+class TauxTaxe(ModeleEntreprise):
+    class Portee(models.TextChoices):
+        VENTES = "ventes", "Ventes"
+        ACHATS = "achats", "Achats"
+        LES_DEUX = "les_deux", "Ventes et achats"
+
+    class Categorie(models.TextChoices):
+        TCA = "tca", "TCA"
+        RETENUE = "retenue_source", "Retenue à la source"
+        ACOMPTE = "acompte", "Acompte"
+        EXONERE = "exonere", "Exonéré"
+
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=120)
+    rate_percent = models.DecimalField(max_digits=6, decimal_places=3)
+    scope = models.CharField(max_length=16, choices=Portee.choices, default=Portee.LES_DEUX)
+    category = models.CharField(max_length=24, choices=Categorie.choices, default=Categorie.TCA)
+    is_compound = models.BooleanField(default=False)
+    is_withholding = models.BooleanField(default=False)
+    collected_account_code = models.CharField(max_length=20, default="2410")
+    deductible_account_code = models.CharField(max_length=20, default="1410")
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+
+
+class DeclarationTaxe(ModeleEntreprise):
+    class Statut(models.TextChoices):
+        PREPAREE = "préparée", "Préparée"
+        DECLAREE = "déclarée", "Déclarée"
+        PAYEE = "payée", "Payée"
+
+    period_label = models.CharField(max_length=80)
+    start_date = models.DateField()
+    end_date = models.DateField()
+    due_date = models.DateField()
+    taxable_sales_cents = models.BigIntegerField(default=0)
+    tca_collected_cents = models.BigIntegerField(default=0)
+    taxable_purchases_cents = models.BigIntegerField(default=0)
+    tca_deductible_cents = models.BigIntegerField(default=0)
+    withholding_cents = models.BigIntegerField(default=0)
+    acomptes_verses_cents = models.BigIntegerField(default=0)
+    net_payable_cents = models.BigIntegerField(default=0)
+    status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.PREPAREE)
+    filed_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    journal_entry_id = models.UUIDField(null=True, blank=True)
+
+
+class JournalAudit(ModeleEntreprise):
+    """Journal d'audit immuable chaîné par empreinte SHA-256."""
+
+    class Action(models.TextChoices):
+        CREATION = "création", "Création"
+        MODIFICATION = "modification", "Modification"
+        EXTOURNE = "extourne", "Extourne"
+        SUPPRESSION = "suppression", "Suppression"
+        VALIDATION = "validation", "Validation"
+        VERROUILLAGE = "verrouillage", "Verrouillage"
+        CONNEXION = "connexion", "Connexion"
+
+    timestamp = models.DateTimeField(default=timezone.now)
+    user_id = models.CharField(max_length=64)
+    user_name = models.CharField(max_length=120)
+    user_role = models.CharField(max_length=60)
+    action = models.CharField(max_length=24, choices=Action.choices)
+    entity_type = models.CharField(max_length=80)
+    entity_id = models.CharField(max_length=64)
+    entity_label = models.CharField(max_length=180)
+    before_summary = models.TextField(blank=True, default="")
+    after_summary = models.TextField(blank=True, default="")
+    chain_index = models.PositiveIntegerField(default=0)
+    previous_hash = models.CharField(max_length=64, default="GENESIS")
+    hash = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        ordering = ["-chain_index", "-timestamp"]
+
+    @classmethod
+    def enregistrer_scelle(cls, *, entreprise: Entreprise, **kwargs) -> "JournalAudit":
+        dernier = cls.objects.filter(entreprise=entreprise).order_by("-chain_index").first()
+        index_suivant = (dernier.chain_index + 1) if dernier else 0
+        prev_hash = dernier.hash if dernier and dernier.hash else "GENESIS"
+        horodatage = kwargs.pop("timestamp", timezone.now())
+        charge = json.dumps(
+            {
+                "chain_index": index_suivant,
+                "previous_hash": prev_hash,
+                "timestamp": horodatage.isoformat(),
+                "user_id": kwargs.get("user_id", ""),
+                "action": kwargs.get("action", ""),
+                "entity_type": kwargs.get("entity_type", ""),
+                "entity_id": kwargs.get("entity_id", ""),
+                "entity_label": kwargs.get("entity_label", ""),
+                "after_summary": kwargs.get("after_summary", ""),
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        empreinte = hashlib.sha256(charge.encode("utf-8")).hexdigest()
+        return cls.objects.create(
+            entreprise=entreprise,
+            timestamp=horodatage,
+            chain_index=index_suivant,
+            previous_hash=prev_hash,
+            hash=empreinte,
+            **kwargs,
+        )
+
+
+class PieceJointe(ModeleEntreprise):
+    file_name = models.CharField(max_length=255)
+    file_type = models.CharField(max_length=100)
+    size_bytes = models.BigIntegerField(default=0)
+    fiscal_year = models.CharField(max_length=32)
+    uploaded_by = models.CharField(max_length=120)
+    linked_type = models.CharField(max_length=64, blank=True, default="")
+    linked_id = models.CharField(max_length=64, blank=True, default="")
+    linked_label = models.CharField(max_length=180, blank=True, default="")
+    extracted_vendor = models.CharField(max_length=180, blank=True, default="")
+    extracted_date = models.DateField(null=True, blank=True)
+    extracted_amount_cents = models.BigIntegerField(null=True, blank=True)
+    extracted_tax_cents = models.BigIntegerField(null=True, blank=True)
+    file = models.FileField(upload_to="pieces_jointes/", null=True, blank=True)
+
+
+class IntegrationExterne(ModeleEntreprise):
+    name = models.CharField(max_length=120)
+    category = models.CharField(max_length=32)
+    description = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=24, default="déconnectée")
+    last_sync_at = models.DateTimeField(null=True, blank=True)
+    sync_logs = models.JSONField(default=list, blank=True)
+
+
+class RegleAutomatisation(ModeleEntreprise):
+    name = models.CharField(max_length=180)
+    trigger = models.CharField(max_length=48)
+    threshold_value = models.IntegerField(default=0)
+    action_label = models.CharField(max_length=180)
+    notify_email = models.EmailField(blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    last_triggered_count = models.IntegerField(default=0)
+
+
+class PlanAbonnement(models.Model):
+    """Catalogue des forfaits commerciaux ClairLivre (tarifs et limites configurés côté serveur/Admin)."""
+
+    code = models.CharField(max_length=40, unique=True, db_index=True)
+    name = models.CharField(max_length=120)
+    tagline = models.CharField(max_length=180, blank=True, default="")
+    description = models.TextField(blank=True, default="")
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    monthly_price_cents = models.BigIntegerField(default=0)
+    annual_price_cents = models.BigIntegerField(default=0)
+    allows_monthly = models.BooleanField(default=True)
+    allows_annual = models.BooleanField(default=True)
+    trial_eligible = models.BooleanField(default=False)
+    trial_duration_days = models.PositiveSmallIntegerField(default=30)
+    is_free = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    display_order = models.PositiveSmallIntegerField(default=1)
+    features = models.JSONField(default=list, blank=True)
+    limits = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Forfait d'abonnement"
+        verbose_name_plural = "Forfaits d'abonnement"
+        ordering = ["display_order", "code"]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.code})"
+
+
+class AbonnementEntreprise(models.Model):
+    """Abonnement actif ou en essai d'une entreprise avec instantané tarifaire au moment de la souscription."""
+
+    class Statut(models.TextChoices):
+        GRATUIT = "gratuit", "Gratuit"
+        ESSAI = "essai", "Essai 30 jours"
+        EN_ATTENTE_PAIEMENT = "en_attente_paiement", "En attente de paiement"
+        ACTIF = "actif", "Actif"
+        EXPIRE = "expire", "Expiré"
+        ANNULE = "annule", "Annulé"
+
+    class Modalite(models.TextChoices):
+        GRATUIT = "gratuit", "Gratuit"
+        ESSAI = "essai", "Essai 30 jours"
+        ACHAT = "achat", "Souscription payante"
+
+    class Frequence(models.TextChoices):
+        AUCUN = "aucun", "Aucune"
+        MENSUEL = "mensuel", "Mensuelle"
+        ANNUEL = "annuel", "Annuelle"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    entreprise = models.OneToOneField(Entreprise, on_delete=models.CASCADE, related_name="abonnement")
+    plan = models.ForeignKey(PlanAbonnement, on_delete=models.PROTECT, related_name="abonnements")
+    plan_code = models.CharField(max_length=40)
+    plan_name_snapshot = models.CharField(max_length=120)
+    status = models.CharField(max_length=24, choices=Statut.choices, default=Statut.ESSAI, db_index=True)
+    modality = models.CharField(max_length=16, choices=Modalite.choices, default=Modalite.ESSAI)
+    billing_cycle = models.CharField(max_length=16, choices=Frequence.choices, default=Frequence.MENSUEL)
+    unit_price_cents_snapshot = models.BigIntegerField(default=0)
+    currency_snapshot = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    trial_days_snapshot = models.PositiveSmallIntegerField(default=0)
+    started_at = models.DateTimeField(default=timezone.now)
+    trial_start_at = models.DateTimeField(null=True, blank=True)
+    trial_end_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    current_period_start = models.DateTimeField(null=True, blank=True)
+    current_period_end = models.DateTimeField(null=True, blank=True, db_index=True)
+    next_billing_at = models.DateTimeField(null=True, blank=True)
+    auto_renew = models.BooleanField(default=False)
+    cancel_at_period_end = models.BooleanField(default=False)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    expiration_notified_at = models.DateTimeField(null=True, blank=True)
+    pending_upgrade_plan_code = models.CharField(max_length=40, blank=True, default="")
+    pending_upgrade_cycle = models.CharField(max_length=16, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Abonnement entreprise"
+        verbose_name_plural = "Abonnements entreprises"
+
+    def __str__(self) -> str:
+        return f"{self.entreprise.name} — {self.plan_name_snapshot} ({self.status})"
+
+
+class PaiementAbonnement(models.Model):
+    """Transaction de paiement d'abonnement vérifiée côté serveur via référence et signature webhook."""
+
+    class Statut(models.TextChoices):
+        EN_ATTENTE = "EN_ATTENTE", "En attente"
+        REUSSI = "REUSSI", "Réussi"
+        ECHOUE = "ECHOUE", "Échoué"
+        REMBOURSE = "REMBOURSE", "Remboursé"
+
+    class CibleAction(models.TextChoices):
+        INITIAL = "initial", "Souscription initiale"
+        UPGRADE = "upgrade", "Changement de forfait"
+        RENEWAL = "renewal", "Renouvellement"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    entreprise = models.ForeignKey(Entreprise, on_delete=models.CASCADE, related_name="paiements_abonnement")
+    abonnement = models.ForeignKey(AbonnementEntreprise, on_delete=models.CASCADE, related_name="paiements")
+    initiated_by_id = models.CharField(max_length=64, blank=True, default="")
+    initiated_by_name = models.CharField(max_length=160, blank=True, default="")
+    plan_code = models.CharField(max_length=40)
+    plan_name_snapshot = models.CharField(max_length=120)
+    billing_cycle = models.CharField(max_length=16, choices=AbonnementEntreprise.Frequence.choices)
+    amount_cents = models.BigIntegerField()
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.EN_ATTENTE, db_index=True)
+    gateway_code = models.CharField(max_length=40, default="non_configuree")
+    transaction_reference = models.CharField(max_length=80, unique=True, db_index=True)
+    provider_transaction_id = models.CharField(max_length=120, blank=True, default="")
+    checkout_url = models.TextField(blank=True, default="")
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, default=None, db_index=True)
+    target_action = models.CharField(max_length=24, choices=CibleAction.choices, default=CibleAction.INITIAL)
+    failure_reason = models.TextField(blank=True, default="")
+    paid_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Paiement d'abonnement"
+        verbose_name_plural = "Paiements d'abonnement"
+        ordering = ["-created_at"]
+        unique_together = [("entreprise", "idempotency_key")]
+
+    def __str__(self) -> str:
+        return f"{self.transaction_reference} — {self.amount_cents} {self.currency} ({self.status})"
+
+
+class HistoriqueAbonnement(models.Model):
+    """Historique immuable des créations, essais, changements de forfait, renouvellements et annulations."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    entreprise = models.ForeignKey(Entreprise, on_delete=models.CASCADE, related_name="historiques_abonnement")
+    abonnement = models.ForeignKey(AbonnementEntreprise, on_delete=models.CASCADE, related_name="historiques")
+    action = models.CharField(max_length=40)
+    previous_plan_code = models.CharField(max_length=40, blank=True, default="")
+    new_plan_code = models.CharField(max_length=40, blank=True, default="")
+    previous_status = models.CharField(max_length=24, blank=True, default="")
+    new_status = models.CharField(max_length=24, blank=True, default="")
+    previous_cycle = models.CharField(max_length=16, blank=True, default="")
+    new_cycle = models.CharField(max_length=16, blank=True, default="")
+    amount_cents = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    actor_user_id = models.CharField(max_length=64, blank=True, default="")
+    actor_name = models.CharField(max_length=160, blank=True, default="")
+    reason = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Historique d'abonnement"
+        verbose_name_plural = "Historiques d'abonnement"
+        ordering = ["-created_at"]
+

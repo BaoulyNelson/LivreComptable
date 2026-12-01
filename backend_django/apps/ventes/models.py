@@ -1,0 +1,204 @@
+"""Modèles ventes : clients, catalogue produits/kits, mouvements de stock, facturation et encaissements."""
+import uuid
+from django.db import models
+from django.utils import timezone
+
+from apps.noyau.models import CodeDevise, ModeleEntreprise
+
+
+class Client(ModeleEntreprise):
+    class Categorie(models.TextChoices):
+        COMMERCE = "commerce", "Commerce"
+        SERVICES = "services", "Services"
+        ONG = "ong", "ONG"
+        ECOLE = "ecole", "École"
+        CONSTRUCTION = "construction", "Construction"
+        PARTICULIER = "particulier", "Particulier"
+
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=180)
+    company_name = models.CharField(max_length=180, blank=True, default="")
+    email = models.EmailField(blank=True, default="")
+    phone = models.CharField(max_length=60, blank=True, default="")
+    address = models.TextField(blank=True, default="")
+    city = models.CharField(max_length=80, blank=True, default="Port-au-Prince")
+    nif = models.CharField(max_length=60, blank=True, default="")
+    payment_terms_days = models.PositiveSmallIntegerField(default=30)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    default_tax_id = models.UUIDField(null=True, blank=True)
+    category = models.CharField(max_length=24, choices=Categorie.choices, default=Categorie.COMMERCE)
+    notes = models.TextField(blank=True, default="")
+    custom_fields = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return f"{self.code} - {self.name}"
+
+
+class Produit(ModeleEntreprise):
+    class TypeProduit(models.TextChoices):
+        PRODUIT = "produit", "Produit stocké"
+        SERVICE = "service", "Service"
+        LOT = "lot", "Lot / Kit assemblé"
+
+    sku = models.CharField(max_length=48)
+    name = models.CharField(max_length=180)
+    description = models.TextField(blank=True, default="")
+    type = models.CharField(max_length=16, choices=TypeProduit.choices, default=TypeProduit.PRODUIT)
+    category = models.CharField(max_length=80, blank=True, default="Général")
+    unit = models.CharField(max_length=32, default="Unité")
+    sale_price_cents = models.BigIntegerField(default=0)
+    purchase_cost_cents = models.BigIntegerField(default=0)
+    tax_rate_id = models.UUIDField(null=True, blank=True)
+    sales_account_id = models.UUIDField(null=True, blank=True)
+    cogs_account_id = models.UUIDField(null=True, blank=True)
+    inventory_account_id = models.UUIDField(null=True, blank=True)
+    track_inventory = models.BooleanField(default=True)
+    stock_qty = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    reorder_point = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    kit_items = models.JSONField(default=list, blank=True)
+    stock_by_warehouse = models.JSONField(default=dict, blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = [("entreprise", "sku")]
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return f"{self.sku} - {self.name}"
+
+
+class MouvementStock(ModeleEntreprise):
+    class TypeMouvement(models.TextChoices):
+        ENTREE = "entrée", "Entrée"
+        SORTIE = "sortie", "Sortie"
+        AJUSTEMENT = "ajustement", "Ajustement"
+        ASSEMBLAGE = "assemblage", "Assemblage"
+
+    date = models.DateField(default=timezone.localdate)
+    product = models.ForeignKey(Produit, on_delete=models.CASCADE, related_name="mouvements")
+    warehouse_id = models.UUIDField(null=True, blank=True)
+    type = models.CharField(max_length=16, choices=TypeMouvement.choices)
+    qty = models.DecimalField(max_digits=14, decimal_places=3)
+    unit_cost_cents = models.BigIntegerField(default=0)
+    total_cost_cents = models.BigIntegerField(default=0)
+    reference = models.CharField(max_length=80, blank=True, default="")
+    reason = models.CharField(max_length=255, blank=True, default="")
+    journal_entry_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-created_at"]
+
+
+class DocumentVente(ModeleEntreprise):
+    class TypeDocument(models.TextChoices):
+        DEVIS = "devis", "Devis"
+        COMMANDE = "commande", "Commande client"
+        FACTURE = "facture", "Facture"
+        NOTE_CREDIT = "note_credit", "Note de crédit"
+        RECU_VENTE = "recu_vente", "Reçu de vente"
+        BON_LIVRAISON = "bon_livraison", "Bon de livraison"
+
+    class Statut(models.TextChoices):
+        BROUILLON = "brouillon", "Brouillon"
+        ENVOYEE = "envoyée", "Envoyée"
+        VUE = "vue", "Vue"
+        PARTIELLEMENT_PAYEE = "partiellement_payée", "Partiellement payée"
+        PAYEE = "payée", "Payée"
+        EN_RETARD = "en_retard", "En retard"
+        ANNULEE = "annulée", "Annulée"
+        ACCEPTE = "accepté", "Accepté"
+        CONVERTI = "converti", "Converti"
+
+    class StyleModele(models.TextChoices):
+        CLASSIQUE = "classique", "Classique"
+        MODERNE = "moderne", "Moderne"
+        MINIMAL = "minimal", "Minimal"
+
+    type = models.CharField(max_length=24, choices=TypeDocument.choices, default=TypeDocument.FACTURE)
+    number = models.CharField(max_length=48)
+    customer = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="documents_vente")
+    date = models.DateField(default=timezone.localdate)
+    due_date = models.DateField(default=timezone.localdate)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
+    shipping_cents = models.BigIntegerField(default=0)
+    deposit_applied_cents = models.BigIntegerField(default=0)
+    subtotal_cents = models.BigIntegerField(default=0)
+    discount_total_cents = models.BigIntegerField(default=0)
+    tax_total_cents = models.BigIntegerField(default=0)
+    withholding_cents = models.BigIntegerField(default=0)
+    total_cents = models.BigIntegerField(default=0)
+    paid_cents = models.BigIntegerField(default=0)
+    status = models.CharField(max_length=24, choices=Statut.choices, default=Statut.BROUILLON)
+    notes = models.TextField(blank=True, default="")
+    legal_mentions = models.TextField(blank=True, default="")
+    template_style = models.CharField(max_length=16, choices=StyleModele.choices, default=StyleModele.MODERNE)
+    location_id = models.UUIDField(null=True, blank=True)
+    cost_center_id = models.UUIDField(null=True, blank=True)
+    custom_fields = models.JSONField(default=dict, blank=True)
+    is_recurring = models.BooleanField(default=False)
+    recurring_interval = models.CharField(max_length=20, blank=True, default="")
+    next_recurring_date = models.DateField(null=True, blank=True)
+    converted_from_id = models.UUIDField(null=True, blank=True)
+    share_token = models.UUIDField(default=uuid.uuid4, unique=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    viewed_at = models.DateTimeField(null=True, blank=True)
+    journal_entry_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [("entreprise", "number")]
+        ordering = ["-date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.number} ({self.get_type_display()})"
+
+
+class LigneDocumentVente(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    document = models.ForeignKey(DocumentVente, on_delete=models.CASCADE, related_name="lines")
+    product = models.ForeignKey(Produit, null=True, blank=True, on_delete=models.SET_NULL)
+    description = models.CharField(max_length=255)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, default=1)
+    unit_price_cents = models.BigIntegerField(default=0)
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    tax_rate_id = models.UUIDField(null=True, blank=True)
+    account_id = models.UUIDField(null=True, blank=True)
+    cost_center_id = models.UUIDField(null=True, blank=True)
+    location_id = models.UUIDField(null=True, blank=True)
+    project_id = models.UUIDField(null=True, blank=True)
+    billable_customer_id = models.UUIDField(null=True, blank=True)
+    subtotal_cents = models.BigIntegerField(default=0)
+    tax_cents = models.BigIntegerField(default=0)
+    total_cents = models.BigIntegerField(default=0)
+
+
+class EncaissementClient(ModeleEntreprise):
+    class ModePaiement(models.TextChoices):
+        VIREMENT = "virement", "Virement bancaire"
+        ESPECES = "especes", "Espèces"
+        CHEQUE = "cheque", "Chèque"
+        CARTE = "carte", "Carte bancaire"
+        MOBILE_MONEY = "mobile_money", "Mobile Money (MonCash / Natcash)"
+
+    number = models.CharField(max_length=48)
+    customer = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="encaissements")
+    date = models.DateField(default=timezone.localdate)
+    bank_account_id = models.UUIDField()
+    method = models.CharField(max_length=20, choices=ModePaiement.choices, default=ModePaiement.VIREMENT)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
+    amount_cents = models.BigIntegerField()
+    is_deposit = models.BooleanField(default=False)
+    allocations = models.JSONField(default=list, blank=True)
+    reference = models.CharField(max_length=120, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    journal_entry_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [("entreprise", "number")]
+        ordering = ["-date", "-created_at"]

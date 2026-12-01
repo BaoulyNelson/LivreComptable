@@ -1,0 +1,851 @@
+// ============================================================================
+// ACTIONS BANQUE, RAPPROCHEMENT, MULTI-DEVISES & TAXES — CLAIRLIVRE
+// ============================================================================
+
+import { comptabiliserVentilationBancaire } from '../../moteur/moteurAvance';
+import {
+  ajouterEcritureScellee,
+  ajouterJournalAuditScelle,
+  calculerSyntheseTaxes,
+  comptabiliserVirementBancaire,
+  construireEcritureValidee,
+  identifiantSuivantMoteur,
+} from '../../moteur/moteurComptable';
+import type {
+  ChequeEmis,
+  LigneEcriture,
+  RapprochementBancaire,
+  TransactionBancaire,
+} from '../../types/comptabilite';
+import { verifierAccesFonctionnalite } from '../../services/serviceAbonnement';
+import { convertirCentimesVersBase } from '../../utilitaires/monnaie';
+import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
+
+type ActionsBanqueEtTaxes = Pick<
+  EtatMagasinApplication,
+  | 'categoriserTransactionBancaire'
+  | 'rapprocherTransactionAvecDocument'
+  | 'exclureTransactionBancaire'
+  | 'ajouterRegleBancaire'
+  | 'basculerPointageTransactionRapprochement'
+  | 'mettreAJourSoldeReleveRapprochement'
+  | 'finaliserRapprochement'
+  | 'rouvrirRapprochement'
+  | 'creerVirementBancaire'
+  | 'importerTransactionsBancaires'
+  | 'emettreCheque'
+  | 'ventilerTransactionBancaire'
+  | 'creerRapprochementBancaire'
+  | 'mettreAJourTauxChange'
+  | 'enregistrerTauxTaxe'
+  | 'creerDeclarationTaxe'
+  | 'payerDeclarationTaxe'
+>;
+
+export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsBanqueEtTaxes {
+  return {
+    categoriserTransactionBancaire: (txId, compteId, tauxTaxeId, libelle) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const tx = entreprise.bankTransactions.find((t) => t.id === txId);
+      const banque = tx ? entreprise.bankAccounts.find((b) => b.id === tx.bankAccountId) : undefined;
+      const compteCat = entreprise.accounts.find((a) => a.id === compteId);
+      if (!tx || !banque || !compteCat) {
+        return { ok: false, error: 'Élément bancaire introuvable.' };
+      }
+
+      const compteBanqueGl =
+        entreprise.accounts.find((a) => a.id === banque.glAccountId) || entreprise.accounts[0];
+      const taux = entreprise.exchangeRates.find((r) => r.currency === tx.currency)?.rateToBase || 1;
+      const absBaseCentimes = convertirCentimesVersBase(Math.abs(tx.amountCents), taux);
+      const tr = tauxTaxeId ? entreprise.taxRates.find((t) => t.id === tauxTaxeId) : undefined;
+      const taxeBaseCentimes =
+        tr && tr.ratePercent > 0
+          ? Math.round((absBaseCentimes * tr.ratePercent) / (100 + tr.ratePercent))
+          : 0;
+      const netBaseCentimes = absBaseCentimes - taxeBaseCentimes;
+
+      const estEntree = tx.amountCents > 0;
+      const lignes: LigneEcriture[] = [];
+
+      if (estEntree) {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteBanqueGl.id,
+          accountCode: compteBanqueGl.code,
+          accountName: compteBanqueGl.name,
+          description: libelle || tx.description,
+          debitCents: absBaseCentimes,
+          creditCents: 0,
+          currency: tx.currency,
+        });
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteCat.id,
+          accountCode: compteCat.code,
+          accountName: compteCat.name,
+          description: tx.description,
+          debitCents: 0,
+          creditCents: netBaseCentimes,
+          currency: tx.currency,
+        });
+        if (taxeBaseCentimes > 0 && tr) {
+          const compteTaxe =
+            entreprise.accounts.find((a) => a.id === tr.collectedAccountId) || entreprise.accounts[0];
+          lignes.push({
+            id: identifiantSuivantMoteur('jl'),
+            accountId: compteTaxe.id,
+            accountCode: compteTaxe.code,
+            accountName: compteTaxe.name,
+            description: `${tr.name} — ${tx.description}`,
+            debitCents: 0,
+            creditCents: taxeBaseCentimes,
+            currency: tx.currency,
+          });
+        }
+      } else {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteCat.id,
+          accountCode: compteCat.code,
+          accountName: compteCat.name,
+          description: libelle || tx.description,
+          debitCents: netBaseCentimes,
+          creditCents: 0,
+          currency: tx.currency,
+        });
+        if (taxeBaseCentimes > 0 && tr) {
+          const compteTaxe =
+            entreprise.accounts.find((a) => a.id === tr.deductibleAccountId) || entreprise.accounts[0];
+          lignes.push({
+            id: identifiantSuivantMoteur('jl'),
+            accountId: compteTaxe.id,
+            accountCode: compteTaxe.code,
+            accountName: compteTaxe.name,
+            description: `${tr.name} — ${tx.description}`,
+            debitCents: taxeBaseCentimes,
+            creditCents: 0,
+            currency: tx.currency,
+          });
+        }
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteBanqueGl.id,
+          accountCode: compteBanqueGl.code,
+          accountName: compteBanqueGl.name,
+          description: tx.description,
+          debitCents: 0,
+          creditCents: absBaseCentimes,
+          currency: tx.currency,
+        });
+      }
+
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `BQ-${tx.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date: tx.date,
+          journal: 'BQ',
+          reference: tx.reference || tx.id.slice(-6).toUpperCase(),
+          memo: `Catégorisation bancaire : ${tx.description}`,
+          lines: lignes,
+          sourceType: 'depense',
+          sourceId: tx.id,
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          bankTransactions: comp.bankTransactions.map((t) =>
+            t.id === txId
+              ? {
+                  ...t,
+                  status: 'catégorisée',
+                  categoryAccountId: compteId,
+                  taxRateId: tauxTaxeId,
+                  journalEntryId: je.id,
+                }
+              : t
+          ),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'validation',
+              'Transaction bancaire',
+              tx.id,
+              tx.description,
+              `Catégorisée sur ${compteCat.code} ${compteCat.name}`
+            )
+          ),
+        }), true);
+
+        etat.afficherNotification({
+          title: 'Transaction catégorisée et comptabilisée',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({
+          title: 'Catégorisation refusée',
+          description: msg,
+          variant: 'erreur',
+        });
+        return { ok: false, error: msg };
+      }
+    },
+
+    rapprocherTransactionAvecDocument: (txId, typeDoc, docId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const tx = entreprise.bankTransactions.find((t) => t.id === txId);
+      if (!tx) return { ok: false, error: 'Transaction introuvable.' };
+
+      if (typeDoc === 'facture') {
+        const inv = entreprise.salesDocuments.find((d) => d.id === docId);
+        if (!inv) return { ok: false, error: 'Facture introuvable.' };
+        const ouvert = Math.max(0, inv.totalCents - (inv.withholdingCents || 0) - inv.paidCents);
+        const resPay = etat.enregistrerEncaissementClient({
+          id: identifiantSuivantMoteur('cpay'),
+          number: `ENC-${tx.date.slice(0, 4)}-${String(entreprise.customerPayments.length + 1).padStart(4, '0')}`,
+          customerId: inv.customerId,
+          date: tx.date,
+          bankAccountId: tx.bankAccountId,
+          method: 'virement',
+          currency: tx.currency,
+          exchangeRate: entreprise.exchangeRates.find((r) => r.currency === tx.currency)?.rateToBase || 1,
+          amountCents: Math.abs(tx.amountCents),
+          allocations: [
+            {
+              documentId: inv.id,
+              documentNumber: inv.number,
+              amountCents: Math.min(Math.abs(tx.amountCents), ouvert),
+            },
+          ],
+          reference: tx.description.slice(0, 24),
+          createdAt: new Date().toISOString(),
+        });
+        if (!resPay.ok) return resPay;
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          bankTransactions: comp.bankTransactions.map((t) =>
+            t.id === txId
+              ? { ...t, status: 'catégorisée', matchedDocId: inv.id, matchedDocType: 'facture' }
+              : t
+          ),
+        }));
+        return { ok: true };
+      } else {
+        const bill = entreprise.purchaseDocuments.find((d) => d.id === docId);
+        if (!bill) return { ok: false, error: 'Facture fournisseur introuvable.' };
+        const ouvert = Math.max(0, bill.totalCents - (bill.withholdingCents || 0) - bill.paidCents);
+        const resVp = etat.enregistrerPaiementFournisseur({
+          id: identifiantSuivantMoteur('vpay'),
+          number: `PFR-${tx.date.slice(0, 4)}-${String(entreprise.vendorPayments.length + 1).padStart(4, '0')}`,
+          vendorId: bill.vendorId,
+          date: tx.date,
+          bankAccountId: tx.bankAccountId,
+          method: 'virement',
+          currency: tx.currency,
+          exchangeRate: entreprise.exchangeRates.find((r) => r.currency === tx.currency)?.rateToBase || 1,
+          amountCents: Math.abs(tx.amountCents),
+          allocations: [
+            {
+              documentId: bill.id,
+              documentNumber: bill.number,
+              amountCents: Math.min(Math.abs(tx.amountCents), ouvert),
+            },
+          ],
+          reference: tx.description.slice(0, 24),
+          createdAt: new Date().toISOString(),
+        });
+        if (!resVp.ok) return resVp;
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          bankTransactions: comp.bankTransactions.map((t) =>
+            t.id === txId
+              ? {
+                  ...t,
+                  status: 'catégorisée',
+                  matchedDocId: bill.id,
+                  matchedDocType: 'facture_fournisseur',
+                }
+              : t
+          ),
+        }));
+        return { ok: true };
+      }
+    },
+
+    exclureTransactionBancaire: (txId) => {
+      ctx.modifierEntrepriseActive(
+        (c) => ({
+          ...c,
+          bankTransactions: c.bankTransactions.map((t) =>
+            t.id === txId ? { ...t, status: 'exclue' } : t
+          ),
+        }),
+        true
+      );
+      ctx.lireEtat().afficherNotification({
+        title: 'Transaction exclue du flux',
+        variant: 'info',
+        canUndo: true,
+      });
+    },
+
+    ajouterRegleBancaire: (regle) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        bankRules: [regle, ...c.bankRules],
+      }));
+      ctx.lireEtat().afficherNotification({ title: `Règle « ${regle.name} » créée`, variant: 'succes' });
+    },
+
+    basculerPointageTransactionRapprochement: (rapprochementId, txId) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        bankReconciliations: c.bankReconciliations.map((rec) => {
+          if (rec.id !== rapprochementId || rec.status === 'clôturé') return rec;
+          const existe = rec.clearedTransactionIds.includes(txId);
+          return {
+            ...rec,
+            clearedTransactionIds: existe
+              ? rec.clearedTransactionIds.filter((id) => id !== txId)
+              : [...rec.clearedTransactionIds, txId],
+          };
+        }),
+      }));
+    },
+
+    mettreAJourSoldeReleveRapprochement: (rapprochementId, soldeCentimes) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        bankReconciliations: c.bankReconciliations.map((rec) =>
+          rec.id === rapprochementId && rec.status === 'en_cours'
+            ? { ...rec, statementEndingBalanceCents: soldeCentimes }
+            : rec
+        ),
+      }));
+    },
+
+    finaliserRapprochement: (rapprochementId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const acces = verifierAccesFonctionnalite(
+        entreprise,
+        etat.workspace.plans,
+        'bankReconciliation'
+      );
+      if (!acces.allowed) {
+        etat.afficherNotification({
+          title: 'Rapprochement bancaire réservé à Pro PME',
+          description: acces.reason,
+          variant: 'erreur',
+        });
+        return { ok: false, error: acces.reason };
+      }
+      const rec = entreprise.bankReconciliations.find((r) => r.id === rapprochementId);
+      if (!rec) return { ok: false, error: 'Rapprochement introuvable.' };
+
+      const sommePointees = entreprise.bankTransactions
+        .filter((t) => t.bankAccountId === rec.bankAccountId && rec.clearedTransactionIds.includes(t.id))
+        .reduce((s, t) => s + t.amountCents, 0);
+      const ecart = rec.statementEndingBalanceCents - (rec.openingBalanceCents + sommePointees);
+      if (ecart !== 0) {
+        return {
+          ok: false,
+          error: `L'écart doit être nul (0,00) avant de finaliser le rapprochement.`,
+        };
+      }
+
+      const ensemblePointees = new Set(rec.clearedTransactionIds);
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        bankReconciliations: comp.bankReconciliations.map((r) =>
+          r.id === rapprochementId
+            ? {
+                ...r,
+                status: 'clôturé',
+                closedAt: new Date().toISOString(),
+                closedBy: etat.currentUserName,
+              }
+            : r
+        ),
+        bankTransactions: comp.bankTransactions.map((t) =>
+          ensemblePointees.has(t.id) ? { ...t, status: 'rapprochée', reconciliationId: rapprochementId } : t
+        ),
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit(
+            'validation',
+            'Rapprochement bancaire',
+            rec.id,
+            `Relevé ${rec.statementDate}`,
+            'Clôturé avec écart 0,00'
+          )
+        ),
+      }), true);
+      etat.afficherNotification({ title: 'Rapprochement bancaire clôturé', variant: 'succes' });
+      return { ok: true };
+    },
+
+    rouvrirRapprochement: (rapprochementId) => {
+      ctx.modifierEntrepriseActive(
+        (c) => ({
+          ...c,
+          bankReconciliations: c.bankReconciliations.map((r) =>
+            r.id === rapprochementId ? { ...r, status: 'en_cours', closedAt: undefined } : r
+          ),
+          bankTransactions: c.bankTransactions.map((t) =>
+            t.reconciliationId === rapprochementId
+              ? { ...t, status: 'catégorisée', reconciliationId: undefined }
+              : t
+          ),
+        }),
+        true
+      );
+      ctx.lireEtat().afficherNotification({
+        title: 'Rapprochement réouvert',
+        variant: 'info',
+        canUndo: true,
+      });
+    },
+
+    creerVirementBancaire: ({ fromId, toId, amountBaseCents, date, memo }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const compteSource = entreprise.bankAccounts.find((b) => b.id === fromId);
+      const compteCible = entreprise.bankAccounts.find((b) => b.id === toId);
+      if (!compteSource || !compteCible || fromId === toId) {
+        return { ok: false, error: 'Veuillez sélectionner deux comptes distincts.' };
+      }
+      try {
+        const ref = `VIR-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`;
+        const je = comptabiliserVirementBancaire({
+          fromAccount: compteSource,
+          toAccount: compteCible,
+          amountBaseCents,
+          date,
+          reference: ref,
+          memo,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `BQ-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          bankTransactions: [
+            {
+              id: identifiantSuivantMoteur('bt'),
+              bankAccountId: compteSource.id,
+              date,
+              description: `Virement vers ${compteCible.name}`,
+              payeeName: compteCible.name,
+              amountCents: -amountBaseCents,
+              currency: compteSource.currency,
+              status: 'catégorisée',
+              journalEntryId: je.id,
+              reference: ref,
+            },
+            {
+              id: identifiantSuivantMoteur('bt'),
+              bankAccountId: compteCible.id,
+              date,
+              description: `Virement depuis ${compteSource.name}`,
+              payeeName: compteSource.name,
+              amountCents: amountBaseCents,
+              currency: compteCible.currency,
+              status: 'catégorisée',
+              journalEntryId: je.id,
+              reference: ref,
+            },
+            ...comp.bankTransactions,
+          ],
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('création', 'Virement interne', je.id, ref, memo)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: 'Virement interne enregistré',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+
+    importerTransactionsBancaires: (compteBancaireId, transactions) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const banque = entreprise.bankAccounts.find((b) => b.id === compteBancaireId);
+      if (!banque) return;
+      const nouvellesTxs: TransactionBancaire[] = transactions.map((t) => {
+        const regleAssociee = entreprise.bankRules.find(
+          (r) => r.isActive && t.description.toUpperCase().includes(r.matchValue.toUpperCase())
+        );
+        return {
+          ...t,
+          id: identifiantSuivantMoteur('bt_imp'),
+          bankAccountId: compteBancaireId,
+          status: 'à_catégoriser',
+          suggestedAccountId: regleAssociee?.assignAccountId || t.suggestedAccountId,
+          suggestedTaxRateId: regleAssociee?.assignTaxRateId || t.suggestedTaxRateId,
+        };
+      });
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        bankTransactions: [...nouvellesTxs, ...comp.bankTransactions],
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit(
+            'création',
+            'Import bancaire',
+            compteBancaireId,
+            `${nouvellesTxs.length} lignes importées`
+          )
+        ),
+      }));
+      etat.afficherNotification({
+        title: `${nouvellesTxs.length} transactions importées dans le flux`,
+        variant: 'succes',
+      });
+    },
+
+    emettreCheque: (cheque) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const banque = entreprise.bankAccounts.find((b) => b.id === cheque.bankAccountId);
+      if (!banque) return { ok: false, error: 'Compte bancaire introuvable.' };
+      const compteBanqueGl =
+        entreprise.accounts.find((a) => a.id === banque.glAccountId) || entreprise.accounts[0];
+      const compteCible = cheque.vendorId
+        ? entreprise.accounts.find((a) => a.code === '2100')!
+        : entreprise.accounts.find((a) => a.code === '6200') || entreprise.accounts[0];
+
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `BQ-${cheque.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date: cheque.date,
+          journal: 'BQ',
+          reference: `CHQ-${cheque.checkNumber}`,
+          memo: `Chèque N° ${cheque.checkNumber} — ${cheque.payeeName}`,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteCible.id,
+              accountCode: compteCible.code,
+              accountName: compteCible.name,
+              description: cheque.memo,
+              debitCents: cheque.amountCents,
+              creditCents: 0,
+              currency: banque.currency,
+            },
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteBanqueGl.id,
+              accountCode: compteBanqueGl.code,
+              accountName: compteBanqueGl.name,
+              description: `Chèque N° ${cheque.checkNumber}`,
+              debitCents: 0,
+              creditCents: cheque.amountCents,
+              currency: banque.currency,
+            },
+          ],
+          sourceType: 'depense',
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+        const chequeComplet: ChequeEmis = {
+          ...cheque,
+          id: identifiantSuivantMoteur('chk'),
+          status: 'émis',
+          journalEntryId: je.id,
+        };
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          checks: [chequeComplet, ...comp.checks],
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('création', 'Chèque', chequeComplet.id, `CHQ-${chequeComplet.checkNumber}`, cheque.payeeName)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Chèque N° ${cheque.checkNumber} émis et comptabilisé`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+
+    ventilerTransactionBancaire: ({ txId, splits }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const tx = entreprise.bankTransactions.find((t) => t.id === txId);
+      if (!tx) return { ok: false, error: 'Opération bancaire introuvable.' };
+      const compteBanque = entreprise.bankAccounts.find((b) => b.id === tx.bankAccountId);
+      if (!compteBanque) return { ok: false, error: 'Compte bancaire introuvable.' };
+      const taux = entreprise.exchangeRates.find((r) => r.currency === tx.currency)?.rateToBase || 1;
+      try {
+        const je = comptabiliserVentilationBancaire({
+          tx,
+          bankAccount: compteBanque,
+          splits,
+          accounts: entreprise.accounts,
+          taxRates: entreprise.taxRates,
+          exchangeRate: taux,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `BQ-${tx.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          bankTransactions: comp.bankTransactions.map((t) =>
+            t.id === txId
+              ? {
+                  ...t,
+                  status: 'catégorisée',
+                  categoryAccountId: splits[0].accountId,
+                  journalEntryId: je.id,
+                }
+              : t
+          ),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Ventilation bancaire', tx.id, tx.description, `${splits.length} lignes`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Opération ventilée sur ${splits.length} comptes`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Ventilation refusée', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    creerRapprochementBancaire: ({ bankAccountId, statementDate, endingBalanceCents }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const recPrecedent = [...entreprise.bankReconciliations]
+        .filter((r) => r.bankAccountId === bankAccountId && r.status === 'clôturé')
+        .sort((a, b) => b.statementDate.localeCompare(a.statementDate))[0];
+      const banque = entreprise.bankAccounts.find((b) => b.id === bankAccountId);
+      const rec: RapprochementBancaire = {
+        id: identifiantSuivantMoteur('rec'),
+        bankAccountId,
+        statementDate,
+        openingBalanceCents: recPrecedent
+          ? recPrecedent.statementEndingBalanceCents
+          : banque?.openingBalanceCents || 0,
+        statementEndingBalanceCents: endingBalanceCents,
+        clearedTransactionIds: [],
+        status: 'en_cours',
+      };
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        bankReconciliations: [rec, ...comp.bankReconciliations],
+      }));
+      etat.afficherNotification({
+        title: `Nouveau rapprochement ouvert au ${statementDate}`,
+        variant: 'succes',
+      });
+    },
+
+    mettreAJourTauxChange: (devise, tauxVersBase) => {
+      const etat = ctx.lireEtat();
+      const acces = verifierAccesFonctionnalite(
+        etat.obtenirEntrepriseActive(),
+        etat.workspace.plans,
+        'multiCurrency'
+      );
+      if (!acces.allowed) {
+        etat.afficherNotification({
+          title: 'Multi-devises réservé à la Formule Pro PME',
+          description: acces.reason,
+          variant: 'erreur',
+        });
+        return;
+      }
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        exchangeRates: c.exchangeRates.map((r) =>
+          r.currency === devise ? { ...r, rateToBase: tauxVersBase, updatedAt: '2026-11-22' } : r
+        ),
+      }));
+      etat.afficherNotification({
+        title: `Taux ${devise}/HTG mis à jour (${tauxVersBase})`,
+        variant: 'succes',
+      });
+    },
+
+    enregistrerTauxTaxe: (taxe) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = c.taxRates.some((t) => t.id === taxe.id);
+        return {
+          ...c,
+          taxRates: existe ? c.taxRates.map((t) => (t.id === taxe.id ? taxe : t)) : [...c.taxRates, taxe],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Taxe « ${taxe.name} » enregistrée`,
+        variant: 'succes',
+      });
+    },
+
+    creerDeclarationTaxe: (dateDebut, dateFin, libelle) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const synthese = calculerSyntheseTaxes({
+        salesDocuments: entreprise.salesDocuments,
+        purchaseDocuments: entreprise.purchaseDocuments,
+        startDate: dateDebut,
+        endDate: dateFin,
+      });
+
+      const netAPayerCentimes = Math.max(0, synthese.netTcaPayableCents);
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        taxDeclarations: [
+          {
+            id: identifiantSuivantMoteur('td'),
+            periodLabel: libelle,
+            startDate: dateDebut,
+            endDate: dateFin,
+            dueDate: '2026-12-15',
+            taxableSalesCents: synthese.taxableSalesCents,
+            tcaCollectedCents: synthese.tcaCollectedCents,
+            taxablePurchasesCents: synthese.taxablePurchasesCents,
+            tcaDeductibleCents: synthese.tcaDeductibleCents,
+            withholdingCents: synthese.withholdingCollectedCents,
+            acomptesVersesCents: synthese.withholdingPaidCents,
+            netPayableCents: netAPayerCentimes,
+            status: 'préparée',
+          },
+          ...comp.taxDeclarations,
+        ],
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit('création', 'Déclaration fiscale', libelle, libelle, `Net à payer : ${netAPayerCentimes} cts`)
+        ),
+      }));
+      etat.afficherNotification({ title: `Déclaration ${libelle} préparée`, variant: 'succes' });
+    },
+
+    payerDeclarationTaxe: (declarationId, compteBancaireId, date) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const decl = entreprise.taxDeclarations.find((d) => d.id === declarationId);
+      const banque = entreprise.bankAccounts.find((b) => b.id === compteBancaireId);
+      if (!decl || !banque) return { ok: false, error: 'Déclaration ou compte bancaire introuvable.' };
+
+      const compteTcaCol = entreprise.accounts.find((a) => a.code === '2410')!;
+      const compteTcaDed = entreprise.accounts.find((a) => a.code === '1410')!;
+      const compteRetenue = entreprise.accounts.find((a) => a.code === '2420')!;
+      const compteBanqueGl = entreprise.accounts.find((a) => a.id === banque.glAccountId)!;
+
+      const lignes: LigneEcriture[] = [];
+      if (decl.tcaCollectedCents > 0) {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteTcaCol.id,
+          accountCode: compteTcaCol.code,
+          accountName: compteTcaCol.name,
+          description: `Solde TCA collectée — ${decl.periodLabel}`,
+          debitCents: decl.tcaCollectedCents,
+          creditCents: 0,
+          currency: 'HTG',
+        });
+      }
+      if (decl.withholdingCents > 0) {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteRetenue.id,
+          accountCode: compteRetenue.code,
+          accountName: compteRetenue.name,
+          description: `Retenues reversées — ${decl.periodLabel}`,
+          debitCents: decl.withholdingCents,
+          creditCents: 0,
+          currency: 'HTG',
+        });
+      }
+      if (decl.tcaDeductibleCents > 0) {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteTcaDed.id,
+          accountCode: compteTcaDed.code,
+          accountName: compteTcaDed.name,
+          description: `Imputation TCA déductible — ${decl.periodLabel}`,
+          debitCents: 0,
+          creditCents: decl.tcaDeductibleCents,
+          currency: 'HTG',
+        });
+      }
+      const sortieTresorerie = decl.tcaCollectedCents + decl.withholdingCents - decl.tcaDeductibleCents;
+      if (sortieTresorerie > 0) {
+        lignes.push({
+          id: identifiantSuivantMoteur('jl'),
+          accountId: compteBanqueGl.id,
+          accountCode: compteBanqueGl.code,
+          accountName: compteBanqueGl.name,
+          description: `Paiement DGI — ${decl.periodLabel}`,
+          debitCents: 0,
+          creditCents: sortieTresorerie,
+          currency: 'HTG',
+        });
+      }
+
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `OD-TAX-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date,
+          journal: 'OD',
+          reference: `DGI-${decl.periodLabel}`,
+          memo: `Règlement déclaration fiscale ${decl.periodLabel}`,
+          lines: lignes,
+          sourceType: 'declaration_taxe',
+          sourceId: decl.id,
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          taxDeclarations: comp.taxDeclarations.map((d) =>
+            d.id === declarationId
+              ? { ...d, status: 'payée', filedAt: date, paidAt: date, journalEntryId: je.id }
+              : d
+          ),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Déclaration fiscale', decl.id, decl.periodLabel, 'Déclarée et payée')
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Déclaration ${decl.periodLabel} payée et comptabilisée`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+  };
+}

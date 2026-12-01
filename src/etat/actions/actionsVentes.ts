@@ -1,0 +1,677 @@
+// ============================================================================
+// ACTIONS VENTES, CLIENTS, ENCAISSEMENTS & FACTURATION — CLAIRLIVRE
+// ============================================================================
+
+import { avancerDateRecurrente, comptabiliserImputationAcompte } from '../../moteur/moteurAvance';
+import {
+  ajouterEcritureScellee,
+  ajouterJournalAuditScelle,
+  comptabiliserDocumentVente,
+  comptabiliserEncaissementClient,
+  construireEcritureValidee,
+  creerEcritureExtourne,
+  identifiantSuivantMoteur,
+} from '../../moteur/moteurComptable';
+import type {
+  DocumentVente,
+  StatutDocumentVente,
+  TransactionBancaire,
+} from '../../types/comptabilite';
+import { convertirCentimesVersBase, pourcentageDeCentimes } from '../../utilitaires/monnaie';
+import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
+
+type ActionsVentes = Pick<
+  EtatMagasinApplication,
+  | 'enregistrerClient'
+  | 'enregistrerProduit'
+  | 'enregistrerDocumentVente'
+  | 'mettreAJourStatutDocumentVente'
+  | 'convertirDevisEnFacture'
+  | 'radierCreanceIrrecouvrable'
+  | 'enregistrerEncaissementClient'
+  | 'enregistrerRecuVenteImmediat'
+  | 'imputerAvoirSurFacture'
+  | 'imputerAcompteSurFacture'
+  | 'comptabiliserLotFacturesVente'
+>;
+
+export function creerActionsVentes(ctx: ContexteActionsMagasin): ActionsVentes {
+  return {
+    enregistrerClient: (client) => {
+      ctx.modifierEntrepriseActive((entreprise) => {
+        const existe = entreprise.customers.some((x) => x.id === client.id);
+        return {
+          ...entreprise,
+          customers: existe
+            ? entreprise.customers.map((x) => (x.id === client.id ? client : x))
+            : [client, ...entreprise.customers],
+          auditLogs: ajouterJournalAuditScelle(
+            entreprise.auditLogs,
+            ctx.creerAudit(existe ? 'modification' : 'création', 'Client', client.id, client.name)
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({ title: `Client ${client.name} enregistré`, variant: 'succes' });
+    },
+
+    enregistrerProduit: (produit) => {
+      ctx.modifierEntrepriseActive((entreprise) => {
+        const existe = entreprise.products.some((x) => x.id === produit.id);
+        return {
+          ...entreprise,
+          products: existe
+            ? entreprise.products.map((x) => (x.id === produit.id ? produit : x))
+            : [produit, ...entreprise.products],
+          auditLogs: ajouterJournalAuditScelle(
+            entreprise.auditLogs,
+            ctx.creerAudit(
+              existe ? 'modification' : 'création',
+              'Produit/Service',
+              produit.id,
+              produit.name
+            )
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({ title: `Produit ${produit.name} enregistré`, variant: 'succes' });
+    },
+
+    enregistrerDocumentVente: (doc, validerEtComptabiliser) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const client = entreprise.customers.find((cu) => cu.id === doc.customerId);
+      if (!client) return { ok: false, error: 'Client introuvable.' };
+
+      try {
+        let nouvelleEcriture = null;
+        if (
+          validerEtComptabiliser &&
+          (doc.type === 'facture' || doc.type === 'note_credit' || doc.type === 'recu_vente')
+        ) {
+          nouvelleEcriture = comptabiliserDocumentVente({
+            doc,
+            customerName: client.name,
+            accounts: entreprise.accounts,
+            taxRates: entreprise.taxRates,
+            products: entreprise.products,
+            periods: entreprise.fiscalPeriods,
+            entryNumber: `VE-${doc.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+            createdBy: etat.currentUserName,
+          });
+        }
+
+        const docAEnregistrer: DocumentVente = {
+          ...doc,
+          journalEntryId: nouvelleEcriture ? nouvelleEcriture.id : doc.journalEntryId,
+          sentAt: doc.status === 'envoyée' ? new Date().toISOString() : doc.sentAt,
+        };
+
+        ctx.modifierEntrepriseActive((comp) => {
+          const existe = comp.salesDocuments.some((d) => d.id === docAEnregistrer.id);
+          let produitsMaj = comp.products;
+          const nouveauxMouvements = [...comp.inventoryMovements];
+
+          if (nouvelleEcriture && (!existe || !doc.journalEntryId)) {
+            produitsMaj = comp.products.map((prod) => {
+              const qteLigne = docAEnregistrer.lines
+                .filter((l) => l.productId === prod.id)
+                .reduce((s, l) => s + l.quantity, 0);
+              if (qteLigne > 0 && prod.trackInventory) {
+                const signe = docAEnregistrer.type === 'note_credit' ? 1 : -1;
+                nouveauxMouvements.unshift({
+                  id: identifiantSuivantMoteur('im'),
+                  date: docAEnregistrer.date,
+                  productId: prod.id,
+                  type: signe > 0 ? 'entrée' : 'sortie',
+                  qty: qteLigne,
+                  unitCostCents: prod.purchaseCostCents,
+                  totalCostCents: Math.round(prod.purchaseCostCents * qteLigne),
+                  reference: docAEnregistrer.number,
+                  reason:
+                    docAEnregistrer.type === 'note_credit'
+                      ? 'Retour client (note de crédit)'
+                      : 'Facturation client',
+                  journalEntryId: nouvelleEcriture.id,
+                });
+                return { ...prod, stockQty: prod.stockQty + signe * qteLigne };
+              }
+              return prod;
+            });
+          }
+
+          return {
+            ...comp,
+            salesDocuments: existe
+              ? comp.salesDocuments.map((d) => (d.id === docAEnregistrer.id ? docAEnregistrer : d))
+              : [docAEnregistrer, ...comp.salesDocuments],
+            journalEntries: nouvelleEcriture
+              ? ajouterEcritureScellee(comp.journalEntries, nouvelleEcriture)
+              : comp.journalEntries,
+            products: produitsMaj,
+            inventoryMovements: nouveauxMouvements,
+            settings: {
+              ...comp.settings,
+              onboardingSteps: { ...comp.settings.onboardingSteps, firstInvoice: true },
+            },
+            auditLogs: ajouterJournalAuditScelle(
+              comp.auditLogs,
+              ctx.creerAudit(
+                existe ? 'modification' : 'création',
+                'Document de vente',
+                docAEnregistrer.id,
+                docAEnregistrer.number,
+                `Statut : ${docAEnregistrer.status}`
+              )
+            ),
+          };
+        }, true);
+
+        ctx.lireEtat().afficherNotification({
+          title: `${docAEnregistrer.number} enregistré`,
+          description: nouvelleEcriture
+            ? 'Écriture comptable générée et équilibrée.'
+            : 'Enregistré en brouillon.',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Erreur comptable';
+        ctx.lireEtat().afficherNotification({
+          title: 'Validation refusée',
+          description: message,
+          variant: 'erreur',
+        });
+        return { ok: false, error: message };
+      }
+    },
+
+    mettreAJourStatutDocumentVente: (docId, statut) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const cible = entreprise.salesDocuments.find((d) => d.id === docId);
+      if (!cible) return;
+
+      if (cible.status === 'brouillon' && statut !== 'brouillon' && statut !== 'annulée' && !cible.journalEntryId) {
+        etat.enregistrerDocumentVente({ ...cible, status: statut }, true);
+        return;
+      }
+
+      if (statut === 'annulée' && cible.journalEntryId) {
+        const ecritureOrig = entreprise.journalEntries.find((j) => j.id === cible.journalEntryId);
+        if (ecritureOrig && ecritureOrig.status !== 'extournée') {
+          try {
+            const extourne = creerEcritureExtourne({
+              original: ecritureOrig,
+              reversalDate: new Date().toISOString().slice(0, 10),
+              entryNumber: `OD-EXT-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+              reason: `Annulation document ${cible.number}`,
+              createdBy: etat.currentUserName,
+              periods: entreprise.fiscalPeriods,
+            });
+            ctx.modifierEntrepriseActive((comp) => {
+              const nouveauxMouvements = [...comp.inventoryMovements];
+              const produitsMaj = comp.products.map((prod) => {
+                const qteLigne = cible.lines
+                  .filter((l) => l.productId === prod.id)
+                  .reduce((s, l) => s + l.quantity, 0);
+                if (qteLigne > 0 && prod.trackInventory && prod.purchaseCostCents > 0) {
+                  const signe = cible.type === 'note_credit' ? -1 : 1;
+                  nouveauxMouvements.unshift({
+                    id: identifiantSuivantMoteur('im'),
+                    date: extourne.date,
+                    productId: prod.id,
+                    type: signe > 0 ? 'entrée' : 'sortie',
+                    qty: qteLigne,
+                    unitCostCents: prod.purchaseCostCents,
+                    totalCostCents: Math.round(prod.purchaseCostCents * qteLigne),
+                    reference: extourne.reference,
+                    reason: `Extourne annulation ${cible.number}`,
+                    journalEntryId: extourne.id,
+                  });
+                  return { ...prod, stockQty: prod.stockQty + signe * qteLigne };
+                }
+                return prod;
+              });
+              const ecrituresMaj = comp.journalEntries.map((j) =>
+                j.id === ecritureOrig.id ? { ...j, status: 'extournée' as const, reversedById: extourne.id } : j
+              );
+              return {
+                ...comp,
+                salesDocuments: comp.salesDocuments.map((d) =>
+                  d.id === docId ? { ...d, status: 'annulée' } : d
+                ),
+                products: produitsMaj,
+                inventoryMovements: nouveauxMouvements,
+                journalEntries: ajouterEcritureScellee(ecrituresMaj, extourne),
+                auditLogs: ajouterJournalAuditScelle(
+                  comp.auditLogs,
+                  ctx.creerAudit('extourne', 'Facture client', cible.id, cible.number, 'Annulée par écriture inverse')
+                ),
+              };
+            }, true);
+            ctx.lireEtat().afficherNotification({
+              title: `${cible.number} annulée par extourne`,
+              variant: 'info',
+              canUndo: true,
+            });
+            return;
+          } catch (err) {
+            ctx.lireEtat().afficherNotification({
+              title: 'Annulation refusée',
+              description: err instanceof Error ? err.message : 'Erreur',
+              variant: 'erreur',
+            });
+            return;
+          }
+        }
+      }
+
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        salesDocuments: comp.salesDocuments.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                status: statut,
+                sentAt: statut === 'envoyée' ? new Date().toISOString() : d.sentAt,
+                viewedAt: statut === 'vue' ? new Date().toISOString() : d.viewedAt,
+              }
+            : d
+        ),
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit(
+            'modification',
+            'Document de vente',
+            cible.id,
+            cible.number,
+            `Statut → ${statut}`,
+            `Statut : ${cible.status}`
+          )
+        ),
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: `${cible.number} marqué comme « ${statut.replace('_', ' ')} »`,
+        variant: 'succes',
+      });
+    },
+
+    convertirDevisEnFacture: (devisId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const devis = entreprise.salesDocuments.find((d) => d.id === devisId && d.type === 'devis');
+      if (!devis) return null;
+
+      const numeroFacture = `${entreprise.settings.invoicePrefix}-${new Date().getFullYear()}-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
+      const aujourdhui = '2026-11-22';
+      const nouvelleFacture: DocumentVente = {
+        ...devis,
+        id: identifiantSuivantMoteur('inv'),
+        type: 'facture',
+        number: numeroFacture,
+        date: aujourdhui,
+        dueDate: new Date(Date.now() + 30 * 86400_000).toISOString().slice(0, 10),
+        status: 'envoyée',
+        paidCents: 0,
+        convertedFromId: devis.id,
+        shareToken: `pub_${Date.now().toString(36)}`,
+        createdAt: new Date().toISOString(),
+      };
+
+      const res = etat.enregistrerDocumentVente(nouvelleFacture, true);
+      if (!res.ok) return null;
+
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        salesDocuments: comp.salesDocuments.map((d) =>
+          d.id === devisId ? { ...d, status: 'converti' } : d
+        ),
+      }));
+      return nouvelleFacture;
+    },
+
+    radierCreanceIrrecouvrable: (factureId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const facture = entreprise.salesDocuments.find((d) => d.id === factureId);
+      if (!facture) return { ok: false, error: 'Facture introuvable.' };
+      const ouvertCentimes = Math.max(
+        0,
+        facture.totalCents - (facture.withholdingCents || 0) - facture.paidCents
+      );
+      if (ouvertCentimes <= 0) {
+        return { ok: false, error: 'Cette facture est déjà intégralement soldée.' };
+      }
+      const perteBase = convertirCentimesVersBase(ouvertCentimes, facture.exchangeRate || 1);
+      const comptePerte = entreprise.accounts.find((a) => a.code === '6160') || entreprise.accounts[0];
+      const compteClients = entreprise.accounts.find((a) => a.code === '1200') || entreprise.accounts[0];
+      try {
+        const je = construireEcritureValidee({
+          entryNumber: `OD-RAD-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          date: '2026-11-22',
+          journal: 'OD',
+          reference: `RAD-${facture.number}`,
+          memo: `Radiation de créance irrécouvrable — ${facture.number}`,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: comptePerte.id,
+              accountCode: comptePerte.code,
+              accountName: comptePerte.name,
+              description: `Créance irrécouvrable ${facture.number}`,
+              debitCents: perteBase,
+              creditCents: 0,
+              currency: 'HTG',
+            },
+            {
+              id: identifiantSuivantMoteur('jl'),
+              accountId: compteClients.id,
+              accountCode: compteClients.code,
+              accountName: compteClients.name,
+              description: `Solde client ${facture.number}`,
+              debitCents: 0,
+              creditCents: perteBase,
+              currency: 'HTG',
+              contactId: facture.customerId,
+            },
+          ],
+          sourceType: 'ecriture_manuelle',
+          sourceId: facture.id,
+          createdBy: etat.currentUserName,
+          periods: entreprise.fiscalPeriods,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          salesDocuments: comp.salesDocuments.map((d) =>
+            d.id === factureId
+              ? { ...d, status: 'annulée', notes: `${d.notes || ''} [Créance radiée]`.trim() }
+              : d
+          ),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Radiation créance', facture.id, facture.number, `Montant radié : ${perteBase} cts`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Créance ${facture.number} radiée`,
+          variant: 'info',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+      }
+    },
+
+    enregistrerEncaissementClient: (paiement) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const client = entreprise.customers.find((cu) => cu.id === paiement.customerId);
+      const banque = entreprise.bankAccounts.find((b) => b.id === paiement.bankAccountId);
+      if (!client || !banque) return { ok: false, error: 'Client ou compte bancaire introuvable.' };
+
+      try {
+        const je = comptabiliserEncaissementClient({
+          payment: paiement,
+          customerName: client.name,
+          bankAccount: banque,
+          invoices: entreprise.salesDocuments,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `BQ-${paiement.date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+
+        const paiementAvecEcriture = { ...paiement, journalEntryId: je.id };
+
+        ctx.modifierEntrepriseActive((comp) => {
+          const docsMaj = comp.salesDocuments.map((doc) => {
+            const affectation = paiement.allocations.find((a) => a.documentId === doc.id);
+            if (!affectation) return doc;
+            const netDu = Math.max(0, doc.totalCents - (doc.withholdingCents || 0));
+            const nouveauPaye = Math.min(netDu, doc.paidCents + affectation.amountCents);
+            const nouveauStatut: StatutDocumentVente =
+              nouveauPaye >= netDu ? 'payée' : 'partiellement_payée';
+            return { ...doc, paidCents: nouveauPaye, status: nouveauStatut };
+          });
+
+          const nouvelleTxBanque: TransactionBancaire = {
+            id: identifiantSuivantMoteur('bt'),
+            bankAccountId: banque.id,
+            date: paiement.date,
+            description: `Encaissement ${paiement.number} — ${client.name}`,
+            payeeName: client.name,
+            amountCents: paiement.amountCents,
+            currency: banque.currency,
+            status: 'catégorisée',
+            matchedDocId: paiement.allocations[0]?.documentId,
+            matchedDocType: 'facture',
+            categoryAccountId: 'acc_1200',
+            journalEntryId: je.id,
+            reference: paiement.reference,
+          };
+
+          return {
+            ...comp,
+            salesDocuments: docsMaj,
+            customerPayments: [paiementAvecEcriture, ...comp.customerPayments],
+            journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+            bankTransactions: [nouvelleTxBanque, ...comp.bankTransactions],
+            auditLogs: ajouterJournalAuditScelle(
+              comp.auditLogs,
+              ctx.creerAudit('création', 'Encaissement', paiement.id, paiement.number, client.name)
+            ),
+          };
+        }, true);
+
+        etat.afficherNotification({
+          title: `Encaissement ${paiement.number} enregistré`,
+          description: 'Grand livre, facture et banque mis à jour.',
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Erreur comptable';
+        etat.afficherNotification({
+          title: 'Encaissement refusé',
+          description: message,
+          variant: 'erreur',
+        });
+        return { ok: false, error: message };
+      }
+    },
+
+    enregistrerRecuVenteImmediat: (doc, compteBancaireId, methode) => {
+      const etat = ctx.lireEtat();
+      const docRecu: DocumentVente = {
+        ...doc,
+        type: 'recu_vente',
+        paidCents: 0,
+        status: 'envoyée',
+      };
+      const resVente = etat.enregistrerDocumentVente(docRecu, true);
+      if (!resVente.ok) return resVente;
+
+      const netAPayer = Math.max(0, docRecu.totalCents - (docRecu.withholdingCents || 0));
+      if (netAPayer > 0) {
+        const resPaiement = etat.enregistrerEncaissementClient({
+          id: identifiantSuivantMoteur('cpay'),
+          number: `ENC-CPT-${String(etat.obtenirEntrepriseActive().customerPayments.length + 1).padStart(4, '0')}`,
+          customerId: docRecu.customerId,
+          date: docRecu.date,
+          bankAccountId: compteBancaireId,
+          method: methode,
+          currency: docRecu.currency,
+          exchangeRate: docRecu.exchangeRate,
+          amountCents: netAPayer,
+          allocations: [{ documentId: docRecu.id, documentNumber: docRecu.number, amountCents: netAPayer }],
+          reference: docRecu.number,
+          notes: 'Encaissement comptoir immédiat',
+          createdAt: new Date().toISOString(),
+        });
+        if (!resPaiement.ok) return resPaiement;
+      }
+      return { ok: true };
+    },
+
+    imputerAvoirSurFacture: ({ creditNoteId, invoiceId, amountForeignCents }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const avoir = entreprise.salesDocuments.find((d) => d.id === creditNoteId && d.type === 'note_credit');
+      const facture = entreprise.salesDocuments.find((d) => d.id === invoiceId && d.type === 'facture');
+      if (!avoir || !facture) return { ok: false, error: 'Note de crédit ou facture introuvable.' };
+
+      const creditDispo = Math.max(0, avoir.totalCents - (avoir.withholdingCents || 0) - avoir.paidCents);
+      const factureOuverte = Math.max(0, facture.totalCents - (facture.withholdingCents || 0) - facture.paidCents);
+      const impute = Math.min(amountForeignCents, creditDispo, factureOuverte);
+      if (impute <= 0) return { ok: false, error: 'Aucun montant disponible à imputer.' };
+
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        salesDocuments: comp.salesDocuments.map((d) => {
+          if (d.id === avoir.id || d.id === facture.id) {
+            const nouveauPaye = d.paidCents + impute;
+            const soldeComplet = nouveauPaye >= d.totalCents - (d.withholdingCents || 0);
+            return { ...d, paidCents: nouveauPaye, status: soldeComplet ? 'payée' : 'partiellement_payée' };
+          }
+          return d;
+        }),
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit('modification', 'Lettrage avoir', facture.id, `${avoir.number} → ${facture.number}`, `${impute} cts`)
+        ),
+      }), true);
+      etat.afficherNotification({
+        title: `Avoir ${avoir.number} imputé sur ${facture.number}`,
+        variant: 'succes',
+        canUndo: true,
+      });
+      return { ok: true };
+    },
+
+    imputerAcompteSurFacture: ({ depositPaymentId, invoiceId, amountForeignCents, date }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const acompte = entreprise.customerPayments.find((p) => p.id === depositPaymentId);
+      const facture = entreprise.salesDocuments.find((d) => d.id === invoiceId && d.type === 'facture');
+      if (!acompte || !facture) return { ok: false, error: 'Acompte ou facture introuvable.' };
+
+      const dejaAlloue = acompte.allocations.reduce((s, a) => s + a.amountCents, 0);
+      const acompteDispo = Math.max(0, acompte.amountCents - dejaAlloue);
+      const factureOuverte = Math.max(0, facture.totalCents - (facture.withholdingCents || 0) - facture.paidCents);
+      const impute = Math.min(amountForeignCents, acompteDispo, factureOuverte);
+      if (impute <= 0) return { ok: false, error: "Montant d'acompte disponible insuffisant." };
+      const client = entreprise.customers.find((cu) => cu.id === facture.customerId);
+
+      try {
+        const je = comptabiliserImputationAcompte({
+          customerName: client?.name || 'Client',
+          customerId: facture.customerId,
+          invoice: facture,
+          amountForeignCents: impute,
+          date,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `OD-${date.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          customerPayments: comp.customerPayments.map((p) =>
+            p.id === acompte.id
+              ? {
+                  ...p,
+                  isDeposit: acompteDispo - impute > 0,
+                  allocations: [...p.allocations, { documentId: facture.id, documentNumber: facture.number, amountCents: impute }],
+                }
+              : p
+          ),
+          salesDocuments: comp.salesDocuments.map((d) => {
+            if (d.id !== facture.id) return d;
+            const nouveauPaye = d.paidCents + impute;
+            const soldeComplet = nouveauPaye >= d.totalCents - (d.withholdingCents || 0);
+            return {
+              ...d,
+              depositAppliedCents: d.depositAppliedCents + impute,
+              paidCents: nouveauPaye,
+              status: soldeComplet ? 'payée' : 'partiellement_payée',
+            };
+          }),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Imputation acompte', facture.id, `${acompte.number} → ${facture.number}`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Acompte ${acompte.number} imputé sur ${facture.number}`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Imputation refusée', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    comptabiliserLotFacturesVente: (lignes) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const valides = lignes.filter((r) => r.customerId && r.amountCents > 0);
+      if (valides.length === 0) return { ok: false, created: 0, error: 'Aucune ligne valide à facturer.' };
+
+      let creees = 0;
+      for (const r of valides) {
+        const client = entreprise.customers.find((cu) => cu.id === r.customerId);
+        const tr = entreprise.taxRates.find((t) => t.id === r.taxRateId);
+        const taxe = pourcentageDeCentimes(r.amountCents, tr?.ratePercent || 0);
+        const num = `${entreprise.settings.invoicePrefix}-LOT-${String(etat.obtenirEntrepriseActive().salesDocuments.length + 1).padStart(4, '0')}`;
+        const doc: DocumentVente = {
+          id: identifiantSuivantMoteur('inv'),
+          type: 'facture',
+          number: num,
+          customerId: r.customerId,
+          date: r.date,
+          dueDate: avancerDateRecurrente(r.date, 'mensuel'),
+          currency: client?.currency || 'HTG',
+          exchangeRate: 1,
+          lines: [
+            {
+              id: identifiantSuivantMoteur('sl'),
+              description: r.description || 'Facturation par lot',
+              quantity: 1,
+              unitPriceCents: r.amountCents,
+              discountPercent: 0,
+              taxRateId: r.taxRateId,
+              accountId: 'acc_4120',
+              subtotalCents: r.amountCents,
+              taxCents: taxe,
+              totalCents: r.amountCents + taxe,
+            },
+          ],
+          shippingCents: 0,
+          depositAppliedCents: 0,
+          subtotalCents: r.amountCents,
+          discountTotalCents: 0,
+          taxTotalCents: taxe,
+          withholdingCents: 0,
+          totalCents: r.amountCents + taxe,
+          paidCents: 0,
+          status: 'envoyée',
+          templateStyle: 'moderne',
+          shareToken: `pub_${Date.now().toString(36)}_${creees}`,
+          createdAt: new Date().toISOString(),
+        };
+        const res = etat.enregistrerDocumentVente(doc, true);
+        if (!res.ok) return { ok: false, created: creees, error: res.error };
+        creees += 1;
+      }
+      return { ok: true, created: creees };
+    },
+  };
+}

@@ -1,0 +1,593 @@
+// ============================================================================
+// TYPES DE L'ÉTAT GLOBAL DU MAGASIN (ZUSTAND) — CLAIRLIVRE
+// ============================================================================
+
+import type { InstantaneEspace } from '../services/serviceDonnees';
+import type {
+  ApercuAdminPlateforme,
+  BonCommandeAchat,
+  CalendrierEtalement,
+  CentreCout,
+  ChequeEmis,
+  CodeDevise,
+  CodeJournal,
+  CommentaireComptable,
+  CompteBancaire,
+  CompteComptable,
+  CompteUtilisateur,
+  ConfigPlateforme,
+  DefinitionChampPersonnalise,
+  DemandeConge,
+  DocumentAchat,
+  DocumentVente,
+  DossierEntreprise,
+  Employe,
+  EncaissementClient,
+  Entrepot,
+  Etablissement,
+  Fournisseur,
+  FrequenceFacturation,
+  Immobilisation,
+  InvitationUtilisateur,
+  JournalAudit,
+  LigneBudget,
+  LigneEcriture,
+  ModaliteSouscription,
+  ModeleRecurrent,
+  NoteFraisEmploye,
+  PaiementAbonnement,
+  PaiementFournisseur,
+  ParametresEntreprise,
+  PieceJointe,
+  PlanAbonnement,
+  Produit,
+  Projet,
+  RegleAutomatisation,
+  RegleBancaire,
+  RouteApplication,
+  SaisieTemps,
+  StatutAbonnement,
+  StatutDocumentVente,
+  TacheProjet,
+  TauxTaxe,
+  TransactionBancaire,
+  TypeRole,
+  VueRapportEnregistree,
+  Client,
+} from '../types/comptabilite';
+import type { ReponseMonAbonnementApi } from '../services/clientApi';
+
+export type TypeModaleRapide =
+  | null
+  | 'invoice'
+  | 'quote'
+  | 'sales_receipt'
+  | 'payment_in'
+  | 'expense'
+  | 'bill'
+  | 'purchase_order'
+  | 'customer'
+  | 'vendor'
+  | 'product'
+  | 'journal'
+  | 'transfer'
+  | 'batch_entry'
+  | 'recurring_tpl';
+
+export interface MessageNotification {
+  id: string;
+  title: string;
+  description?: string;
+  variant: 'succes' | 'erreur' | 'info';
+  canUndo?: boolean;
+}
+
+export interface DefiOtpTelephone {
+  challengeId: string;
+  maskedPhone: string;
+  expiresAtMs: number;
+  resendAvailableAtMs: number;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}
+
+export interface EtatMagasinApplication {
+  workspace: InstantaneEspace;
+  activeRoute: RouteApplication;
+  activeSubTab: string | null;
+  sidebarCollapsed: boolean;
+  searchOpen: boolean;
+  assistantOpen: boolean;
+  onboardingOpen: boolean;
+  quickModal: TypeModaleRapide;
+  publicInvoiceToken: string | null;
+  drillDownAccountId: string | null;
+  isAuthenticated: boolean;
+  apiReady: boolean;
+  viewingPublicLanding: boolean;
+  logoutModalOpen: boolean;
+  newCompanyModalOpen: boolean;
+  pendingPhoneChallenge: DefiOtpTelephone | null;
+  currentUserId: string;
+  currentUserRole: TypeRole;
+  currentUserName: string;
+  isSuperuser: boolean;
+  isStaff: boolean;
+  attachedCompaniesCount: number;
+  platformAdminOverview: ApercuAdminPlateforme | null;
+  platformAdminLoading: boolean;
+  toasts: MessageNotification[];
+  undoSnapshot: InstantaneEspace | null;
+  subscriptionSummary: ReponseMonAbonnementApi | null;
+
+  // Initialisation & Accès rapide
+  initialiserDepuisApi: () => Promise<void>;
+  obtenirEntrepriseActive: () => DossierEntreprise;
+  obtenirUtilisateurConnecte: () => CompteUtilisateur | undefined;
+  obtenirConfigPlateforme: () => ConfigPlateforme;
+
+  // Navigation & Interface
+  definirRoute: (route: RouteApplication, sousOnglet?: string | null) => void;
+  definirSousOnglet: (onglet: string | null) => void;
+  basculerBarreLaterale: () => void;
+  basculerModeSombre: () => void;
+  definirRechercheOuverte: (ouverte: boolean) => void;
+  definirAssistantOuvert: (ouvert: boolean) => void;
+  definirDemarrageOuvert: (ouvert: boolean) => void;
+  definirModaleRapide: (modale: TypeModaleRapide) => void;
+  definirJetonFacturePublique: (jeton: string | null) => void;
+  definirCompteDetailId: (compteId: string | null) => void;
+  definirRoleUtilisateurActuel: (role: TypeRole, nom?: string) => void;
+  changerUtilisateurConnecte: (utilisateurId: string) => void;
+  definirModaleDeconnexionOuverte: (ouverte: boolean) => void;
+  definirModaleNouvelleEntrepriseOuverte: (ouverte: boolean) => void;
+  seConnecterEspace: (utilisateurId?: string) => Promise<void>;
+  connecterParIdentifiants: (parametres: {
+    identifier?: string;
+    email?: string;
+    password: string;
+    twoFactorCode?: string;
+  }) => Promise<{
+    ok: boolean;
+    requires2FA?: boolean;
+    userPreview?: { name: string; role: TypeRole; companyName: string };
+    error?: string;
+    retryAfterSeconds?: number;
+  }>;
+  demanderConnexionTelephone: (parametres: {
+    phone: string;
+    countryCode: string;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string; retryAfterSeconds?: number }>;
+  verifierOtpTelephone: (parametres: {
+    code: string;
+    challengeId?: string;
+  }) => Promise<{ ok: boolean; error?: string; retryAfterSeconds?: number }>;
+  renvoyerOtpTelephone: () => Promise<{
+    ok: boolean;
+    error?: string;
+    retryAfterSeconds?: number;
+  }>;
+  annulerDefiOtpTelephone: () => void;
+  demanderVerificationTelephoneProfil: (parametres: {
+    phone: string;
+    countryCode: string;
+  }) => Promise<{
+    ok: boolean;
+    challengeId?: string;
+    maskedPhone?: string;
+    phoneE164?: string;
+    expiresInSeconds?: number;
+    resendCooldownSeconds?: number;
+    retryAfterSeconds?: number;
+    error?: string;
+  }>;
+  confirmerVerificationTelephoneProfil: (parametres: {
+    challengeId: string;
+    code: string;
+  }) => Promise<{
+    ok: boolean;
+    phoneE164?: string;
+    phoneVerifiedAt?: string;
+    error?: string;
+  }>;
+  inscrireNouvelEspace: (parametres: {
+    fullName: string;
+    email: string;
+    username?: string;
+    phone?: string;
+    countryCode?: string;
+    password: string;
+    companyName: string;
+    sector: ParametresEntreprise['sector'];
+    country: string;
+    city: string;
+    primaryCurrency: CodeDevise;
+    nif?: string;
+    fiscalYearStartMonth?: number;
+    planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
+    planCode?: string;
+    modality?: ModaliteSouscription;
+    billingCycle?: FrequenceFacturation;
+    idempotencyKey?: string;
+    twoFactorEnabled?: boolean;
+  }) => Promise<{ ok: boolean; error?: string; requiresPayment?: boolean; subscriptionStatus?: StatutAbonnement }>;
+  accepterInvitation: (parametres: {
+    codeOrEmail: string;
+    fullName: string;
+    email: string;
+    username?: string;
+    phone?: string;
+    countryCode?: string;
+    password: string;
+    twoFactorEnabled?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  connecterAvecGoogle: (parametres: {
+    flow?: 'login' | 'register' | 'invite';
+    idToken?: string;
+    email?: string;
+    fullName?: string;
+    phone?: string;
+    countryCode?: string;
+    googleSub?: string;
+    companyName?: string;
+    sector?: ParametresEntreprise['sector'];
+    country?: string;
+    city?: string;
+    primaryCurrency?: CodeDevise;
+    nif?: string;
+    fiscalYearStartMonth?: number;
+    planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
+    planCode?: string;
+    modality?: ModaliteSouscription;
+    billingCycle?: FrequenceFacturation;
+    idempotencyKey?: string;
+    twoFactorEnabled?: boolean;
+    invitationCode?: string;
+  }) => Promise<{
+    ok: boolean;
+    status?: 'authenticated' | 'onboarding_required';
+    mode?: 'existing' | 'invitation' | 'created';
+    requiresPayment?: boolean;
+    email?: string;
+    name?: string;
+    googleSub?: string;
+    googleIdToken?: string;
+    code?: string;
+    invitedEmail?: string;
+    googleEmail?: string;
+    error?: string;
+  }>;
+  chargerPlansPublics: () => Promise<PlanAbonnement[]>;
+  rafraichirMonAbonnement: () => Promise<ReponseMonAbonnementApi | null>;
+  changerForfaitOuFrequence: (parametres: {
+    planCode: string;
+    modality?: ModaliteSouscription;
+    billingCycle?: FrequenceFacturation;
+    idempotencyKey?: string;
+  }) => Promise<{ ok: boolean; requiresPayment?: boolean; payment?: PaiementAbonnement; error?: string }>;
+  basculerRenouvellementAuto: (cancel: boolean) => Promise<{ ok: boolean; error?: string }>;
+  initierPaiementAbonnementAction: (parametres: {
+    planCode?: string;
+    billingCycle?: FrequenceFacturation;
+    idempotencyKey?: string;
+  }) => Promise<{ ok: boolean; payment?: PaiementAbonnement; error?: string }>;
+  confirmerPaiementDevAction: (parametres: {
+    transactionReference?: string;
+    paymentId?: string;
+    outcome: 'REUSSI' | 'ECHOUE';
+    reason?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  mettreAJourTarifPlanAction: (
+    code: string,
+    partiel: Partial<PlanAbonnement>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  definirMotDePasse: (parametres: {
+    currentPassword?: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  chargerApercuPlateformeAdmin: () => Promise<ApercuAdminPlateforme | null>;
+  majAbonnementEntreprisePlateforme: (
+    companyId: string,
+    payload: { planCode?: string; status?: string; extendTrialDays?: number; reason?: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  majUtilisateurPlateforme: (
+    userId: string,
+    payload: { isActive?: boolean; isStaff?: boolean }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  majProfilSuperuserPlateforme: (payload: {
+    name?: string;
+    jobTitle?: string;
+    bio?: string;
+    avatarDataUrl?: string | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  seDeconnecter: () => Promise<void>;
+  afficherAccueilPublic: (afficher: boolean) => void;
+  afficherNotification: (notification: Omit<MessageNotification, 'id'>) => void;
+  fermerNotification: (id: string) => void;
+  annulerDerniereAction: () => void;
+
+  // Multi-entreprises & Paramètres
+  changerEntreprise: (entrepriseId: string) => void;
+  creerEntreprise: (parametres: {
+    name: string;
+    sector: ParametresEntreprise['sector'];
+    city: string;
+    primaryCurrency: CodeDevise;
+    nif: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  mettreAJourParametresEntreprise: (partiel: Partial<ParametresEntreprise>) => void;
+  mettreAJourConfigPlateforme: (partiel: Partial<ConfigPlateforme>) => void;
+  reinitialiserConfigPlateforme: () => void;
+  reinitialiserDonneesDemo: () => Promise<void>;
+  restaurerSauvegardeEspace: (instantane: InstantaneEspace) => void;
+  marquerSauvegardeTelechargee: () => void;
+
+  // Ventes & Clients
+  enregistrerClient: (client: Client) => void;
+  enregistrerProduit: (produit: Produit) => void;
+  enregistrerDocumentVente: (
+    doc: DocumentVente,
+    validerEtComptabiliser: boolean
+  ) => { ok: boolean; error?: string };
+  mettreAJourStatutDocumentVente: (docId: string, statut: StatutDocumentVente) => void;
+  convertirDevisEnFacture: (devisId: string) => DocumentVente | null;
+  radierCreanceIrrecouvrable: (factureId: string) => { ok: boolean; error?: string };
+  enregistrerEncaissementClient: (paiement: EncaissementClient) => { ok: boolean; error?: string };
+  enregistrerRecuVenteImmediat: (
+    doc: DocumentVente,
+    compteBancaireId: string,
+    methode: EncaissementClient['method']
+  ) => { ok: boolean; error?: string };
+  imputerAvoirSurFacture: (parametres: {
+    creditNoteId: string;
+    invoiceId: string;
+    amountForeignCents: number;
+  }) => { ok: boolean; error?: string };
+  imputerAcompteSurFacture: (parametres: {
+    depositPaymentId: string;
+    invoiceId: string;
+    amountForeignCents: number;
+    date: string;
+  }) => { ok: boolean; error?: string };
+  comptabiliserLotFacturesVente: (
+    lignes: {
+      customerId: string;
+      description: string;
+      amountCents: number;
+      taxRateId: string;
+      date: string;
+    }[]
+  ) => { ok: boolean; created: number; error?: string };
+
+  // Achats, Fournisseurs & Stocks
+  enregistrerFournisseur: (fournisseur: Fournisseur) => void;
+  enregistrerDocumentAchat: (
+    doc: DocumentAchat,
+    comptabiliserMaintenant: boolean
+  ) => { ok: boolean; error?: string };
+  approuverDocumentAchat: (docId: string) => { ok: boolean; error?: string };
+  enregistrerPaiementFournisseur: (paiement: PaiementFournisseur) => { ok: boolean; error?: string };
+  enregistrerBonCommande: (bc: BonCommandeAchat) => void;
+  receptionnerBonCommande: (parametres: {
+    poId: string;
+    date: string;
+    warehouseId?: string;
+    receivedByLine: Record<string, number>;
+  }) => { ok: boolean; error?: string };
+  convertirBonCommandeEnFacture: (
+    poId: string,
+    date: string
+  ) => { ok: boolean; error?: string; billNumber?: string };
+  creerBonsCommandeReapprovisionnement: () => { ok: boolean; poCount: number; error?: string };
+  ajusterStockProduit: (
+    produitId: string,
+    deltaQuantite: number,
+    motif: string
+  ) => { ok: boolean; error?: string };
+  comptabiliserAjustementStockMulti: (parametres: {
+    date: string;
+    reason: string;
+    items: { productId: string; qtyDelta: number }[];
+  }) => { ok: boolean; error?: string };
+  assemblerKitProduit: (parametres: {
+    kitId: string;
+    qty: number;
+    date: string;
+  }) => { ok: boolean; error?: string };
+  comptabiliserLotDepenses: (
+    lignes: {
+      vendorId: string;
+      accountId: string;
+      bankAccountId: string;
+      description: string;
+      amountCents: number;
+      taxRateId: string;
+      date: string;
+    }[]
+  ) => { ok: boolean; created: number; error?: string };
+
+  // Banque, Rapprochement, Multi-devises & Taxes
+  categoriserTransactionBancaire: (
+    txId: string,
+    compteId: string,
+    tauxTaxeId?: string,
+    libelle?: string
+  ) => { ok: boolean; error?: string };
+  rapprocherTransactionAvecDocument: (
+    txId: string,
+    typeDoc: 'facture' | 'facture_fournisseur',
+    docId: string
+  ) => { ok: boolean; error?: string };
+  exclureTransactionBancaire: (txId: string) => void;
+  ajouterRegleBancaire: (regle: RegleBancaire) => void;
+  basculerPointageTransactionRapprochement: (rapprochementId: string, txId: string) => void;
+  mettreAJourSoldeReleveRapprochement: (rapprochementId: string, soldeCentimes: number) => void;
+  finaliserRapprochement: (rapprochementId: string) => { ok: boolean; error?: string };
+  rouvrirRapprochement: (rapprochementId: string) => void;
+  creerVirementBancaire: (parametres: {
+    fromId: string;
+    toId: string;
+    amountBaseCents: number;
+    date: string;
+    memo: string;
+  }) => { ok: boolean; error?: string };
+  importerTransactionsBancaires: (
+    compteBancaireId: string,
+    transactions: Omit<TransactionBancaire, 'id' | 'bankAccountId' | 'status'>[]
+  ) => void;
+  emettreCheque: (cheque: Omit<ChequeEmis, 'id' | 'status'>) => { ok: boolean; error?: string };
+  ventilerTransactionBancaire: (parametres: {
+    txId: string;
+    splits: {
+      accountId: string;
+      description: string;
+      amountCents: number;
+      taxRateId?: string;
+      costCenterId?: string;
+    }[];
+  }) => { ok: boolean; error?: string };
+  creerRapprochementBancaire: (parametres: {
+    bankAccountId: string;
+    statementDate: string;
+    endingBalanceCents: number;
+  }) => void;
+  mettreAJourTauxChange: (devise: CodeDevise, tauxVersBase: number) => void;
+  enregistrerTauxTaxe: (taxe: TauxTaxe) => void;
+  creerDeclarationTaxe: (dateDebut: string, dateFin: string, libelle: string) => void;
+  payerDeclarationTaxe: (
+    declarationId: string,
+    compteBancaireId: string,
+    date: string
+  ) => { ok: boolean; error?: string };
+
+  // Comptabilité, Immobilisations, Budgets, Paie & Projets
+  enregistrerCompte: (compte: CompteComptable) => void;
+  fusionnerComptes: (sourceId: string, cibleId: string) => void;
+  comptabiliserEcritureManuelle: (parametres: {
+    date: string;
+    journal: CodeJournal;
+    reference: string;
+    memo: string;
+    lines: LigneEcriture[];
+  }) => { ok: boolean; error?: string };
+  extournerEcriture: (ecritureId: string, motif: string) => { ok: boolean; error?: string };
+  basculerVerrouillagePeriode: (periodeId: string) => void;
+  ajouterImmobilisation: (immobilisation: Immobilisation) => void;
+  executerAmortissementImmobilisation: (
+    immobilisationId: string,
+    date: string
+  ) => { ok: boolean; error?: string };
+  cederImmobilisation: (parametres: {
+    assetId: string;
+    disposalDate: string;
+    disposalAmountCents: number;
+    bankAccountId?: string;
+  }) => { ok: boolean; error?: string };
+  enregistrerLigneBudget: (ligne: LigneBudget) => void;
+  ajouterEmploye: (employe: Employe) => void;
+  executerPaieMensuelle: (
+    libellePeriode: string,
+    datePaiement: string,
+    payerImmediatement: boolean,
+    compteBancaireId?: string
+  ) => { ok: boolean; error?: string };
+  mettreAJourStatutConge: (congeId: string, statut: DemandeConge['status']) => void;
+  soumettreNoteFrais: (note: Omit<NoteFraisEmploye, 'id' | 'number' | 'status'>) => void;
+  approuverNoteFrais: (noteId: string) => { ok: boolean; error?: string };
+  rembourserNoteFrais: (
+    noteId: string,
+    compteBancaireId: string,
+    date: string
+  ) => { ok: boolean; error?: string };
+  refuserNoteFrais: (noteId: string) => void;
+  ajouterProjet: (projet: Projet) => void;
+  enregistrerTempsPasse: (saisie: Omit<SaisieTemps, 'id'>) => void;
+  facturerTempsEnFacture: (
+    projetId: string,
+    saisieIds: string[]
+  ) => { ok: boolean; error?: string; invoiceNumber?: string };
+  enregistrerFeuilleTempsHebdo: (parametres: {
+    projectId: string;
+    employeeId: string;
+    entries: { date: string; hours: number; description: string; isBillable: boolean }[];
+  }) => void;
+  ajouterTacheProjet: (projetId: string, tache: Omit<TacheProjet, 'id'>) => void;
+
+  // Automatisation, Documents, Espace comptable, Dimensions & Rapports
+  ajouterPieceJointe: (piece: PieceJointe) => void;
+  basculerIntegration: (id: string) => void;
+  basculerChecklistComptable: (id: string) => void;
+  ajouterCommentaireComptable: (
+    commentaire: Omit<CommentaireComptable, 'id' | 'createdAt' | 'isResolved'>
+  ) => void;
+  resoudreCommentaireComptable: (id: string) => void;
+  enregistrerCompteUtilisateur: (utilisateur: CompteUtilisateur) => void;
+  mettreAJourProfilUtilisateur: (
+    utilisateurId: string,
+    modifs: Partial<
+      Pick<
+        CompteUtilisateur,
+        | 'name'
+        | 'email'
+        | 'username'
+        | 'avatarDataUrl'
+        | 'jobTitle'
+        | 'phone'
+        | 'phoneE164'
+        | 'phoneVerified'
+        | 'phoneVerifiedAt'
+        | 'bio'
+        | 'twoFactorEnabled'
+        | 'passwordHash'
+        | 'planTier'
+        | 'authProvider'
+        | 'googleEmail'
+      >
+    >
+  ) => void;
+  creerInvitationUtilisateur: (parametres: {
+    recipientName: string;
+    email: string;
+    role: TypeRole;
+  }) => { ok: boolean; invitation?: InvitationUtilisateur; error?: string };
+  revoquerInvitationUtilisateur: (invitationId: string) => void;
+  enregistrerSuccursale: (etablissement: Etablissement) => void;
+  enregistrerEntrepot: (entrepot: Entrepot) => void;
+  enregistrerCentreCout: (centreCout: CentreCout) => void;
+  enregistrerChampPersonnalise: (champ: DefinitionChampPersonnalise) => void;
+  enregistrerModeleRecurrent: (modele: ModeleRecurrent) => void;
+  basculerStatutModeleRecurrent: (id: string) => void;
+  executerModeleRecurrentMaintenant: (id: string, dateExecution?: string) => { ok: boolean; error?: string };
+  executerTousModelesRecurrentsEchus: (dateReference?: string) => { generatedCount: number };
+  enregistrerRegleAutomatisation: (regle: RegleAutomatisation) => void;
+  basculerRegleAutomatisation: (id: string) => void;
+  creerCalendrierEtalement: (calendrier: CalendrierEtalement) => void;
+  comptabiliserTrancheEtalement: (
+    calendrierId: string,
+    indiceTranche: number
+  ) => { ok: boolean; error?: string };
+  enregistrerVueRapport: (vue: Omit<VueRapportEnregistree, 'id' | 'createdAt'>) => void;
+  supprimerVueRapport: (id: string) => void;
+}
+
+export interface ContexteActionsMagasin {
+  lireEtat: () => EtatMagasinApplication;
+  ecrireEtat: (
+    partiel:
+      | Partial<EtatMagasinApplication>
+      | ((etat: EtatMagasinApplication) => Partial<EtatMagasinApplication>)
+  ) => void;
+  modifierEntrepriseActive: (
+    modificateur: (entreprise: DossierEntreprise) => DossierEntreprise,
+    enregistrerAnnulation?: boolean
+  ) => void;
+  creerAudit: (
+    action: JournalAudit['action'],
+    typeEntite: string,
+    entiteId: string,
+    libelleEntite: string,
+    resumeApres?: string,
+    resumeAvant?: string
+  ) => JournalAudit;
+}

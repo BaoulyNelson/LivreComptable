@@ -1,0 +1,215 @@
+"""Configuration centrale Django 5 / DRF / MySQL pour ClairLivre."""
+from datetime import timedelta
+import os
+from pathlib import Path
+from django.core.management.utils import get_random_secret_key
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_list(name: str, default: list[str]) -> list[str]:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+DEBUG = _env_bool("DJANGO_DEBUG", default=False)
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1"]))
+
+INSTALLED_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # API & Sécurité
+    "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
+    "corsheaders",
+    "django_filters",
+    "drf_spectacular",
+    # Modules métier ClairLivre
+    "apps.noyau.apps.NoyauConfig",
+    "apps.utilisateurs.apps.UtilisateursConfig",
+    "apps.comptabilite.apps.ComptabiliteConfig",
+    "apps.ventes.apps.VentesConfig",
+    "apps.achats.apps.AchatsConfig",
+    "apps.banque.apps.BanqueConfig",
+    "apps.paie_projets.apps.PaieProjetsConfig",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.debug",
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+                "apps.noyau.context_processors.plateforme_admin_branding",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
+
+# Base de données MySQL par défaut (paramètres lus depuis les variables d'environnement)
+DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.mysql")
+DB_OPTIONS: dict[str, object] = {"connect_timeout": 10}
+if DB_ENGINE == "django.db.backends.mysql":
+    DB_OPTIONS.update(
+        {
+            "charset": "utf8mb4",
+            "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+        }
+    )
+
+DATABASES = {
+    "default": {
+        "ENGINE": DB_ENGINE,
+        "NAME": os.environ.get("DB_NAME", "ClairLivre"),
+        "USER": os.environ.get("DB_USER", "root"),
+        "PASSWORD": os.environ.get("DB_PASSWORD", ""),
+        "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
+        "PORT": os.environ.get("DB_PORT", "3306"),
+        "CONN_MAX_AGE": 60,
+        "ATOMIC_REQUESTS": False,
+        "OPTIONS": DB_OPTIONS,
+    }
+}
+
+AUTH_USER_MODEL = "utilisateurs.Utilisateur"
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+LANGUAGE_CODE = "fr-fr"
+TIME_ZONE = "America/Port-au-Prince"
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+MEDIA_URL = "media/"
+MEDIA_ROOT = BASE_DIR / "media"
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# DRF & Authentification JWT Bearer partagée entre Web, PWA, Desktop et Mobile
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": (
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ),
+    "DEFAULT_PERMISSION_CLASSES": (
+        "rest_framework.permissions.IsAuthenticated",
+    ),
+    "DEFAULT_FILTER_BACKENDS": (
+        "django_filters.rest_framework.DjangoFilterBackend",
+        "rest_framework.filters.SearchFilter",
+        "rest_framework.filters.OrderingFilter",
+    ),
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 50,
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=30),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=14),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "SIGNING_KEY": os.environ.get("JWT_SIGNING_KEY") or SECRET_KEY,
+    "AUTH_HEADER_TYPES": ("Bearer",),
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "ClairLivre API",
+    "DESCRIPTION": "API REST de comptabilité en partie double et gestion PME (Web, PWA, Desktop & Mobile).",
+    "VERSION": "1.0.0",
+}
+
+# CORS restreint explicitement aux origines autorisées (jamais '*' avec credentials)
+CORS_ALLOWED_ORIGINS = _env_list(
+    "CORS_ALLOWED_ORIGINS",
+    [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "capacitor://localhost",
+        "tauri://localhost",
+    ],
+)
+CORS_ALLOW_CREDENTIALS = True
+CSRF_TRUSTED_ORIGINS = _env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    ["http://localhost:3000", "http://127.0.0.1:3000"],
+)
+SESSION_COOKIE_HTTPONLY = True
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID") or os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+GOOGLE_OAUTH_CLIENT_ID = GOOGLE_CLIENT_ID
+
+# Authentification par téléphone & codes OTP SMS
+DEFAULT_PHONE_REGION = (os.environ.get("DEFAULT_PHONE_REGION") or "HT").strip().upper()
+SMS_PROVIDER = (os.environ.get("SMS_PROVIDER") or ("console" if DEBUG else "")).strip().lower()
+OTP_HMAC_SECRET = os.environ.get("OTP_HMAC_SECRET") or SECRET_KEY
+OTP_TTL_SECONDS = int(os.environ.get("OTP_TTL_SECONDS", "300"))
+OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", "5"))
+OTP_RESEND_COOLDOWN_SECONDS = int(os.environ.get("OTP_RESEND_COOLDOWN_SECONDS", "60"))
+SMS_RATE_LIMIT_PHONE_15M = int(os.environ.get("SMS_RATE_LIMIT_PHONE_15M", "5"))
+SMS_RATE_LIMIT_IP_15M = int(os.environ.get("SMS_RATE_LIMIT_IP_15M", "10"))
+AUTH_RATE_LIMIT_IP_15M = int(os.environ.get("AUTH_RATE_LIMIT_IP_15M", "20"))
+AUTH_RATE_LIMIT_IDENT_15M = int(os.environ.get("AUTH_RATE_LIMIT_IDENT_15M", "10"))
+
+TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "").strip()
+
+VONAGE_API_KEY = os.environ.get("VONAGE_API_KEY", "").strip()
+VONAGE_API_SECRET = os.environ.get("VONAGE_API_SECRET", "").strip()
+VONAGE_FROM_NAME = os.environ.get("VONAGE_FROM_NAME", "ClairLivre").strip()
+
+SMS_WEBHOOK_URL = os.environ.get("SMS_WEBHOOK_URL", "").strip()
+SMS_WEBHOOK_BEARER_TOKEN = os.environ.get("SMS_WEBHOOK_BEARER_TOKEN", "").strip()
+
+# Forfaits, abonnements & passerelle de paiement (aucun tarif fictif en dur)
+CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS", "0") or "0"))
+CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS", "0") or "0"))
+PAYMENT_GATEWAY = (os.environ.get("PAYMENT_GATEWAY") or "non_configuree").strip().lower()
+PAYMENT_WEBHOOK_SECRET = os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip()
+PAYMENT_CHECKOUT_BASE_URL = os.environ.get("PAYMENT_CHECKOUT_BASE_URL", "").strip()
+ALLOW_DEV_PAYMENT_SIMULATION = _env_bool("ALLOW_DEV_PAYMENT_SIMULATION", default=DEBUG) and not (not DEBUG)

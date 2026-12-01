@@ -1,0 +1,673 @@
+// ============================================================================
+// ACTIONS AUTOMATISATION, ÉTALEMENTS, DOCUMENTS & ESPACE DE TRAVAIL
+// ============================================================================
+
+import {
+  avancerDateRecurrente,
+  comptabiliserEcheanceEtalement,
+} from '../../moteur/moteurAvance';
+import {
+  ajouterEcritureScellee,
+  ajouterJournalAuditScelle,
+  identifiantSuivantMoteur,
+} from '../../moteur/moteurComptable';
+import {
+  verifierAccesFonctionnalite,
+  verifierLimiteUtilisateurs,
+} from '../../services/serviceAbonnement';
+import type {
+  DocumentAchat,
+  DocumentVente,
+  InvitationUtilisateur,
+  LigneEcriture,
+  VueRapportEnregistree,
+} from '../../types/comptabilite';
+import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
+
+type ActionsAutomatisationEtEspace = Pick<
+  EtatMagasinApplication,
+  | 'ajouterPieceJointe'
+  | 'basculerIntegration'
+  | 'basculerChecklistComptable'
+  | 'ajouterCommentaireComptable'
+  | 'resoudreCommentaireComptable'
+  | 'enregistrerCompteUtilisateur'
+  | 'mettreAJourProfilUtilisateur'
+  | 'creerInvitationUtilisateur'
+  | 'revoquerInvitationUtilisateur'
+  | 'enregistrerSuccursale'
+  | 'enregistrerEntrepot'
+  | 'enregistrerCentreCout'
+  | 'enregistrerChampPersonnalise'
+  | 'enregistrerModeleRecurrent'
+  | 'basculerStatutModeleRecurrent'
+  | 'executerModeleRecurrentMaintenant'
+  | 'executerTousModelesRecurrentsEchus'
+  | 'enregistrerRegleAutomatisation'
+  | 'basculerRegleAutomatisation'
+  | 'creerCalendrierEtalement'
+  | 'comptabiliserTrancheEtalement'
+  | 'enregistrerVueRapport'
+  | 'supprimerVueRapport'
+>;
+
+export function creerActionsAutomatisationEtEspace(
+  ctx: ContexteActionsMagasin
+): ActionsAutomatisationEtEspace {
+  return {
+    ajouterPieceJointe: (piece) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        attachments: [piece, ...c.attachments],
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: `Pièce jointe « ${piece.fileName} » ajoutée`,
+        variant: 'succes',
+      });
+    },
+
+    basculerIntegration: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        integrations: c.integrations.map((intg) =>
+          intg.id === id
+            ? {
+                ...intg,
+                status: intg.status === 'connectée' ? 'déconnectée' : 'connectée',
+                lastSyncAt: new Date().toISOString(),
+                syncLogs: [
+                  {
+                    date: new Date().toISOString(),
+                    message:
+                      intg.status === 'connectée'
+                        ? 'Intégration déconnectée (simulation).'
+                        : 'Connexion établie et synchronisée (simulation).',
+                    status: 'info',
+                  },
+                  ...intg.syncLogs,
+                ],
+              }
+            : intg
+        ),
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: "État de l'intégration mis à jour (simulation)",
+        variant: 'info',
+      });
+    },
+
+    basculerChecklistComptable: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        accountantChecklist: c.accountantChecklist.map((item) =>
+          item.id === id ? { ...item, isCompleted: !item.isCompleted } : item
+        ),
+      }));
+    },
+
+    ajouterCommentaireComptable: (commentaire) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        accountantComments: [
+          {
+            ...commentaire,
+            id: identifiantSuivantMoteur('acm'),
+            createdAt: new Date().toISOString(),
+            isResolved: false,
+          },
+          ...c.accountantComments,
+        ],
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: 'Commentaire comptable ajouté',
+        variant: 'succes',
+      });
+    },
+
+    resoudreCommentaireComptable: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        accountantComments: c.accountantComments.map((cm) =>
+          cm.id === id ? { ...cm, isResolved: !cm.isResolved } : cm
+        ),
+      }));
+    },
+
+    enregistrerCompteUtilisateur: (utilisateur) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const existeAvant = entreprise.users.some((u) => u.id === utilisateur.id);
+      if (!existeAvant && utilisateur.isActive) {
+        const controle = verifierLimiteUtilisateurs(entreprise, etat.workspace.plans);
+        if (!controle.allowed) {
+          etat.afficherNotification({
+            title: "Limite d'utilisateurs atteinte",
+            description: controle.reason,
+            variant: 'erreur',
+          });
+          return;
+        }
+      }
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = c.users.some((u) => u.id === utilisateur.id);
+        return {
+          ...c,
+          users: existe
+            ? c.users.map((u) => (u.id === utilisateur.id ? utilisateur : u))
+            : [...c.users, utilisateur],
+          auditLogs: ajouterJournalAuditScelle(
+            c.auditLogs,
+            ctx.creerAudit(
+              existe ? 'modification' : 'création',
+              'Utilisateur',
+              utilisateur.id,
+              utilisateur.name,
+              `Rôle : ${utilisateur.role}`
+            )
+          ),
+        };
+      });
+      if (utilisateur.id === ctx.lireEtat().currentUserId) {
+        ctx.ecrireEtat({
+          currentUserName: utilisateur.name,
+          currentUserRole: utilisateur.role,
+        });
+      }
+      ctx.lireEtat().afficherNotification({
+        title: `Utilisateur ${utilisateur.name} enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    mettreAJourProfilUtilisateur: (utilisateurId, modifs) => {
+      let nomMisAJour = '';
+      ctx.modifierEntrepriseActive((c) => {
+        const cible = c.users.find((u) => u.id === utilisateurId);
+        if (!cible) return c;
+        const telephoneModifie =
+          ('phoneE164' in modifs && modifs.phoneE164 !== cible.phoneE164) ||
+          ('phone' in modifs && modifs.phone !== cible.phone);
+        const reinitialiserVerif = telephoneModifie && modifs.phoneVerified !== true;
+        const maj = {
+          ...cible,
+          ...modifs,
+          ...(reinitialiserVerif ? { phoneVerified: false, phoneVerifiedAt: undefined } : {}),
+        };
+        nomMisAJour = maj.name;
+        const detail =
+          'passwordHash' in modifs && Object.keys(modifs).length === 1
+            ? 'Mot de passe de connexion locale mis à jour'
+            : 'avatarDataUrl' in modifs && Object.keys(modifs).length === 1
+              ? modifs.avatarDataUrl
+                ? 'Photo de profil mise à jour'
+                : 'Photo de profil supprimée'
+              : 'Profil utilisateur mis à jour';
+        return {
+          ...c,
+          users: c.users.map((u) => (u.id === utilisateurId ? maj : u)),
+          auditLogs: ajouterJournalAuditScelle(
+            c.auditLogs,
+            ctx.creerAudit('modification', 'Profil utilisateur', maj.id, maj.name, detail)
+          ),
+        };
+      });
+      if (utilisateurId === ctx.lireEtat().currentUserId && modifs.name) {
+        ctx.ecrireEtat({ currentUserName: modifs.name });
+      }
+      if (nomMisAJour) {
+        ctx.lireEtat().afficherNotification({
+          title: 'Profil mis à jour',
+          description: `Modifications enregistrées pour ${nomMisAJour}.`,
+          variant: 'succes',
+        });
+      }
+    },
+
+    creerInvitationUtilisateur: ({ recipientName, email, role }) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const controleLimite = verifierLimiteUtilisateurs(entreprise, etat.workspace.plans);
+      if (!controleLimite.allowed) {
+        const error =
+          controleLimite.reason ||
+          "Limite d'utilisateurs atteinte pour votre forfait actuel.";
+        etat.afficherNotification({
+          title: 'Forfait limité à 1 utilisateur',
+          description: error,
+          variant: 'erreur',
+        });
+        return { ok: false, error };
+      }
+      const nomNet = recipientName.trim();
+      const emailNet = email.trim().toLowerCase();
+      if (!nomNet || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
+        const error = 'Veuillez indiquer un nom complet et une adresse courriel valide.';
+        etat.afficherNotification({ title: 'Invitation invalide', description: error, variant: 'erreur' });
+        return { ok: false, error };
+      }
+
+      const utilisateurExistant = entreprise.users.some(
+        (u) => u.email.trim().toLowerCase() === emailNet && u.isActive
+      );
+      if (utilisateurExistant) {
+        const error = `Un membre actif utilise déjà le courriel ${emailNet} sur ce dossier.`;
+        etat.afficherNotification({ title: 'Compte déjà membre', description: error, variant: 'erreur' });
+        return { ok: false, error };
+      }
+
+      const invitationEnAttente = (entreprise.invitations || []).some(
+        (inv) => inv.email.trim().toLowerCase() === emailNet && inv.status === 'en_attente'
+      );
+      if (invitationEnAttente) {
+        const error = `Une invitation est déjà en attente pour ${emailNet}.`;
+        etat.afficherNotification({ title: 'Invitation déjà émise', description: error, variant: 'erreur' });
+        return { ok: false, error };
+      }
+
+      const maintenant = new Date();
+      const expiration = new Date(maintenant.getTime() + 30 * 24 * 60 * 60 * 1000);
+      const suffixeAlea = Math.random().toString(36).slice(2, 6).toUpperCase();
+      const horodatageCode = Date.now().toString(36).slice(-4).toUpperCase();
+      const invitation: InvitationUtilisateur = {
+        id: identifiantSuivantMoteur('inv'),
+        code: `INV-${suffixeAlea}-${horodatageCode}`,
+        email: emailNet,
+        recipientName: nomNet,
+        role,
+        companyId: entreprise.settings.id,
+        companyName: entreprise.settings.name,
+        invitedByName: etat.currentUserName,
+        createdAt: maintenant.toISOString(),
+        expiresAt: expiration.toISOString(),
+        status: 'en_attente',
+      };
+
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        invitations: [invitation, ...(c.invitations || [])],
+        auditLogs: ajouterJournalAuditScelle(
+          c.auditLogs,
+          ctx.creerAudit(
+            'création',
+            'Invitation collaborateur',
+            invitation.id,
+            invitation.code,
+            `${nomNet} (${emailNet}) · Rôle : ${role}`
+          )
+        ),
+      }));
+
+      etat.afficherNotification({
+        title: `Invitation créée (${invitation.code})`,
+        description: `Transmettez ce code à ${nomNet} pour qu'il rejoigne ${entreprise.settings.name} (simulation locale).`,
+        variant: 'succes',
+      });
+      return { ok: true, invitation };
+    },
+
+    revoquerInvitationUtilisateur: (invitationId) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const cible = (entreprise.invitations || []).find((i) => i.id === invitationId);
+      if (!cible || cible.status !== 'en_attente') return;
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        invitations: (c.invitations || []).map((inv) =>
+          inv.id === invitationId ? { ...inv, status: 'révoquée' } : inv
+        ),
+        auditLogs: ajouterJournalAuditScelle(
+          c.auditLogs,
+          ctx.creerAudit(
+            'modification',
+            'Invitation collaborateur',
+            cible.id,
+            cible.code,
+            `Invitation révoquée pour ${cible.email}`
+          )
+        ),
+      }));
+      etat.afficherNotification({
+        title: `Invitation ${cible.code} révoquée`,
+        variant: 'info',
+      });
+    },
+
+    enregistrerSuccursale: (etablissement) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = (c.locations || []).some((x) => x.id === etablissement.id);
+        return {
+          ...c,
+          locations: existe
+            ? c.locations.map((x) => (x.id === etablissement.id ? etablissement : x))
+            : [...(c.locations || []), etablissement],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Succursale « ${etablissement.name} » enregistrée`,
+        variant: 'succes',
+      });
+    },
+
+    enregistrerEntrepot: (entrepot) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = (c.warehouses || []).some((x) => x.id === entrepot.id);
+        return {
+          ...c,
+          warehouses: existe
+            ? c.warehouses.map((x) => (x.id === entrepot.id ? entrepot : x))
+            : [...(c.warehouses || []), entrepot],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Entrepôt « ${entrepot.name} » enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    enregistrerCentreCout: (centreCout) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = c.costCenters.some((x) => x.id === centreCout.id);
+        return {
+          ...c,
+          costCenters: existe
+            ? c.costCenters.map((x) => (x.id === centreCout.id ? centreCout : x))
+            : [...c.costCenters, centreCout],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Classe / Centre « ${centreCout.name} » enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    enregistrerChampPersonnalise: (champ) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = (c.customFieldDefs || []).some((x) => x.id === champ.id);
+        return {
+          ...c,
+          customFieldDefs: existe
+            ? c.customFieldDefs.map((x) => (x.id === champ.id ? champ : x))
+            : [...(c.customFieldDefs || []), champ],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Champ personnalisé « ${champ.label} » enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    enregistrerModeleRecurrent: (modele) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = (c.recurringTemplates || []).some((r) => r.id === modele.id);
+        return {
+          ...c,
+          recurringTemplates: existe
+            ? c.recurringTemplates.map((r) => (r.id === modele.id ? modele : r))
+            : [modele, ...(c.recurringTemplates || [])],
+          auditLogs: ajouterJournalAuditScelle(
+            c.auditLogs,
+            ctx.creerAudit(existe ? 'modification' : 'création', 'Modèle récurrent', modele.id, modele.name)
+          ),
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Modèle récurrent « ${modele.name} » enregistré`,
+        variant: 'succes',
+      });
+    },
+
+    basculerStatutModeleRecurrent: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        recurringTemplates: (c.recurringTemplates || []).map((r) =>
+          r.id === id ? { ...r, status: r.status === 'actif' ? 'en_pause' : 'actif' } : r
+        ),
+      }));
+    },
+
+    executerModeleRecurrentMaintenant: (id, dateExecution) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'automation');
+      if (!acces.allowed) {
+        etat.afficherNotification({ title: 'Fonctionnalité Pro requise', description: acces.reason, variant: 'erreur' });
+        return { ok: false, error: acces.reason };
+      }
+      const tpl = (entreprise.recurringTemplates || []).find((r) => r.id === id);
+      if (!tpl) return { ok: false, error: 'Modèle récurrent introuvable.' };
+      const dateAUtiliser = dateExecution || tpl.nextRunDate || '2026-11-22';
+
+      if (tpl.docCategory === 'facture') {
+        const num = `${entreprise.settings.invoicePrefix}-REC-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
+        const sub = tpl.lines.reduce((s, l) => s + l.subtotalCents, 0);
+        const taxe = tpl.lines.reduce((s, l) => s + l.taxCents, 0);
+        const tot = tpl.lines.reduce((s, l) => s + l.totalCents, 0);
+        const doc: DocumentVente = {
+          id: identifiantSuivantMoteur('inv'),
+          type: 'facture',
+          number: num,
+          customerId: tpl.contactId || entreprise.customers[0]?.id || '',
+          date: dateAUtiliser,
+          dueDate: avancerDateRecurrente(dateAUtiliser, 'mensuel'),
+          currency: tpl.currency,
+          exchangeRate: tpl.exchangeRate || 1,
+          lines: tpl.lines.map((l) => ({ ...l, id: identifiantSuivantMoteur('sl') })),
+          shippingCents: 0,
+          depositAppliedCents: 0,
+          subtotalCents: sub,
+          discountTotalCents: 0,
+          taxTotalCents: taxe,
+          withholdingCents: 0,
+          totalCents: tot,
+          paidCents: 0,
+          status: 'envoyée',
+          notes: `${tpl.memo} (Généré depuis modèle récurrent : ${tpl.name})`,
+          templateStyle: 'moderne',
+          shareToken: `pub_${Date.now().toString(36)}`,
+          createdAt: new Date().toISOString(),
+        };
+        const res = etat.enregistrerDocumentVente(doc, true);
+        if (!res.ok) return res;
+      } else if (tpl.docCategory === 'depense' || tpl.docCategory === 'facture_fournisseur') {
+        const estDepense = tpl.docCategory === 'depense';
+        const num = `${estDepense ? 'DEP' : entreprise.settings.billPrefix}-REC-${String(entreprise.purchaseDocuments.length + 1).padStart(4, '0')}`;
+        const sub = tpl.lines.reduce((s, l) => s + l.subtotalCents, 0);
+        const taxe = tpl.lines.reduce((s, l) => s + l.taxCents, 0);
+        const tot = tpl.lines.reduce((s, l) => s + l.totalCents, 0);
+        const pdoc: DocumentAchat = {
+          id: identifiantSuivantMoteur(estDepense ? 'exp' : 'bill'),
+          type: estDepense ? 'depense' : 'facture_fournisseur',
+          number: num,
+          vendorId: tpl.contactId || entreprise.vendors[0]?.id || '',
+          date: dateAUtiliser,
+          dueDate: estDepense ? dateAUtiliser : avancerDateRecurrente(dateAUtiliser, 'mensuel'),
+          currency: tpl.currency,
+          exchangeRate: tpl.exchangeRate || 1,
+          paymentMethod: estDepense ? 'virement' : undefined,
+          bankAccountId: estDepense ? tpl.bankAccountId || entreprise.bankAccounts[0]?.id : undefined,
+          lines: tpl.lines.map((l) => ({ ...l, id: identifiantSuivantMoteur('pl') })),
+          subtotalCents: sub,
+          taxTotalCents: taxe,
+          withholdingCents: 0,
+          totalCents: tot,
+          paidCents: estDepense ? tot : 0,
+          status: estDepense ? 'payée' : 'approuvée',
+          notes: `${tpl.memo} (Récurrence : ${tpl.name})`,
+          createdAt: new Date().toISOString(),
+        };
+        const res = etat.enregistrerDocumentAchat(pdoc, true);
+        if (!res.ok) return res;
+      } else if (tpl.docCategory === 'ecriture' && tpl.journalLines && tpl.journalLines.length >= 2) {
+        const jLines: LigneEcriture[] = tpl.journalLines.map((jl) => {
+          const acc = entreprise.accounts.find((a) => a.id === jl.accountId) || entreprise.accounts[0];
+          return {
+            id: identifiantSuivantMoteur('jl'),
+            accountId: acc.id,
+            accountCode: acc.code,
+            accountName: acc.name,
+            description: jl.description,
+            debitCents: jl.debitCents,
+            creditCents: jl.creditCents,
+            currency: 'HTG',
+          };
+        });
+        const res = etat.comptabiliserEcritureManuelle({
+          date: dateAUtiliser,
+          journal: 'OD',
+          reference: `REC-${tpl.id.slice(-4)}`,
+          memo: tpl.memo || tpl.name,
+          lines: jLines,
+        });
+        if (!res.ok) return res;
+      }
+
+      const prochaineDate = avancerDateRecurrente(dateAUtiliser, tpl.frequency);
+      ctx.modifierEntrepriseActive((comp) => ({
+        ...comp,
+        recurringTemplates: (comp.recurringTemplates || []).map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                nextRunDate: prochaineDate,
+                occurrencesGenerated: r.occurrencesGenerated + 1,
+                lastRunAt: dateAUtiliser,
+                status: r.endDate && prochaineDate > r.endDate ? 'terminé' : r.status,
+              }
+            : r
+        ),
+      }));
+      return { ok: true };
+    },
+
+    executerTousModelesRecurrentsEchus: (dateReference = '2026-11-22') => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const echus = (entreprise.recurringTemplates || []).filter(
+        (r) => r.status === 'actif' && r.nextRunDate <= dateReference
+      );
+      let compteurGenerees = 0;
+      for (const tpl of echus) {
+        const res = etat.executerModeleRecurrentMaintenant(tpl.id, tpl.nextRunDate);
+        if (res.ok) compteurGenerees += 1;
+      }
+      if (compteurGenerees > 0) {
+        etat.afficherNotification({
+          title: `${compteurGenerees} opération(s) récurrente(s) générée(s)`,
+          variant: 'succes',
+        });
+      } else {
+        etat.afficherNotification({
+          title: 'Aucune échéance récurrente arrivée à terme',
+          variant: 'info',
+        });
+      }
+      return { generatedCount: compteurGenerees };
+    },
+
+    enregistrerRegleAutomatisation: (regle) => {
+      ctx.modifierEntrepriseActive((c) => {
+        const existe = (c.workflowRules || []).some((x) => x.id === regle.id);
+        return {
+          ...c,
+          workflowRules: existe
+            ? c.workflowRules.map((x) => (x.id === regle.id ? regle : x))
+            : [...(c.workflowRules || []), regle],
+        };
+      });
+      ctx.lireEtat().afficherNotification({
+        title: `Règle d'automatisation « ${regle.name} » enregistrée`,
+        variant: 'succes',
+      });
+    },
+
+    basculerRegleAutomatisation: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        workflowRules: (c.workflowRules || []).map((w) =>
+          w.id === id ? { ...w, isActive: !w.isActive } : w
+        ),
+      }));
+    },
+
+    creerCalendrierEtalement: (calendrier) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        deferredSchedules: [calendrier, ...(c.deferredSchedules || [])],
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: `Échéancier d'étalement ${calendrier.code} créé`,
+        variant: 'succes',
+      });
+    },
+
+    comptabiliserTrancheEtalement: (calendrierId, indiceTranche) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const cal = (entreprise.deferredSchedules || []).find((s) => s.id === calendrierId);
+      if (!cal) return { ok: false, error: 'Échéancier introuvable.' };
+      try {
+        const je = comptabiliserEcheanceEtalement({
+          schedule: cal,
+          installmentIndex: indiceTranche,
+          accounts: entreprise.accounts,
+          periods: entreprise.fiscalPeriods,
+          entryNumber: `OD-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+          createdBy: etat.currentUserName,
+        });
+        ctx.modifierEntrepriseActive((comp) => ({
+          ...comp,
+          deferredSchedules: (comp.deferredSchedules || []).map((s) => {
+            if (s.id !== calendrierId) return s;
+            const echeancesMaj = s.installments.map((inst) =>
+              inst.index === indiceTranche ? { ...inst, posted: true, journalEntryId: je.id } : inst
+            );
+            const toutComptabilise = echeancesMaj.every((i) => i.posted);
+            return {
+              ...s,
+              installments: echeancesMaj,
+              status: toutComptabilise ? 'terminé' : 'en_cours',
+            };
+          }),
+          journalEntries: ajouterEcritureScellee(comp.journalEntries, je),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit('validation', 'Étalement différé', cal.id, `${cal.code} #${indiceTranche}`)
+          ),
+        }), true);
+        etat.afficherNotification({
+          title: `Tranche ${indiceTranche}/${cal.monthsCount} comptabilisée`,
+          variant: 'succes',
+          canUndo: true,
+        });
+        return { ok: true };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur';
+        etat.afficherNotification({ title: 'Étalement refusé', description: msg, variant: 'erreur' });
+        return { ok: false, error: msg };
+      }
+    },
+
+    enregistrerVueRapport: (vue) => {
+      const creee: VueRapportEnregistree = {
+        ...vue,
+        id: identifiantSuivantMoteur('rep'),
+        createdAt: new Date().toISOString(),
+      };
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        savedReports: [creee, ...(c.savedReports || [])],
+      }));
+      ctx.lireEtat().afficherNotification({
+        title: `Vue de rapport « ${vue.name} » mémorisée`,
+        variant: 'succes',
+      });
+    },
+
+    supprimerVueRapport: (id) => {
+      ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        savedReports: (c.savedReports || []).filter((r) => r.id !== id),
+      }));
+    },
+  };
+}

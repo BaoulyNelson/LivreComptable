@@ -1,0 +1,74 @@
+"""Interface Django Admin pour la paie (ONA/OFATMA/IRI), les congés et les projets."""
+from django.contrib import admin
+from .models import (
+    BulletinPaie,
+    CyclePaie,
+    DemandeConge,
+    Employe,
+    Projet,
+    SaisieTemps,
+    TacheProjet,
+)
+
+
+class BulletinPaieInline(admin.TabularInline):
+    model = BulletinPaie
+    extra = 0
+    fields = ("employee", "employee_name", "gross_salary_cents", "ona_employee_cents", "iri_tax_cents", "net_payable_cents", "status")
+
+
+class TacheProjetInline(admin.TabularInline):
+    model = TacheProjet
+    extra = 0
+    fields = ("title", "assignee_name", "estimated_hours", "logged_hours", "status")
+
+
+@admin.register(Employe)
+class EmployeAdmin(admin.ModelAdmin):
+    list_display = ("code", "first_name", "last_name", "entreprise", "role_title", "department", "contract_type", "base_salary_cents", "is_active")
+    list_filter = ("contract_type", "payment_method", "department", "is_active")
+    search_fields = ("code", "first_name", "last_name", "email", "nif", "cin", "entreprise__name")
+
+
+@admin.register(CyclePaie)
+class CyclePaieAdmin(admin.ModelAdmin):
+    list_display = ("period_label", "entreprise", "pay_date", "total_gross_cents", "total_net_cents", "total_employer_cost_cents", "status")
+    list_filter = ("status",)
+    search_fields = ("period_label", "entreprise__name")
+    inlines = [BulletinPaieInline]
+
+
+@admin.register(BulletinPaie)
+class BulletinPaieAdmin(admin.ModelAdmin):
+    list_display = ("employee_name", "period_label", "gross_salary_cents", "ona_employee_cents", "iri_tax_cents", "net_payable_cents", "status")
+    list_filter = ("status",)
+    search_fields = ("employee_name", "period_label")
+
+
+@admin.register(DemandeConge)
+class DemandeCongeAdmin(admin.ModelAdmin):
+    list_display = ("employee", "entreprise", "type", "start_date", "end_date", "days_count", "status")
+    list_filter = ("type", "status")
+    search_fields = ("employee__first_name", "employee__last_name", "reason", "entreprise__name")
+
+
+@admin.register(Projet)
+class ProjetAdmin(admin.ModelAdmin):
+    list_display = ("code", "name", "entreprise", "start_date", "end_date", "budget_revenue_cents", "progress_percent", "status")
+    list_filter = ("status",)
+    search_fields = ("code", "name", "entreprise__name")
+    inlines = [TacheProjetInline]
+
+
+@admin.register(TacheProjet)
+class TacheProjetAdmin(admin.ModelAdmin):
+    list_display = ("title", "project", "assignee_name", "estimated_hours", "logged_hours", "status")
+    list_filter = ("status",)
+    search_fields = ("title", "assignee_name", "project__name")
+
+
+@admin.register(SaisieTemps)
+class SaisieTempsAdmin(admin.ModelAdmin):
+    list_display = ("date", "entreprise", "project", "employee", "hours", "hourly_rate_cents", "is_billable", "is_billed")
+    list_filter = ("is_billable", "is_billed")
+    search_fields = ("description", "project__name", "employee__first_name", "employee__last_name", "entreprise__name")
