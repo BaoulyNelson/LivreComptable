@@ -2,11 +2,14 @@ from django.db import transaction
 from rest_framework import serializers
 
 from .models import (
+    AvisClient,
     Client,
+    ContratClient,
     DocumentVente,
     EncaissementClient,
     LigneDocumentVente,
     MouvementStock,
+    OpportuniteCrm,
     Produit,
 )
 
@@ -88,3 +91,24 @@ class EncaissementClientSerializer(serializers.ModelSerializer):
         model = EncaissementClient
         fields = "__all__"
         read_only_fields = ["entreprise"]
+
+
+class OpportuniteCrmSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OpportuniteCrm
+        fields = "__all__"
+        read_only_fields = ["entreprise", "created_at"]
+
+
+class ContratClientSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ContratClient
+        fields = "__all__"
+        read_only_fields = ["entreprise", "created_at"]
+
+
+class AvisClientSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AvisClient
+        fields = "__all__"
+        read_only_fields = ["entreprise", "created_at"]

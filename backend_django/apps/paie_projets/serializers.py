@@ -8,6 +8,7 @@ from .models import (
     Employe,
     Projet,
     SaisieTemps,
+    TacheInterne,
     TacheProjet,
 )
 
@@ -114,3 +115,10 @@ class SaisieTempsSerializer(serializers.ModelSerializer):
         model = SaisieTemps
         fields = "__all__"
         read_only_fields = ["entreprise"]
+
+
+class TacheInterneSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TacheInterne
+        fields = "__all__"
+        read_only_fields = ["entreprise", "created_at"]

@@ -167,3 +167,36 @@ class SaisieTemps(ModeleEntreprise):
 
     class Meta:
         ordering = ["-date", "-created_at"]
+
+
+class TacheInterne(ModeleEntreprise):
+    class Priorite(models.TextChoices):
+        BASSE = "basse", "Basse"
+        NORMALE = "normale", "Normale"
+        HAUTE = "haute", "Haute"
+
+    class TypeLien(models.TextChoices):
+        CLIENT = "client", "Client"
+        PROJET = "projet", "Projet"
+        FACTURE = "facture", "Facture"
+        GENERAL = "general", "Général"
+
+    class Statut(models.TextChoices):
+        A_FAIRE = "à_faire", "À faire"
+        EN_COURS = "en_cours", "En cours"
+        TERMINEE = "terminée", "Terminée"
+
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default="")
+    priority = models.CharField(max_length=12, choices=Priorite.choices, default=Priorite.NORMALE)
+    due_date = models.DateField(default=timezone.localdate)
+    assignee_name = models.CharField(max_length=140, blank=True, default="")
+    linked_type = models.CharField(max_length=16, choices=TypeLien.choices, default=TypeLien.GENERAL)
+    linked_label = models.CharField(max_length=160, blank=True, default="")
+    status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.A_FAIRE)
+
+    class Meta:
+        ordering = ["due_date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.status})"

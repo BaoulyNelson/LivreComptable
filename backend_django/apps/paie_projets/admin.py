@@ -7,6 +7,7 @@ from .models import (
     Employe,
     Projet,
     SaisieTemps,
+    TacheInterne,
     TacheProjet,
 )
 
@@ -72,3 +73,10 @@ class SaisieTempsAdmin(admin.ModelAdmin):
     list_display = ("date", "entreprise", "project", "employee", "hours", "hourly_rate_cents", "is_billable", "is_billed")
     list_filter = ("is_billable", "is_billed")
     search_fields = ("description", "project__name", "employee__first_name", "employee__last_name", "entreprise__name")
+
+
+@admin.register(TacheInterne)
+class TacheInterneAdmin(admin.ModelAdmin):
+    list_display = ("title", "entreprise", "assignee_name", "priority", "due_date", "status")
+    list_filter = ("status", "priority", "linked_type")
+    search_fields = ("title", "description", "assignee_name", "entreprise__name")

@@ -8,19 +8,25 @@ from rest_framework.response import Response
 from apps.noyau.models import JournalAudit
 from apps.noyau.views import BaseEntrepriseViewSet
 from .models import (
+    AvisClient,
     Client,
+    ContratClient,
     DocumentVente,
     EncaissementClient,
     LigneDocumentVente,
     MouvementStock,
+    OpportuniteCrm,
     Produit,
 )
 from .permissions import PeutGererVentes
 from .serializers import (
+    AvisClientSerializer,
     ClientSerializer,
+    ContratClientSerializer,
     DocumentVenteSerializer,
     EncaissementClientSerializer,
     MouvementStockSerializer,
+    OpportuniteCrmSerializer,
     ProduitSerializer,
 )
 
@@ -56,9 +62,13 @@ class DocumentVenteViewSet(BaseEntrepriseViewSet):
     @transaction.atomic
     def convertir_en_facture(self, request, pk=None):
         source = self.get_object()
-        if source.type not in (DocumentVente.TypeDocument.DEVIS, DocumentVente.TypeDocument.COMMANDE):
+        if source.type not in (
+            DocumentVente.TypeDocument.DEVIS,
+            DocumentVente.TypeDocument.PREFACTURE,
+            DocumentVente.TypeDocument.COMMANDE,
+        ):
             return Response(
-                {"detail": "Seuls les devis et commandes clients peuvent être convertis en facture."},
+                {"detail": "Seuls les devis, préfactures et commandes clients peuvent être convertis en facture."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if source.status == DocumentVente.Statut.CONVERTI:
@@ -135,3 +145,67 @@ class EncaissementClientViewSet(BaseEntrepriseViewSet):
     serializer_class = EncaissementClientSerializer
     permission_classes = [PeutGererVentes]
     filterset_fields = ["customer", "method", "currency"]
+
+
+class OpportuniteCrmViewSet(BaseEntrepriseViewSet):
+    queryset = OpportuniteCrm.objects.select_related("customer")
+    serializer_class = OpportuniteCrmSerializer
+    permission_classes = [PeutGererVentes]
+    filterset_fields = ["stage", "customer", "currency"]
+    search_fields = ["code", "title", "prospect_name", "customer__name"]
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def convertir_en_devis(self, request, pk=None):
+        opp = self.get_object()
+        entreprise = opp.entreprise
+        client = opp.customer or Client.objects.filter(entreprise=entreprise).first()
+        if not client:
+            return Response({"detail": "Aucun client disponible pour créer le devis."}, status=status.HTTP_400_BAD_REQUEST)
+
+        prefixe = entreprise.quote_prefix or "DEV"
+        compteur = DocumentVente.objects.filter(entreprise=entreprise, type=DocumentVente.TypeDocument.DEVIS).count() + 1
+        numero = f"{prefixe}-{timezone.localdate().year}-{compteur:04d}"
+
+        devis = DocumentVente.objects.create(
+            entreprise=entreprise,
+            type=DocumentVente.TypeDocument.DEVIS,
+            number=numero,
+            customer=client,
+            date=timezone.localdate(),
+            due_date=opp.expected_close_date or timezone.localdate(),
+            currency=opp.currency or client.currency,
+            subtotal_cents=opp.estimated_amount_cents,
+            total_cents=opp.estimated_amount_cents,
+            status=DocumentVente.Statut.ENVOYEE,
+            notes=opp.notes or f"Devis issu de l'opportunité CRM : {opp.title}",
+        )
+        LigneDocumentVente.objects.create(
+            document=devis,
+            description=opp.title,
+            quantity=1,
+            unit_price_cents=opp.estimated_amount_cents,
+            subtotal_cents=opp.estimated_amount_cents,
+            total_cents=opp.estimated_amount_cents,
+        )
+        opp.converted_doc_id = devis.id
+        if opp.stage in (OpportuniteCrm.Etape.PROSPECT, OpportuniteCrm.Etape.QUALIFICATION):
+            opp.stage = OpportuniteCrm.Etape.OFFRE_ENVOYEE
+        opp.save(update_fields=["converted_doc_id", "stage"])
+        return Response(DocumentVenteSerializer(devis).data, status=status.HTTP_201_CREATED)
+
+
+class ContratClientViewSet(BaseEntrepriseViewSet):
+    queryset = ContratClient.objects.select_related("customer")
+    serializer_class = ContratClientSerializer
+    permission_classes = [PeutGererVentes]
+    filterset_fields = ["status", "billing_frequency", "customer"]
+    search_fields = ["number", "title", "customer__name"]
+
+
+class AvisClientViewSet(BaseEntrepriseViewSet):
+    queryset = AvisClient.objects.select_related("customer")
+    serializer_class = AvisClientSerializer
+    permission_classes = [PeutGererVentes]
+    filterset_fields = ["customer", "is_published", "source"]
+    search_fields = ["customer_name", "comment"]

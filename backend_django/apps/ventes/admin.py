@@ -1,11 +1,14 @@
 """Interface Django Admin pour les ventes : clients, catalogue produits, stocks, factures et encaissements."""
 from django.contrib import admin
 from .models import (
+    AvisClient,
     Client,
+    ContratClient,
     DocumentVente,
     EncaissementClient,
     LigneDocumentVente,
     MouvementStock,
+    OpportuniteCrm,
     Produit,
 )
 
@@ -57,3 +60,24 @@ class EncaissementClientAdmin(admin.ModelAdmin):
     list_display = ("number", "entreprise", "customer", "date", "method", "amount_cents", "currency", "is_deposit")
     list_filter = ("method", "currency", "is_deposit")
     search_fields = ("number", "customer__name", "reference", "entreprise__name")
+
+
+@admin.register(OpportuniteCrm)
+class OpportuniteCrmAdmin(admin.ModelAdmin):
+    list_display = ("code", "title", "entreprise", "prospect_name", "stage", "estimated_amount_cents", "probability_percent", "expected_close_date")
+    list_filter = ("stage", "currency")
+    search_fields = ("code", "title", "prospect_name", "entreprise__name")
+
+
+@admin.register(ContratClient)
+class ContratClientAdmin(admin.ModelAdmin):
+    list_display = ("number", "title", "entreprise", "customer", "billing_frequency", "value_cents", "end_date", "status")
+    list_filter = ("status", "billing_frequency", "auto_renew")
+    search_fields = ("number", "title", "customer__name", "entreprise__name")
+
+
+@admin.register(AvisClient)
+class AvisClientAdmin(admin.ModelAdmin):
+    list_display = ("customer_name", "entreprise", "rating", "source", "date", "is_published")
+    list_filter = ("rating", "source", "is_published")
+    search_fields = ("customer_name", "comment", "entreprise__name")

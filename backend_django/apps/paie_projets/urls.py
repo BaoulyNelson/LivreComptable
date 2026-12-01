@@ -7,6 +7,7 @@ from .views import (
     EmployeViewSet,
     ProjetViewSet,
     SaisieTempsViewSet,
+    TacheInterneViewSet,
 )
 
 router = DefaultRouter()
@@ -15,5 +16,6 @@ router.register("cycles-paie", CyclePaieViewSet, basename="cycles-paie")
 router.register("conges", DemandeCongeViewSet, basename="conges")
 router.register("projets", ProjetViewSet, basename="projets")
 router.register("saisies-temps", SaisieTempsViewSet, basename="saisies-temps")
+router.register("taches-internes", TacheInterneViewSet, basename="taches-internes")
 
 urlpatterns = [path("", include(router.urls))]

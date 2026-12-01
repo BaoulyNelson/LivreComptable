@@ -97,6 +97,7 @@ class MouvementStock(ModeleEntreprise):
 class DocumentVente(ModeleEntreprise):
     class TypeDocument(models.TextChoices):
         DEVIS = "devis", "Devis"
+        PREFACTURE = "prefacture", "Préfacture / Proforma"
         COMMANDE = "commande", "Commande client"
         FACTURE = "facture", "Facture"
         NOTE_CREDIT = "note_credit", "Note de crédit"
@@ -202,3 +203,88 @@ class EncaissementClient(ModeleEntreprise):
     class Meta:
         unique_together = [("entreprise", "number")]
         ordering = ["-date", "-created_at"]
+
+
+class OpportuniteCrm(ModeleEntreprise):
+    class Etape(models.TextChoices):
+        PROSPECT = "prospect", "Prospect"
+        QUALIFICATION = "qualification", "Qualification"
+        OFFRE_ENVOYEE = "offre_envoyee", "Offre envoyée"
+        NEGOCIATION = "negociation", "Négociation"
+        GAGNEE = "gagnee", "Gagnée"
+        PERDUE = "perdue", "Perdue"
+
+    code = models.CharField(max_length=40)
+    title = models.CharField(max_length=200)
+    customer = models.ForeignKey(Client, null=True, blank=True, on_delete=models.SET_NULL, related_name="opportunites")
+    prospect_name = models.CharField(max_length=180)
+    prospect_email = models.EmailField(blank=True, default="")
+    prospect_phone = models.CharField(max_length=60, blank=True, default="")
+    stage = models.CharField(max_length=24, choices=Etape.choices, default=Etape.QUALIFICATION)
+    estimated_amount_cents = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    probability_percent = models.PositiveSmallIntegerField(default=50)
+    expected_close_date = models.DateField(default=timezone.localdate)
+    notes = models.TextField(blank=True, default="")
+    converted_doc_id = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [("entreprise", "code")]
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.code} - {self.title}"
+
+
+class ContratClient(ModeleEntreprise):
+    class Frequence(models.TextChoices):
+        MENSUEL = "mensuel", "Mensuel"
+        TRIMESTRIEL = "trimestriel", "Trimestriel"
+        ANNUEL = "annuel", "Annuel"
+        PONCTUEL = "ponctuel", "Ponctuel"
+
+    class Statut(models.TextChoices):
+        ACTIF = "actif", "Actif"
+        A_RENOUVELER = "a_renouveler", "À renouveler"
+        EXPIRE = "expire", "Expiré"
+        RESILIE = "resilie", "Résilié"
+
+    number = models.CharField(max_length=48)
+    title = models.CharField(max_length=200)
+    customer = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="contrats")
+    start_date = models.DateField(default=timezone.localdate)
+    end_date = models.DateField(default=timezone.localdate)
+    value_cents = models.BigIntegerField(default=0)
+    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    billing_frequency = models.CharField(max_length=16, choices=Frequence.choices, default=Frequence.MENSUEL)
+    auto_renew = models.BooleanField(default=True)
+    status = models.CharField(max_length=20, choices=Statut.choices, default=Statut.ACTIF)
+    notes = models.TextField(blank=True, default="")
+
+    class Meta:
+        unique_together = [("entreprise", "number")]
+        ordering = ["-start_date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.number} - {self.title}"
+
+
+class AvisClient(ModeleEntreprise):
+    class Source(models.TextChoices):
+        PORTAIL = "portail", "Portail client"
+        MANUEL = "manuel", "Saisie manuelle"
+        COURRIEL = "courriel", "Courriel"
+
+    customer = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="avis")
+    customer_name = models.CharField(max_length=180)
+    rating = models.PositiveSmallIntegerField(default=5)
+    comment = models.TextField(blank=True, default="")
+    source = models.CharField(max_length=16, choices=Source.choices, default=Source.MANUEL)
+    date = models.DateField(default=timezone.localdate)
+    is_published = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["-date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.customer_name} ({self.rating}/5)"

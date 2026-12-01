@@ -9,7 +9,7 @@ from apps.noyau.models import JournalAudit
 from apps.noyau.permissions import ROLES_PAIE_RH, ROLES_VENTES
 from apps.noyau.views import BaseEntrepriseViewSet
 from apps.ventes.models import Client, DocumentVente, LigneDocumentVente
-from .models import CyclePaie, DemandeConge, Employe, Projet, SaisieTemps
+from .models import CyclePaie, DemandeConge, Employe, Projet, SaisieTemps, TacheInterne
 from .permissions import PeutGererPaieRH, PeutGererTempsEtProjets
 from .serializers import (
     CyclePaieSerializer,
@@ -17,6 +17,7 @@ from .serializers import (
     EmployeSerializer,
     ProjetSerializer,
     SaisieTempsSerializer,
+    TacheInterneSerializer,
 )
 
 
@@ -143,3 +144,11 @@ class SaisieTempsViewSet(BaseEntrepriseViewSet):
     serializer_class = SaisieTempsSerializer
     permission_classes = [PeutGererTempsEtProjets]
     filterset_fields = ["project", "employee", "is_billable", "is_billed"]
+
+
+class TacheInterneViewSet(BaseEntrepriseViewSet):
+    queryset = TacheInterne.objects.all()
+    serializer_class = TacheInterneSerializer
+    permission_classes = [PeutGererTempsEtProjets]
+    filterset_fields = ["status", "priority", "linked_type"]
+    search_fields = ["title", "description", "assignee_name", "linked_label"]
