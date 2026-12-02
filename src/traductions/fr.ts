@@ -92,6 +92,7 @@ export const FR = {
     en_attente: 'En attente',
     acceptée: 'Acceptée',
     révoquée: 'Révoquée',
+    refusée: 'Refusée',
     actif: 'Actif',
     clôturé: 'Clôturé',
     gratuit: 'Gratuit',

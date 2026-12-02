@@ -182,12 +182,11 @@ def synchroniser_backend_django(backend_src: Path, cible: Path) -> None:
             continue
 
         if app == "noyau":
-            ignores = FICHIERS_PROTEGES_APP | {"models.py", "serializers.py", "views.py"}
+            ignores = FICHIERS_PROTEGES_APP | {"models.py", "serializers.py"}
             copier_arborescence_sans_ecraser_proteges(src_app, dst_app, ignores)
             fusionner_noyau_models(src_app / "models.py", dst_app / "models.py")
             fusionner_noyau_serializers(src_app / "serializers.py", dst_app / "serializers.py")
-            # S'assurer que PlateformeAdminApercuView & PlateformeAdminEntrepriseAbonnementView & PlateformeAdminUtilisateurView existent
-            print("  [OK] apps/noyau/ fusionné (DemandeContact, ETag & Abonnements)")
+            print("  [OK] apps/noyau/ fusionné (DemandeContact, EspaceSnapshot, Abonnements & Admin)")
         else:
             copier_arborescence_sans_ecraser_proteges(src_app, dst_app, FICHIERS_PROTEGES_APP)
             print(f"  [OK] apps/{app}/ synchronisé")

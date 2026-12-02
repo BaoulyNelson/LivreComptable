@@ -26,6 +26,7 @@ import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
 import { clientApi } from '../../services/clientApi';
 import type { RouteApplication } from '../../types/comptabilite';
 import { formaterDateFr, formaterMontant } from '../../utilitaires/monnaie';
+import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -57,6 +58,8 @@ function ModalePaletteCommandes() {
     definirCompteDetailId,
     definirModaleRapide,
     definirJetonFacturePublique,
+    currentUserRole,
+    isSuperuser,
   } = utiliserMagasinApplication();
   const [requete, setRequete] = useState('');
   const entreprise = obtenirEntrepriseActive();
@@ -80,6 +83,7 @@ function ModalePaletteCommandes() {
     ];
 
     raccourcisNav.forEach(([titre, sousTitre, route]) => {
+      if (!peutAccederRoute(currentUserRole, route, isSuperuser)) return;
       if (!terme || titre.toLowerCase().includes(terme) || sousTitre.toLowerCase().includes(terme)) {
         elements.push({
           group: 'Navigation & Rapports',
@@ -141,7 +145,7 @@ function ModalePaletteCommandes() {
     }
 
     return elements.slice(0, 14);
-  }, [requete, entreprise, definirRoute, definirJetonFacturePublique, definirCompteDetailId]);
+  }, [requete, entreprise, currentUserRole, isSuperuser, definirRoute, definirJetonFacturePublique, definirCompteDetailId]);
 
   if (!searchOpen) return null;
 

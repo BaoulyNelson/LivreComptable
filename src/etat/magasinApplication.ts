@@ -11,11 +11,18 @@ import { clientApi, definirContexteApi } from '../services/clientApi';
 import {
   CONFIG_PLATEFORME_DEFAUT,
   creerEspaceInitial,
+  migrerInstantaneEspace,
   serviceDonnees,
   type InstantaneEspace,
 } from '../services/serviceDonnees';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
-import type { ConfigPlateforme } from '../types/comptabilite';
+import type { ConfigPlateforme, DossierEntreprise, TypeRole } from '../types/comptabilite';
+import {
+  analyserNavigationUrl,
+  construireHashNavigation,
+  obtenirRouteParDefautRole,
+  peutAccederRoute,
+} from '../utilitaires/permissionsRoutes';
 import { creerActionsAchatsEtStocks } from './actions/actionsAchatsEtStocks';
 import { creerActionsAutomatisationEtEspace } from './actions/actionsAutomatisationEtEspace';
 import { creerActionsBanqueEtTaxes } from './actions/actionsBanqueEtTaxes';
@@ -30,11 +37,43 @@ import type { ContexteActionsMagasin, EtatMagasinApplication } from './typesMaga
 
 export type { EtatMagasinApplication, MessageNotification, TypeModaleRapide } from './typesMagasin';
 
+const IDS_UTILISATEURS_DEMO = new Set([
+  'usr_1',
+  'usr_2',
+  'usr_3',
+  'usr_4',
+  'usr_5',
+  'usr_owner_comp_kreyol_btp',
+]);
+
+function obtenirEmailUtilisateurDansEspace(ws: InstantaneEspace, userId: string): string {
+  for (const comp of Object.values(ws.companies || {})) {
+    const match = (comp.users || []).find((u) => u.id === userId);
+    if (match?.email) return match.email.trim().toLowerCase();
+  }
+  const su = (ws.platformSuperusers || []).find((u) => u.id === userId);
+  return su?.email ? su.email.trim().toLowerCase() : '';
+}
+
+function trouverMembreDansEntreprise(
+  comp: DossierEntreprise | undefined,
+  userId: string,
+  emailNorm: string
+) {
+  if (!comp) return undefined;
+  return (comp.users || []).find(
+    (u) =>
+      u.isActive &&
+      (u.id === userId || (emailNorm !== '' && u.email.trim().toLowerCase() === emailNorm))
+  );
+}
+
 const espaceInitialMemoire = creerEspaceInitial();
 synchroniserClasseModeSombre(espaceInitialMemoire.darkMode);
 const entrepriseInitiale = espaceInitialMemoire.companies[espaceInitialMemoire.activeCompanyId];
 const utilisateurInitial =
   entrepriseInitiale?.users.find((u) => u.isActive) || entrepriseInitiale?.users[0];
+const navInitialeUrl = typeof window !== 'undefined' ? analyserNavigationUrl() : null;
 
 export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, get) => {
   const modifierEntrepriseActive: ContexteActionsMagasin['modifierEntrepriseActive'] = (
@@ -69,7 +108,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
   return {
     workspace: espaceInitialMemoire,
     activeRoute: obtenirRouteInitialeDepuisHash(),
-    activeSubTab: null,
+    activeSubTab: navInitialeUrl?.subTab || null,
     sidebarCollapsed: false,
     searchOpen: false,
     assistantOpen: false,
@@ -89,6 +128,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     isSuperuser: false,
     isStaff: false,
     attachedCompaniesCount: 0,
+    mustChangePassword: false,
+    pendingInvitations: [],
+    companySwitchCount: 0,
     platformAdminOverview: null,
     platformAdminLoading: false,
     toasts: [],
@@ -97,7 +139,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
 
     initialiserDepuisApi: async () => {
       try {
-        const res = await serviceDonnees.chargerDepuisApi();
+        const nav =
+          typeof window !== 'undefined'
+            ? analyserNavigationUrl()
+            : {
+                route: get().activeRoute,
+                subTab: get().activeSubTab,
+                detailId: null,
+                isDetail: false,
+                companyIdFromUrl: null,
+              };
+        const res = await serviceDonnees.chargerDepuisApi(nav.companyIdFromUrl);
         const wsBrut = res.workspace || get().workspace;
         const wsAvecPlans: InstantaneEspace = {
           ...wsBrut,
@@ -114,10 +166,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const authentifie = Boolean(res.authenticated);
         const isSuperuser = authentifie && Boolean(res.isSuperuser);
         const isStaff = authentifie && Boolean(res.isStaff);
+        const emailConnecte =
+          res.currentUserId
+            ? obtenirEmailUtilisateurDansEspace(wsAvecPlateforme, res.currentUserId)
+            : '';
         const attachedCompaniesCount = authentifie
           ? res.attachedCompaniesCount ??
             Object.values(wsAvecPlateforme.companies || {}).filter((c) =>
-              (c.users || []).some((u) => u.id === res.currentUserId)
+              Boolean(trouverMembreDansEntreprise(c, res.currentUserId || '', emailConnecte))
             ).length
           : 0;
         const estSuperuserSansDossier = isSuperuser && attachedCompaniesCount === 0;
@@ -135,17 +191,33 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
 
         const compActive = wsAvecPlateforme.companies[wsAvecPlateforme.activeCompanyId];
         const userActif =
-          compActive?.users.find((u) => u.id === res.currentUserId) ||
+          (res.currentUserId
+            ? trouverMembreDansEntreprise(compActive, res.currentUserId, emailConnecte)
+            : undefined) ||
           compActive?.users.find((u) => u.isActive) ||
           compActive?.users[0];
 
-        const routeActuelle = get().activeRoute;
-        const routeInitiale =
-          estSuperuserSansDossier && routeActuelle !== 'aide' && routeActuelle !== 'profil'
-            ? 'admin-plateforme'
-            : routeActuelle;
-        if (estSuperuserSansDossier && routeInitiale === 'admin-plateforme' && typeof window !== 'undefined') {
-          window.location.hash = '#/admin-plateforme';
+        const roleFinal: TypeRole = res.currentUserRole || userActif?.role || get().currentUserRole;
+        let routeFinale = nav.route || get().activeRoute;
+        let subTabFinal = nav.subTab;
+
+        if (authentifie) {
+          if (estSuperuserSansDossier) {
+            if (!['admin-plateforme', 'aide', 'profil'].includes(routeFinale)) {
+              routeFinale = 'admin-plateforme';
+              subTabFinal = null;
+            }
+          } else if (!peutAccederRoute(roleFinal, routeFinale, isSuperuser)) {
+            routeFinale = obtenirRouteParDefautRole(roleFinal, isSuperuser, false);
+            subTabFinal = null;
+          }
+          if (typeof window !== 'undefined') {
+            window.location.hash = construireHashNavigation(
+              routeFinale,
+              estSuperuserSansDossier ? null : wsAvecPlateforme.activeCompanyId,
+              subTabFinal
+            );
+          }
         }
 
         set({
@@ -154,11 +226,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           apiReady: true,
           currentUserId: res.currentUserId || userActif?.id || get().currentUserId,
           currentUserName: res.currentUserName || userActif?.name || get().currentUserName,
-          currentUserRole: res.currentUserRole || userActif?.role || get().currentUserRole,
+          currentUserRole: roleFinal,
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
-          activeRoute: routeInitiale,
+          mustChangePassword: authentifie ? Boolean(res.mustChangePassword) : false,
+          pendingInvitations: authentifie ? res.pendingInvitations || [] : [],
+          activeRoute: routeFinale,
+          activeSubTab: subTabFinal,
         });
         if (authentifie) {
           if (estSuperuserSansDossier) {
@@ -166,6 +241,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           } else {
             void get().rafraichirMonAbonnement();
           }
+          void get().rafraichirMesInvitations();
         } else {
           void get().chargerPlansPublics();
         }
@@ -186,7 +262,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       }
       const comp = etat.obtenirEntrepriseActive();
       const uid = etat.currentUserId;
-      const trouve = comp?.users.find((u) => u.id === uid);
+      const email = obtenirEmailUtilisateurDansEspace(etat.workspace, uid);
+      const trouve = trouverMembreDansEntreprise(comp, uid, email);
       if (trouve) return trouve;
       const estSuperuserPlateforme = (etat.workspace.platformSuperusers || []).some(
         (su) => su.id === uid
@@ -203,13 +280,52 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     definirRoute: (route, sousOnglet = null) => {
-      if (typeof window !== 'undefined') {
-        window.location.hash = `#/${route}`;
+      const etat = get();
+      const estSuperuserSansDossier =
+        etat.isAuthenticated && etat.isSuperuser && etat.attachedCompaniesCount === 0;
+      let routeFinale = route;
+      let ongletFinal = sousOnglet;
+
+      if (etat.isAuthenticated) {
+        if (estSuperuserSansDossier) {
+          if (!['admin-plateforme', 'aide', 'profil'].includes(routeFinale)) {
+            routeFinale = 'admin-plateforme';
+            ongletFinal = null;
+          }
+        } else if (!peutAccederRoute(etat.currentUserRole, routeFinale, etat.isSuperuser)) {
+          routeFinale = obtenirRouteParDefautRole(etat.currentUserRole, etat.isSuperuser, false);
+          ongletFinal = null;
+          etat.afficherNotification({
+            title: 'Accès non autorisé',
+            description: `Votre rôle (« ${etat.currentUserRole} ») redirige vers le tableau de bord.`,
+            variant: 'info',
+          });
+        }
       }
-      set({ activeRoute: route, activeSubTab: sousOnglet });
+
+      if (typeof window !== 'undefined') {
+        window.location.hash = construireHashNavigation(
+          routeFinale,
+          estSuperuserSansDossier ? null : etat.workspace.activeCompanyId,
+          ongletFinal
+        );
+      }
+      set({ activeRoute: routeFinale, activeSubTab: ongletFinal });
     },
 
-    definirSousOnglet: (onglet) => set({ activeSubTab: onglet }),
+    definirSousOnglet: (onglet) => {
+      const etat = get();
+      const estSuperuserSansDossier =
+        etat.isAuthenticated && etat.isSuperuser && etat.attachedCompaniesCount === 0;
+      if (etat.isAuthenticated && typeof window !== 'undefined') {
+        window.location.hash = construireHashNavigation(
+          etat.activeRoute,
+          estSuperuserSansDossier ? null : etat.workspace.activeCompanyId,
+          onglet
+        );
+      }
+      set({ activeSubTab: onglet });
+    },
     basculerBarreLaterale: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
 
     basculerModeSombre: () => {
@@ -290,7 +406,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         const nouvelleRoute = estSuperuserSansDossier ? 'admin-plateforme' : 'tableau-de-bord';
         if (typeof window !== 'undefined') {
-          window.location.hash = `#/${nouvelleRoute}`;
+          window.location.hash = construireHashNavigation(
+            nouvelleRoute,
+            estSuperuserSansDossier ? null : res.workspace.activeCompanyId
+          );
         }
         set({
           workspace: res.workspace,
@@ -303,13 +422,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
           activeRoute: nouvelleRoute,
+          activeSubTab: null,
         });
         if (estSuperuserSansDossier) {
           void get().chargerApercuPlateformeAdmin();
         } else {
           void get().rafraichirMonAbonnement();
         }
+        void get().rafraichirMesInvitations();
         get().afficherNotification({
           title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
           description: estSuperuserSansDossier
@@ -364,9 +487,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             ...(res.sessionToken ? { token: res.sessionToken } : {}),
             companyId: null,
           });
-          if (typeof window !== 'undefined') window.location.hash = '#/admin-plateforme';
-        } else if (res.sessionToken) {
-          definirContexteApi({ token: res.sessionToken, companyId: ws.activeCompanyId });
+        } else {
+          definirContexteApi({
+            ...(res.sessionToken ? { token: res.sessionToken } : {}),
+            companyId: ws.activeCompanyId,
+          });
+        }
+        if (typeof window !== 'undefined') {
+          window.location.hash = construireHashNavigation(
+            routeCible,
+            estSuperuserSansDossier ? null : ws.activeCompanyId
+          );
         }
         set({
           workspace: ws,
@@ -380,6 +511,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
           activeRoute: routeCible,
           activeSubTab: null,
         });
@@ -388,6 +521,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         } else {
           void get().rafraichirMonAbonnement();
         }
+        void get().rafraichirMesInvitations();
         get().afficherNotification({
           title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
           description: estSuperuserSansDossier
@@ -458,7 +592,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const routeCible = estSuperuserSansDossier ? 'admin-plateforme' : 'tableau-de-bord';
         if (estSuperuserSansDossier) {
           definirContexteApi({ companyId: null });
-          if (typeof window !== 'undefined') window.location.hash = '#/admin-plateforme';
+        } else {
+          definirContexteApi({ companyId: ws.activeCompanyId });
+        }
+        if (typeof window !== 'undefined') {
+          window.location.hash = construireHashNavigation(
+            routeCible,
+            estSuperuserSansDossier ? null : ws.activeCompanyId
+          );
         }
         set({
           workspace: ws,
@@ -472,6 +613,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
           activeRoute: routeCible,
           activeSubTab: null,
         });
@@ -480,6 +623,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         } else {
           void get().rafraichirMonAbonnement();
         }
+        void get().rafraichirMesInvitations();
         get().afficherNotification({
           title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
           description: estSuperuserSansDossier
@@ -597,6 +741,11 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
         const statutSub = res.subscription?.status || ws.companies[ws.activeCompanyId]?.subscription?.status;
         const attentePaiement = Boolean(res.payment) || statutSub === 'en_attente_paiement';
+        const routeCible = attentePaiement ? 'abonnement' : 'tableau-de-bord';
+        definirContexteApi({ companyId: ws.activeCompanyId });
+        if (typeof window !== 'undefined') {
+          window.location.hash = construireHashNavigation(routeCible, ws.activeCompanyId);
+        }
         set({
           workspace: ws,
           isAuthenticated: true,
@@ -605,11 +754,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserId: res.currentUserId || get().currentUserId,
           currentUserName: res.currentUserName || parametres.fullName,
           currentUserRole: res.currentUserRole || 'Propriétaire',
-          activeRoute: attentePaiement ? 'abonnement' : 'tableau-de-bord',
+          attachedCompaniesCount: res.attachedCompaniesCount ?? 1,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
+          activeRoute: routeCible,
           activeSubTab: null,
           onboardingOpen: !attentePaiement,
         });
         void get().rafraichirMonAbonnement();
+        void get().rafraichirMesInvitations();
         const libellePlan =
           parametres.planCode === 'gratuit_limite' || parametres.planTier === 'gratuit_limite'
             ? 'Gratuit limité'
@@ -640,18 +793,34 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
         const comp = ws.companies[ws.activeCompanyId];
+        const uid = res.currentUserId || get().currentUserId;
+        const attachedCount =
+          res.attachedCompaniesCount ??
+          Object.values(ws.companies || {}).filter((c) =>
+            (c.users || []).some((u) => u.id === uid && u.isActive)
+          ).length;
+        definirContexteApi({ companyId: ws.activeCompanyId });
+        if (typeof window !== 'undefined') {
+          window.location.hash = construireHashNavigation('tableau-de-bord', ws.activeCompanyId);
+        }
         set({
           workspace: ws,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uid,
           currentUserName: res.currentUserName || parametres.fullName,
           currentUserRole: res.currentUserRole || get().currentUserRole,
+          isSuperuser: Boolean(res.isSuperuser),
+          isStaff: Boolean(res.isStaff),
+          attachedCompaniesCount: attachedCount,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
           activeRoute: 'tableau-de-bord',
           activeSubTab: null,
         });
         void get().rafraichirMonAbonnement();
+        void get().rafraichirMesInvitations();
         const rappelTel = parametres.phone?.trim()
           ? ' Pensez à vérifier votre numéro par SMS dans Mon profil pour activer la connexion par téléphone.'
           : '';
@@ -711,9 +880,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             ...(res.sessionToken ? { token: res.sessionToken } : {}),
             companyId: null,
           });
-          if (typeof window !== 'undefined') window.location.hash = '#/admin-plateforme';
-        } else if (res.sessionToken) {
-          definirContexteApi({ token: res.sessionToken, companyId: ws.activeCompanyId });
+        } else {
+          definirContexteApi({
+            ...(res.sessionToken ? { token: res.sessionToken } : {}),
+            companyId: ws.activeCompanyId,
+          });
+        }
+        if (typeof window !== 'undefined') {
+          window.location.hash = construireHashNavigation(
+            routeCible,
+            estSuperuserSansDossier ? null : ws.activeCompanyId
+          );
         }
         set({
           workspace: ws,
@@ -726,6 +903,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
+          mustChangePassword: Boolean(res.mustChangePassword),
+          pendingInvitations: res.pendingInvitations || [],
           activeRoute: routeCible,
           activeSubTab: null,
           ...(res.mode === 'created' && !attentePaiement ? { onboardingOpen: true } : {}),
@@ -735,6 +914,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         } else {
           void get().rafraichirMonAbonnement();
         }
+        void get().rafraichirMesInvitations();
         const rappelTel =
           (res.mode === 'created' || res.mode === 'invitation') && parametres.phone?.trim()
             ? ' Vérifiez votre numéro par SMS dans Mon profil pour activer la connexion par téléphone.'
@@ -805,6 +985,82 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         // Ignorer en cas d'erreur réseau transitoire
       }
       return null;
+    },
+
+    rafraichirMesInvitations: async () => {
+      if (!get().isAuthenticated) {
+        set({ pendingInvitations: [] });
+        return [];
+      }
+      try {
+        const res = await clientApi.chargerMesInvitations();
+        if (res.ok) {
+          set({ pendingInvitations: res.invitations });
+          return res.invitations;
+        }
+      } catch {
+        // Ignorer erreur transitoire
+      }
+      return get().pendingInvitations;
+    },
+
+    repondreInvitation: async (identifiant, action) => {
+      try {
+        const res = await clientApi.repondreInvitationServeur(identifiant, action);
+        if (!res.ok) {
+          get().afficherNotification({
+            title: "Action sur l'invitation impossible",
+            description: res.error || 'Veuillez réessayer.',
+            variant: 'erreur',
+          });
+          return { ok: false, error: res.error };
+        }
+        const ws = res.workspace || get().workspace;
+        if (action === 'accepter' && res.companyId) {
+          definirContexteApi({ companyId: res.companyId });
+          if (typeof window !== 'undefined') {
+            window.location.hash = construireHashNavigation('tableau-de-bord', res.companyId);
+          }
+          set((s) => ({
+            workspace: { ...ws, activeCompanyId: res.companyId! },
+            activeRoute: 'tableau-de-bord',
+            activeSubTab: null,
+            drillDownAccountId: null,
+            publicInvoiceToken: null,
+            companySwitchCount: s.companySwitchCount + 1,
+            currentUserRole: res.currentUserRole || res.role || s.currentUserRole,
+            attachedCompaniesCount:
+              res.attachedCompaniesCount ?? Math.max(1, s.attachedCompaniesCount),
+            pendingInvitations:
+              res.pendingInvitations ??
+              s.pendingInvitations.filter(
+                (i) => i.id !== identifiant && i.code.toUpperCase() !== identifiant.toUpperCase()
+              ),
+          }));
+          void get().rafraichirMonAbonnement();
+          get().afficherNotification({
+            title: `Invitation acceptée · ${res.companyName || 'Nouvelle entreprise'}`,
+            description: `Vous avez rejoint l'espace avec le rôle « ${res.currentUserRole || res.role || ''} ».`,
+            variant: 'succes',
+          });
+        } else {
+          set((s) => ({
+            workspace: ws,
+            pendingInvitations:
+              res.pendingInvitations ??
+              s.pendingInvitations.filter(
+                (i) => i.id !== identifiant && i.code.toUpperCase() !== identifiant.toUpperCase()
+              ),
+          }));
+          get().afficherNotification({
+            title: 'Invitation refusée',
+            variant: 'info',
+          });
+        }
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors de la réponse à l’invitation.' };
+      }
     },
 
     changerForfaitOuFrequence: async (parametres) => {
@@ -956,29 +1212,179 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       }
     },
 
-    definirMotDePasse: async ({ currentPassword, newPassword }) => {
+    definirMotDePasse: async ({ currentPassword, newPassword, revokeOtherSessions }) => {
       try {
-        const res = await clientApi.definirMotDePasse({ currentPassword, newPassword });
+        const res = await clientApi.definirMotDePasse({
+          currentPassword,
+          newPassword,
+          revokeOtherSessions,
+        });
         if (!res.ok) {
           return { ok: false, error: res.error || 'Impossible de mettre à jour le mot de passe.' };
         }
         if (res.workspace) {
-          set({ workspace: res.workspace });
+          const { snapshot } = migrerInstantaneEspace(res.workspace);
+          set({ workspace: snapshot, mustChangePassword: false });
         } else {
           const uid = get().currentUserId;
-          modifierEntrepriseActive((c) => ({
-            ...c,
-            users: c.users.map((u) => (u.id === uid ? { ...u, hasUsablePassword: true } : u)),
+          const maintenant = res.passwordUpdatedAt || new Date().toISOString();
+          set((s) => ({
+            mustChangePassword: false,
+            workspace: {
+              ...s.workspace,
+              platformSuperusers: (s.workspace.platformSuperusers || []).map((su) =>
+                su.id === uid
+                  ? { ...su, hasUsablePassword: true, mustChangePassword: false, passwordUpdatedAt: maintenant }
+                  : su
+              ),
+            },
           }));
+          if (!(get().isSuperuser && get().attachedCompaniesCount === 0)) {
+            modifierEntrepriseActive((c) => ({
+              ...c,
+              users: c.users.map((u) =>
+                u.id === uid
+                  ? { ...u, hasUsablePassword: true, mustChangePassword: false, passwordUpdatedAt: maintenant }
+                  : u
+              ),
+            }));
+          }
         }
         get().afficherNotification({
           title: 'Mot de passe enregistré',
-          description: 'Votre mot de passe de connexion locale est maintenant actif.',
+          description: revokeOtherSessions
+            ? 'Mot de passe mis à jour et vos autres sessions actives ont été déconnectées.'
+            : 'Votre mot de passe de connexion locale est maintenant actif.',
           variant: 'succes',
         });
         return { ok: true };
       } catch {
         return { ok: false, error: 'Erreur réseau lors de la mise à jour du mot de passe.' };
+      }
+    },
+
+    demanderReinitialisationMotDePasse: async (parametres) => {
+      try {
+        const res = await clientApi.demanderReinitialisationMotDePasse(parametres);
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: res.error || "Impossible d'envoyer le code de réinitialisation.",
+            retryAfterSeconds: res.retryAfterSeconds,
+          };
+        }
+        return {
+          ok: true,
+          challengeId: res.challengeId,
+          channel: res.channel || 'email',
+          expiresInSeconds: res.expiresInSeconds || 900,
+          resendCooldownSeconds: res.resendCooldownSeconds || 60,
+          message: res.message,
+        };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors de la demande de réinitialisation.' };
+      }
+    },
+
+    renvoyerCodeReinitialisationMotDePasse: async ({ challengeId }) => {
+      try {
+        const res = await clientApi.renvoyerReinitialisationMotDePasse({ challengeId });
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: res.error || 'Impossible de renvoyer le code.',
+            retryAfterSeconds: res.retryAfterSeconds,
+          };
+        }
+        get().afficherNotification({
+          title: 'Nouveau code envoyé',
+          description: 'Vérifiez votre boîte de réception ou vos SMS.',
+          variant: 'info',
+        });
+        return {
+          ok: true,
+          challengeId: res.challengeId,
+          channel: res.channel,
+          expiresInSeconds: res.expiresInSeconds || 900,
+          resendCooldownSeconds: res.resendCooldownSeconds || 60,
+        };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors du renvoi du code.' };
+      }
+    },
+
+    confirmerReinitialisationMotDePasse: async (parametres) => {
+      try {
+        const res = await clientApi.reinitialiserMotDePasse(parametres);
+        if (!res.ok) {
+          return { ok: false, error: res.error || 'Impossible de réinitialiser le mot de passe.' };
+        }
+        get().afficherNotification({
+          title: 'Mot de passe réinitialisé',
+          description: res.message || 'Vous pouvez maintenant vous connecter avec votre nouveau mot de passe.',
+          variant: 'succes',
+        });
+        return { ok: true, message: res.message };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors de la réinitialisation.' };
+      }
+    },
+
+    creerMembreDirectServeur: async (parametres) => {
+      try {
+        const res = await clientApi.creerMembreDirectServeur(parametres);
+        if (!res.ok) {
+          get().afficherNotification({
+            title: 'Création du membre refusée',
+            description: res.error,
+            variant: 'erreur',
+          });
+          return { ok: false, error: res.error };
+        }
+        if (res.workspace) {
+          const { snapshot } = migrerInstantaneEspace(res.workspace);
+          set({ workspace: snapshot });
+        }
+        get().afficherNotification({
+          title: `Membre ${parametres.fullName.trim()} créé`,
+          description:
+            parametres.mustChangePassword !== false
+              ? 'Un renouvellement de mot de passe sera exigé à la première connexion.'
+              : 'Accès activé avec le mot de passe défini.',
+          variant: 'succes',
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors de la création du membre.' };
+      }
+    },
+
+    reinitialiserMotDePasseMembre: async (membreId, parametres) => {
+      try {
+        const res = await clientApi.reinitialiserMotDePasseMembreServeur(membreId, parametres);
+        if (!res.ok) {
+          get().afficherNotification({
+            title: 'Action mot de passe refusée',
+            description: res.error,
+            variant: 'erreur',
+          });
+          return { ok: false, error: res.error };
+        }
+        if (res.workspace) {
+          const { snapshot } = migrerInstantaneEspace(res.workspace);
+          set({ workspace: snapshot });
+        }
+        get().afficherNotification({
+          title:
+            parametres.mode === 'send_reset'
+              ? 'Code de réinitialisation envoyé'
+              : 'Mot de passe temporaire enregistré',
+          description: res.message,
+          variant: 'succes',
+        });
+        return { ok: true, message: res.message };
+      } catch {
+        return { ok: false, error: 'Erreur réseau lors de l’opération.' };
       }
     },
 
@@ -1105,6 +1511,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         isSuperuser: false,
         isStaff: false,
         attachedCompaniesCount: 0,
+        mustChangePassword: false,
+        pendingInvitations: [],
         platformAdminOverview: null,
         platformAdminLoading: false,
         subscriptionSummary: null,
@@ -1143,42 +1551,100 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     changerEntreprise: (entrepriseId) => {
-      const ws = get().workspace;
-      if (!ws.companies[entrepriseId]) return;
+      const etat = get();
+      const ws = etat.workspace;
       const cibleComp = ws.companies[entrepriseId];
-      const estSu = get().isSuperuser;
-      const uid = get().currentUserId;
-      const membreSu = estSu ? cibleComp.users.find((u) => u.id === uid && u.isActive) : undefined;
-      if (estSu && !membreSu) {
-        get().afficherNotification({
+      if (!cibleComp) return;
+
+      const uid = etat.currentUserId;
+      const emailActuel = obtenirEmailUtilisateurDansEspace(ws, uid);
+      const membreCible = trouverMembreDansEntreprise(cibleComp, uid, emailActuel);
+      const estDemoSandbox =
+        IDS_UTILISATEURS_DEMO.has(uid) &&
+        (entrepriseId === 'comp_caraibe' || entrepriseId === 'comp_kreyol_btp');
+
+      if (etat.isAuthenticated && !membreCible && !estDemoSandbox) {
+        etat.afficherNotification({
           title: 'Accès isolé',
           description: "Vous n'êtes pas membre comptable de cette entreprise.",
           variant: 'erreur',
         });
         return;
       }
+
+      const premierUser = membreCible || cibleComp.users.find((u) => u.isActive) || cibleComp.users[0];
+      const nouveauRole: TypeRole = membreCible?.role || premierUser?.role || etat.currentUserRole;
       const suivant = { ...ws, activeCompanyId: entrepriseId };
-      const premierUser = membreSu || cibleComp.users.find((u) => u.isActive) || cibleComp.users[0];
+
+      const nav =
+        typeof window !== 'undefined'
+          ? analyserNavigationUrl()
+          : {
+              route: etat.activeRoute,
+              subTab: etat.activeSubTab,
+              detailId: null,
+              isDetail: false,
+              companyIdFromUrl: null,
+            };
+      const routeCourante = nav.route || etat.activeRoute;
+      const estVueDetail =
+        nav.isDetail || Boolean(etat.drillDownAccountId) || Boolean(etat.publicInvoiceToken);
+      const aAccesRoute = peutAccederRoute(nouveauRole, routeCourante, etat.isSuperuser);
+
+      let routeFinale = routeCourante;
+      let subTabFinal = nav.isDetail ? null : (etat.activeSubTab ?? nav.subTab);
+      let messageRedirection: string | null = null;
+
+      if (!aAccesRoute) {
+        routeFinale = obtenirRouteParDefautRole(nouveauRole, etat.isSuperuser, false);
+        subTabFinal = null;
+        messageRedirection = `Accès restreint pour le rôle « ${nouveauRole} » — redirection vers le tableau de bord.`;
+      } else if (estVueDetail) {
+        subTabFinal = nav.subTab ?? null;
+        messageRedirection = 'Retour à la liste principale pour la nouvelle entreprise.';
+      }
+
       definirContexteApi({ companyId: entrepriseId });
+      if (etat.isAuthenticated && typeof window !== 'undefined') {
+        window.location.hash = construireHashNavigation(routeFinale, entrepriseId, subTabFinal);
+      }
+
       set({
         workspace: suivant,
-        activeRoute: 'tableau-de-bord',
-        activeSubTab: null,
-        ...(premierUser
+        activeRoute: routeFinale,
+        activeSubTab: subTabFinal,
+        drillDownAccountId: null,
+        publicInvoiceToken: null,
+        quickModal: null,
+        searchOpen: false,
+        companySwitchCount: etat.companySwitchCount + 1,
+        ...(membreCible
           ? {
-              currentUserId: estSu ? uid : premierUser.id,
-              currentUserName: estSu ? get().currentUserName : premierUser.name,
-              currentUserRole: premierUser.role,
+              currentUserId: membreCible.id,
+              currentUserName: etat.isSuperuser ? etat.currentUserName : membreCible.name,
+              currentUserRole: membreCible.role,
             }
-          : {}),
+          : premierUser
+            ? {
+                currentUserId: etat.isSuperuser ? uid : premierUser.id,
+                currentUserName: etat.isSuperuser ? etat.currentUserName : premierUser.name,
+                currentUserRole: premierUser.role,
+              }
+            : {}),
       });
-      void get().rafraichirMonAbonnement();
-      if (!estSu) {
-        void serviceDonnees.sauvegarderVersApi(suivant);
+
+      if (etat.isAuthenticated) {
+        void clientApi.definirEntrepriseActiveServeur(entrepriseId).then((resServeur) => {
+          if (resServeur.ok && resServeur.pendingInvitations) {
+            set({ pendingInvitations: resServeur.pendingInvitations });
+          }
+        });
+        void get().rafraichirMonAbonnement();
+        void get().rafraichirMesInvitations();
       }
-      get().afficherNotification({
-        title: 'Entreprise active modifiée',
-        description: ws.companies[entrepriseId].settings.name,
+      etat.afficherNotification({
+        title: `Entreprise active : ${cibleComp.settings.name}`,
+        description: messageRedirection || `Rôle actif : ${nouveauRole}`,
         variant: 'info',
       });
     },
@@ -1196,24 +1662,27 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         definirContexteApi({ companyId: res.companyId });
         if (typeof window !== 'undefined') {
-          window.location.hash = '#/tableau-de-bord';
+          window.location.hash = construireHashNavigation('tableau-de-bord', res.companyId);
         }
         const compCreee = res.workspace.companies[res.companyId];
         const membreActuel = compCreee?.users.find((u) => u.id === get().currentUserId);
-        set({
-          workspace: res.workspace,
+        set((s) => ({
+          workspace: res.workspace!,
           activeRoute: 'tableau-de-bord',
           activeSubTab: null,
+          drillDownAccountId: null,
+          publicInvoiceToken: null,
+          companySwitchCount: s.companySwitchCount + 1,
           newCompanyModalOpen: false,
           attachedCompaniesCount:
-            res.attachedCompaniesCount ?? Math.max(1, get().attachedCompaniesCount),
+            res.attachedCompaniesCount ?? Math.max(1, s.attachedCompaniesCount),
           ...(membreActuel
             ? {
                 currentUserRole: membreActuel.role,
                 currentUserName: membreActuel.name,
               }
             : {}),
-        });
+        }));
         void get().rafraichirMonAbonnement();
         if (get().isSuperuser) {
           void get().chargerApercuPlateformeAdmin();

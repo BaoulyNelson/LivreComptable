@@ -49,6 +49,9 @@ export interface SuperutilisateurPlateforme {
   isActive: boolean;
   authProvider?: 'local' | 'google' | 'phone';
   googleEmail?: string;
+  hasUsablePassword?: boolean;
+  mustChangePassword?: boolean;
+  passwordUpdatedAt?: string;
   lastLoginAt?: string;
 }
 
@@ -245,8 +248,8 @@ export function sauvegardeHebdomadaireRequise(
 }
 
 export const serviceDonnees = {
-  async chargerDepuisApi(): Promise<ReponseEspaceApi> {
-    const res = await clientApi.chargerEspaceEtSession();
+  async chargerDepuisApi(companyId?: string | null): Promise<ReponseEspaceApi> {
+    const res = await clientApi.chargerEspaceEtSession(companyId);
     if (res.workspace) {
       const { snapshot, migratedFrom } = migrerInstantaneEspace(res.workspace);
       if (migratedFrom !== null && res.authenticated) {

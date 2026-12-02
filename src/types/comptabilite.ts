@@ -840,6 +840,8 @@ export interface CompteUtilisateur {
   googleSub?: string;
   googleEmail?: string;
   hasUsablePassword?: boolean;
+  passwordUpdatedAt?: string;
+  mustChangePassword?: boolean;
   isSuperuser?: boolean;
   isStaff?: boolean;
 }
@@ -855,7 +857,7 @@ export interface InvitationUtilisateur {
   invitedByName: string;
   createdAt: string;
   expiresAt: string;
-  status: 'en_attente' | 'acceptée' | 'révoquée';
+  status: 'en_attente' | 'acceptée' | 'révoquée' | 'refusée';
   acceptedAt?: string;
 }
 

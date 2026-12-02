@@ -13,6 +13,7 @@ import type {
   EntrepriseResumePlateforme,
   FrequenceFacturation,
   HistoriqueAbonnement,
+  InvitationUtilisateur,
   ModaliteSouscription,
   PaiementAbonnement,
   ParametresEntreprise,
@@ -52,6 +53,9 @@ export interface ReponseEspaceApi {
   isSuperuser?: boolean;
   isStaff?: boolean;
   attachedCompaniesCount?: number;
+  mustChangePassword?: boolean;
+  passwordUpdatedAt?: string | null;
+  pendingInvitations?: InvitationUtilisateur[];
   platform?: ConfigPlateforme;
   workspace: InstantaneEspace | null;
   usedBytes?: number;
@@ -64,6 +68,7 @@ export interface ReponseAuthApi {
   requires2FA?: boolean;
   requiresPhoneOtp?: boolean;
   challengeId?: string;
+  channel?: 'email' | 'sms';
   maskedPhone?: string;
   expiresInSeconds?: number;
   resendCooldownSeconds?: number;
@@ -73,6 +78,7 @@ export interface ReponseAuthApi {
   phoneVerifiedAt?: string;
   userPreview?: { name: string; role: TypeRole; companyName: string };
   error?: string;
+  message?: string;
   code?: string;
   invitedEmail?: string;
   googleEmail?: string;
@@ -89,6 +95,9 @@ export interface ReponseAuthApi {
   isSuperuser?: boolean;
   isStaff?: boolean;
   attachedCompaniesCount?: number;
+  mustChangePassword?: boolean;
+  passwordUpdatedAt?: string | null;
+  pendingInvitations?: InvitationUtilisateur[];
   workspace?: InstantaneEspace;
   subscription?: AbonnementEntreprise;
   payment?: PaiementAbonnement | null;
@@ -156,13 +165,66 @@ async function appelApi<T>(chemin: string, init: RequestInit = {}): Promise<{
   return { status: reponse.status, ok: reponse.ok, data };
 }
 
+function extraireMessageErreurApi(data: unknown, fallback: string): string {
+  if (!data || typeof data !== 'object') return fallback;
+  const obj = data as Record<string, unknown>;
+  if (typeof obj.error === 'string' && obj.error.trim()) return obj.error;
+  if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail;
+  for (const val of Object.values(obj)) {
+    if (typeof val === 'string' && val.trim()) return val;
+    if (Array.isArray(val)) {
+      const premier = val.find((x) => typeof x === 'string' && x.trim());
+      if (typeof premier === 'string') return premier;
+    }
+  }
+  return fallback;
+}
+
 export const clientApi = {
-  async chargerEspaceEtSession(): Promise<ReponseEspaceApi> {
-    const res = await appelApi<ReponseEspaceApi>('/api/v1/noyau/espace/', { method: 'GET' });
+  async chargerEspaceEtSession(companyId?: string | null): Promise<ReponseEspaceApi> {
+    const cid = (companyId || '').trim();
+    const qs = cid ? `?entreprise=${encodeURIComponent(cid)}` : '';
+    const res = await appelApi<ReponseEspaceApi>(`/api/v1/noyau/espace/${qs}`, {
+      method: 'GET',
+      headers: cid ? { 'X-Company-Id': cid } : undefined,
+    });
     if (res.data.workspace?.activeCompanyId) {
       entrepriseActiveMemoire = res.data.workspace.activeCompanyId;
     }
     return res.data;
+  },
+
+  async definirEntrepriseActiveServeur(companyId: string): Promise<{
+    ok: boolean;
+    companyId?: string;
+    currentUserRole?: TypeRole;
+    pendingInvitations?: InvitationUtilisateur[];
+    error?: string;
+  }> {
+    entrepriseActiveMemoire = companyId;
+    const res = await appelApi<{
+      ok?: boolean;
+      companyId?: string;
+      currentUserRole?: TypeRole;
+      pendingInvitations?: InvitationUtilisateur[];
+      error?: string;
+      detail?: string;
+    }>('/api/v1/noyau/entreprise-active/', {
+      method: 'POST',
+      body: JSON.stringify({ companyId, company_id: companyId }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, "Impossible de changer d'entreprise côté serveur."),
+      };
+    }
+    return {
+      ok: true,
+      companyId: res.data.companyId || companyId,
+      currentUserRole: res.data.currentUserRole,
+      pendingInvitations: res.data.pendingInvitations,
+    };
   },
 
   async sauvegarderEspace(workspace: InstantaneEspace): Promise<{ ok: boolean; usedBytes?: number }> {
@@ -434,10 +496,140 @@ export const clientApi = {
     if (res.data.workspace?.activeCompanyId) {
       entrepriseActiveMemoire = res.data.workspace.activeCompanyId;
     }
-    if (!res.ok && !res.data.error && res.data.detail) {
-      return { ok: false, error: res.data.detail };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, "Impossible de valider l'invitation."),
+      };
     }
     return res.data;
+  },
+
+  async verifierInvitationServeur(
+    codeOrEmail: string,
+    email?: string
+  ): Promise<{ ok: boolean; invitation?: InvitationUtilisateur; error?: string }> {
+    const params = new URLSearchParams();
+    params.set('codeOrEmail', codeOrEmail.trim());
+    if (email?.trim()) params.set('email', email.trim().toLowerCase());
+    const res = await appelApi<{
+      ok?: boolean;
+      invitation?: InvitationUtilisateur;
+      error?: string;
+      detail?: string;
+    }>(`/api/v1/auth/invitation/verifier/?${params.toString()}`, { method: 'GET' });
+    if (!res.ok || !res.data.invitation) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Invitation introuvable, expirée ou déjà utilisée.'),
+      };
+    }
+    return { ok: true, invitation: res.data.invitation };
+  },
+
+  async creerInvitationServeur(payload: {
+    id?: string;
+    code?: string;
+    email: string;
+    recipientName: string;
+    role: TypeRole;
+    expiresAt?: string;
+  }): Promise<{ ok: boolean; invitation?: InvitationUtilisateur; error?: string }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      invitation?: InvitationUtilisateur;
+      error?: string;
+      detail?: string;
+    }>('/api/v1/auth/invitations/', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        recipient_name: payload.recipientName,
+        expires_at: payload.expiresAt,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, "Impossible d'enregistrer l'invitation sur le serveur."),
+      };
+    }
+    return { ok: true, invitation: res.data.invitation };
+  },
+
+  async revoquerInvitationServeur(id: string): Promise<{ ok: boolean; error?: string }> {
+    const res = await appelApi<{ ok?: boolean; error?: string; detail?: string }>(
+      `/api/v1/auth/invitations/${encodeURIComponent(id)}/revoquer/`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+    if (!res.ok) {
+      return { ok: false, error: extraireMessageErreurApi(res.data, 'Révocation impossible.') };
+    }
+    return { ok: true };
+  },
+
+  async chargerMesInvitations(): Promise<{ ok: boolean; invitations: InvitationUtilisateur[] }> {
+    const res = await appelApi<{ ok?: boolean; invitations?: InvitationUtilisateur[] }>(
+      '/api/v1/auth/mes-invitations/',
+      { method: 'GET' }
+    );
+    if (!res.ok) {
+      return { ok: false, invitations: [] };
+    }
+    return { ok: true, invitations: res.data.invitations || [] };
+  },
+
+  async repondreInvitationServeur(
+    identifiant: string,
+    action: 'accepter' | 'refuser'
+  ): Promise<{
+    ok: boolean;
+    action?: 'accepter' | 'refuser';
+    companyId?: string;
+    companyName?: string;
+    role?: TypeRole;
+    currentUserRole?: TypeRole;
+    attachedCompaniesCount?: number;
+    pendingInvitations?: InvitationUtilisateur[];
+    workspace?: InstantaneEspace;
+    error?: string;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      action?: 'accepter' | 'refuser';
+      companyId?: string;
+      companyName?: string;
+      role?: TypeRole;
+      currentUserRole?: TypeRole;
+      attachedCompaniesCount?: number;
+      pendingInvitations?: InvitationUtilisateur[];
+      workspace?: InstantaneEspace;
+      error?: string;
+      detail?: string;
+    }>(`/api/v1/auth/mes-invitations/${encodeURIComponent(identifiant)}/repondre/`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, "Impossible de traiter cette invitation."),
+      };
+    }
+    if (action === 'accepter' && res.data.companyId) {
+      entrepriseActiveMemoire = res.data.companyId;
+    }
+    return {
+      ok: true,
+      action: res.data.action || action,
+      companyId: res.data.companyId,
+      companyName: res.data.companyName,
+      role: res.data.role,
+      currentUserRole: res.data.currentUserRole,
+      attachedCompaniesCount: res.data.attachedCompaniesCount,
+      pendingInvitations: res.data.pendingInvitations,
+      workspace: res.data.workspace,
+    };
   },
 
   async connexionGoogle(parametres: {
@@ -520,25 +712,242 @@ export const clientApi = {
   async definirMotDePasse(parametres: {
     currentPassword?: string;
     newPassword: string;
-  }): Promise<{ ok: boolean; error?: string; workspace?: InstantaneEspace }> {
+    revokeOtherSessions?: boolean;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    workspace?: InstantaneEspace;
+    hasUsablePassword?: boolean;
+    mustChangePassword?: boolean;
+    passwordUpdatedAt?: string | null;
+  }> {
     const res = await appelApi<{
       ok?: boolean;
       error?: string;
       detail?: string;
       workspace?: InstantaneEspace;
+      hasUsablePassword?: boolean;
+      mustChangePassword?: boolean;
+      passwordUpdatedAt?: string | null;
     }>('/api/v1/auth/mot-de-passe/', {
       method: 'POST',
       body: JSON.stringify({
         currentPassword: parametres.currentPassword,
         newPassword: parametres.newPassword,
+        revokeOtherSessions: Boolean(parametres.revokeOtherSessions),
         current_password: parametres.currentPassword,
         new_password: parametres.newPassword,
+        revoke_other_sessions: Boolean(parametres.revokeOtherSessions),
       }),
     });
     if (!res.ok) {
-      return { ok: false, error: res.data.error || res.data.detail || 'Impossible de modifier le mot de passe.' };
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de modifier le mot de passe.'),
+      };
     }
-    return { ok: true, workspace: res.data.workspace };
+    return {
+      ok: true,
+      workspace: res.data.workspace,
+      hasUsablePassword: res.data.hasUsablePassword ?? true,
+      mustChangePassword: res.data.mustChangePassword ?? false,
+      passwordUpdatedAt: res.data.passwordUpdatedAt ?? null,
+    };
+  },
+
+  async demanderReinitialisationMotDePasse(parametres: {
+    identifier: string;
+    channel?: 'auto' | 'email' | 'sms';
+    countryCode?: string;
+  }): Promise<ReponseAuthApi> {
+    const res = await appelApi<ReponseAuthApi & { detail?: string }>('/api/v1/auth/mot-de-passe/oublie/', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: parametres.identifier.trim(),
+        channel: parametres.channel || 'auto',
+        countryCode: parametres.countryCode || 'HT',
+        country_code: parametres.countryCode || 'HT',
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible d’initier la réinitialisation du mot de passe.'),
+        retryAfterSeconds: res.data.retryAfterSeconds,
+      };
+    }
+    return { ...res.data, ok: true };
+  },
+
+  async renvoyerReinitialisationMotDePasse(parametres: {
+    challengeId: string;
+  }): Promise<ReponseAuthApi> {
+    const res = await appelApi<ReponseAuthApi & { detail?: string }>(
+      '/api/v1/auth/mot-de-passe/oublie/renvoyer/',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: parametres.challengeId,
+          challenge_id: parametres.challengeId,
+        }),
+      }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de renvoyer le code de réinitialisation.'),
+        retryAfterSeconds: res.data.retryAfterSeconds,
+      };
+    }
+    return { ...res.data, ok: true };
+  },
+
+  async reinitialiserMotDePasse(parametres: {
+    challengeId: string;
+    code: string;
+    newPassword: string;
+    confirmPassword?: string;
+  }): Promise<{ ok: boolean; message?: string; error?: string; retryAfterSeconds?: number }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      message?: string;
+      error?: string;
+      detail?: string;
+      retryAfterSeconds?: number;
+    }>('/api/v1/auth/mot-de-passe/reinitialiser/', {
+      method: 'POST',
+      body: JSON.stringify({
+        challengeId: parametres.challengeId,
+        challenge_id: parametres.challengeId,
+        code: parametres.code.trim(),
+        newPassword: parametres.newPassword,
+        new_password: parametres.newPassword,
+        confirmPassword: parametres.confirmPassword ?? parametres.newPassword,
+        confirm_password: parametres.confirmPassword ?? parametres.newPassword,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de réinitialiser le mot de passe.'),
+        retryAfterSeconds: res.data.retryAfterSeconds,
+      };
+    }
+    return { ok: true, message: res.data.message };
+  },
+
+  async creerMembreDirectServeur(parametres: {
+    fullName: string;
+    email: string;
+    username?: string;
+    role: TypeRole;
+    temporaryPassword: string;
+    mustChangePassword?: boolean;
+  }): Promise<{
+    ok: boolean;
+    membre?: {
+      id: string;
+      name: string;
+      email: string;
+      username?: string;
+      role: TypeRole;
+      mustChangePassword?: boolean;
+      passwordUpdatedAt?: string;
+    };
+    workspace?: InstantaneEspace;
+    error?: string;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      membre?: {
+        id: string;
+        name: string;
+        email: string;
+        username?: string;
+        role: TypeRole;
+        mustChangePassword?: boolean;
+        passwordUpdatedAt?: string;
+      };
+      workspace?: InstantaneEspace;
+      error?: string;
+      detail?: string;
+    }>('/api/v1/auth/membres/creer/', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: parametres.fullName.trim(),
+        full_name: parametres.fullName.trim(),
+        email: parametres.email.trim().toLowerCase(),
+        username: parametres.username?.trim() || undefined,
+        role: parametres.role,
+        temporaryPassword: parametres.temporaryPassword,
+        temporary_password: parametres.temporaryPassword,
+        mustChangePassword: parametres.mustChangePassword ?? true,
+        must_change_password: parametres.mustChangePassword ?? true,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de créer le compte membre.'),
+      };
+    }
+    return { ok: true, membre: res.data.membre, workspace: res.data.workspace };
+  },
+
+  async reinitialiserMotDePasseMembreServeur(
+    membreId: string,
+    parametres: {
+      mode: 'temp_password' | 'send_reset';
+      temporaryPassword?: string;
+      mustChangePassword?: boolean;
+      revokeSessions?: boolean;
+      channel?: 'auto' | 'email' | 'sms';
+    }
+  ): Promise<{
+    ok: boolean;
+    mode?: 'temp_password' | 'send_reset';
+    channel?: 'email' | 'sms';
+    message?: string;
+    workspace?: InstantaneEspace;
+    error?: string;
+    retryAfterSeconds?: number;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      mode?: 'temp_password' | 'send_reset';
+      channel?: 'email' | 'sms';
+      message?: string;
+      workspace?: InstantaneEspace;
+      error?: string;
+      detail?: string;
+      retryAfterSeconds?: number;
+    }>(`/api/v1/auth/membres/${encodeURIComponent(membreId)}/reinitialiser-mot-de-passe/`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: parametres.mode,
+        channel: parametres.channel || 'auto',
+        temporaryPassword: parametres.temporaryPassword,
+        temporary_password: parametres.temporaryPassword,
+        mustChangePassword: parametres.mustChangePassword ?? true,
+        must_change_password: parametres.mustChangePassword ?? true,
+        revokeSessions: parametres.revokeSessions ?? true,
+        revoke_sessions: parametres.revokeSessions ?? true,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de réinitialiser le mot de passe de ce membre.'),
+        retryAfterSeconds: res.data.retryAfterSeconds,
+      };
+    }
+    return {
+      ok: true,
+      mode: res.data.mode || parametres.mode,
+      channel: res.data.channel,
+      message: res.data.message,
+      workspace: res.data.workspace,
+    };
   },
 
   async obtenirPlansAbonnement(all = false): Promise<{ ok: boolean; plans: PlanAbonnement[]; error?: string }> {

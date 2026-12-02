@@ -123,6 +123,9 @@ export interface EtatMagasinApplication {
   isSuperuser: boolean;
   isStaff: boolean;
   attachedCompaniesCount: number;
+  mustChangePassword: boolean;
+  pendingInvitations: InvitationUtilisateur[];
+  companySwitchCount: number;
   platformAdminOverview: ApercuAdminPlateforme | null;
   platformAdminLoading: boolean;
   toasts: MessageNotification[];
@@ -269,6 +272,11 @@ export interface EtatMagasinApplication {
   }>;
   chargerPlansPublics: () => Promise<PlanAbonnement[]>;
   rafraichirMonAbonnement: () => Promise<ReponseMonAbonnementApi | null>;
+  rafraichirMesInvitations: () => Promise<InvitationUtilisateur[]>;
+  repondreInvitation: (
+    identifiant: string,
+    action: 'accepter' | 'refuser'
+  ) => Promise<{ ok: boolean; error?: string }>;
   changerForfaitOuFrequence: (parametres: {
     planCode: string;
     modality?: ModaliteSouscription;
@@ -294,7 +302,57 @@ export interface EtatMagasinApplication {
   definirMotDePasse: (parametres: {
     currentPassword?: string;
     newPassword: string;
+    revokeOtherSessions?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
+  demanderReinitialisationMotDePasse: (parametres: {
+    identifier: string;
+    channel?: 'auto' | 'email' | 'sms';
+    countryCode?: string;
+  }) => Promise<{
+    ok: boolean;
+    challengeId?: string;
+    channel?: 'email' | 'sms';
+    expiresInSeconds?: number;
+    resendCooldownSeconds?: number;
+    message?: string;
+    error?: string;
+    retryAfterSeconds?: number;
+  }>;
+  renvoyerCodeReinitialisationMotDePasse: (parametres: {
+    challengeId: string;
+  }) => Promise<{
+    ok: boolean;
+    challengeId?: string;
+    channel?: 'email' | 'sms';
+    expiresInSeconds?: number;
+    resendCooldownSeconds?: number;
+    error?: string;
+    retryAfterSeconds?: number;
+  }>;
+  confirmerReinitialisationMotDePasse: (parametres: {
+    challengeId: string;
+    code: string;
+    newPassword: string;
+    confirmPassword?: string;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  creerMembreDirectServeur: (parametres: {
+    fullName: string;
+    email: string;
+    username?: string;
+    role: TypeRole;
+    temporaryPassword: string;
+    mustChangePassword?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  reinitialiserMotDePasseMembre: (
+    membreId: string,
+    parametres: {
+      mode: 'temp_password' | 'send_reset';
+      temporaryPassword?: string;
+      mustChangePassword?: boolean;
+      revokeSessions?: boolean;
+      channel?: 'auto' | 'email' | 'sms';
+    }
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   chargerApercuPlateformeAdmin: () => Promise<ApercuAdminPlateforme | null>;
   majAbonnementEntreprisePlateforme: (
     companyId: string,

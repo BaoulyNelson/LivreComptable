@@ -13,6 +13,7 @@ import {
   Briefcase,
   Building2,
   Calculator,
+  Check,
   CheckSquare,
   ChevronDown,
   CircleHelp,
@@ -29,6 +30,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  MailPlus,
   Menu,
   Moon,
   PanelLeftClose,
@@ -59,6 +61,7 @@ import {
 import { FR } from '../../traductions/fr';
 import type { CodeDevise, ParametresEntreprise, RouteApplication } from '../../types/comptabilite';
 import { telechargerBlob } from '../../utilitaires/exportations';
+import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
 import {
   AvatarUtilisateur,
   BoutonPrincipal,
@@ -139,6 +142,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     currentUserRole,
     isSuperuser,
     attachedCompaniesCount,
+    pendingInvitations,
+    repondreInvitation,
     newCompanyModalOpen,
     definirModaleNouvelleEntrepriseOuverte,
   } = utiliserMagasinApplication();
@@ -158,14 +163,41 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     : undefined;
   const nomUtilisateurActif = utilisateurConnecte?.name || utilisateurSuperuser?.name || currentUserName;
   const avatarUtilisateurActif = utilisateurConnecte?.avatarDataUrl || utilisateurSuperuser?.avatarDataUrl;
+  const emailActifNorm = (
+    utilisateurConnecte?.email ||
+    utilisateurSuperuser?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const estCompteDemoSandbox = new Set([
+    'usr_1',
+    'usr_2',
+    'usr_3',
+    'usr_4',
+    'usr_5',
+    'usr_owner_comp_kreyol_btp',
+  ]).has(currentUserId);
   const plateforme = obtenirConfigPlateforme();
   const listeEntreprises = estSuperuserSansDossier
     ? []
-    : isSuperuser
-      ? Object.values(workspace.companies).filter((c) =>
-          c.users.some((u) => u.id === currentUserId && u.isActive)
-        )
-      : Object.values(workspace.companies);
+    : Object.values(workspace.companies).filter((c) => {
+        if (
+          c.users.some(
+            (u) =>
+              u.isActive &&
+              (u.id === currentUserId ||
+                (emailActifNorm !== '' && u.email.trim().toLowerCase() === emailActifNorm))
+          )
+        ) {
+          return true;
+        }
+        return (
+          !isSuperuser &&
+          estCompteDemoSandbox &&
+          (c.settings.id === 'comp_caraibe' || c.settings.id === 'comp_kreyol_btp')
+        );
+      });
 
   const classeCouleurMarque =
     plateforme.accentColor === '#2563EB'
@@ -196,6 +228,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
   const [menuMobileOuvert, setMenuMobileOuvert] = useState(false);
   const [creationEntrepriseEnCours, setCreationEntrepriseEnCours] = useState(false);
   const [banniereSauvegardeMasquee, setBanniereSauvegardeMasquee] = useState(false);
+  const [actionInvitationEnCours, setActionInvitationEnCours] = useState<string | null>(null);
 
   const infoQuota = obtenirInfoQuotaStockage(workspace);
   const sauvegardeHebdoDue = sauvegardeHebdomadaireRequise(workspace);
@@ -231,7 +264,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [definirRechercheOuverte]);
 
-  // Calcul des alertes réelles pour les notifications (désactivé pour le superutilisateur sans dossier)
+  // Calcul des alertes réelles pour les notifications (inclut invitations en attente pour tout utilisateur)
   const facturesEnRetard =
     !estSuperuserSansDossier && entreprise
       ? entreprise.salesDocuments.filter((d) => d.type === 'facture' && d.status === 'en_retard').length
@@ -248,7 +281,25 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     !estSuperuserSansDossier && entreprise
       ? entreprise.leaveRequests.filter((l) => l.status === 'en_attente').length
       : 0;
-  const nbNotifs = (facturesEnRetard > 0 ? 1 : 0) + (txBancairesEnAttente > 0 ? 1 : 0) + (taxesEnAttente > 0 ? 1 : 0) + (congesEnAttente > 0 ? 1 : 0);
+  const nbInvitations = pendingInvitations.length;
+  const nbNotifs =
+    nbInvitations +
+    (facturesEnRetard > 0 ? 1 : 0) +
+    (txBancairesEnAttente > 0 ? 1 : 0) +
+    (taxesEnAttente > 0 ? 1 : 0) +
+    (congesEnAttente > 0 ? 1 : 0);
+
+  const gererActionInvitation = async (identifiant: string, action: 'accepter' | 'refuser') => {
+    setActionInvitationEnCours(identifiant);
+    try {
+      const res = await repondreInvitation(identifiant, action);
+      if (res.ok && action === 'accepter') {
+        setNotifOuvertes(false);
+      }
+    } finally {
+      setActionInvitationEnCours(null);
+    }
+  };
 
   const gererCreationEntreprise = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -432,42 +483,48 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   </div>
                 </div>
               )}
-              {GROUPES_NAVIGATION.map((groupe) => (
-                <div key={groupe.label}>
-                  {!sidebarCollapsed && (
-                    <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500 tracking-wide">
-                      {groupe.label}
+              {GROUPES_NAVIGATION.map((groupe) => {
+                const itemsAutorises = groupe.items.filter((item) =>
+                  peutAccederRoute(currentUserRole, item.id, isSuperuser)
+                );
+                if (itemsAutorises.length === 0) return null;
+                return (
+                  <div key={groupe.label}>
+                    {!sidebarCollapsed && (
+                      <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500 tracking-wide">
+                        {groupe.label}
+                      </div>
+                    )}
+                    <div className="space-y-0.5">
+                      {itemsAutorises.map((item) => {
+                        const Icone = item.icon;
+                        const actif = activeRoute === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => definirRoute(item.id)}
+                            title={sidebarCollapsed ? item.label : undefined}
+                            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                              actif
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
+                                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                            } ${sidebarCollapsed ? 'justify-center' : ''}`}
+                          >
+                            <Icone className="w-4 h-4 shrink-0" />
+                            {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                            {!sidebarCollapsed && item.id === 'banque' && txBancairesEnAttente > 0 && (
+                              <span className="ml-auto text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 font-semibold">
+                                {txBancairesEnAttente}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
-                  )}
-                  <div className="space-y-0.5">
-                    {groupe.items.map((item) => {
-                      const Icone = item.icon;
-                      const actif = activeRoute === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => definirRoute(item.id)}
-                          title={sidebarCollapsed ? item.label : undefined}
-                          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                            actif
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
-                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-                          } ${sidebarCollapsed ? 'justify-center' : ''}`}
-                        >
-                          <Icone className="w-4 h-4 shrink-0" />
-                          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                          {!sidebarCollapsed && item.id === 'banque' && txBancairesEnAttente > 0 && (
-                            <span className="ml-auto text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 font-semibold">
-                              {txBancairesEnAttente}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </>
           )}
         </nav>
@@ -712,32 +769,36 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
                   <span className="hidden sm:inline">{FR.barreSuperieure.assistant}</span>
                 </button>
+              </>
+            )}
 
-                {/* Notifications */}
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNotifOuvertes((o) => !o);
-                      setMenuEntrepriseOuvert(false);
-                      setMenuNouveauOuvert(false);
-                      setMenuProfilOuvert(false);
-                    }}
-                    className="relative p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    aria-label={FR.barreSuperieure.notifications}
-                  >
-                    <Bell className="w-4 h-4" />
-                    {nbNotifs > 0 && (
-                      <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-amber-600 text-white text-[10px] font-mono flex items-center justify-center">
-                        {nbNotifs}
-                      </span>
-                    )}
-                  </button>
+            {/* Notifications (alertes entreprise + invitations en attente pour tout utilisateur) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOuvertes((o) => !o);
+                  setMenuEntrepriseOuvert(false);
+                  setMenuNouveauOuvert(false);
+                  setMenuProfilOuvert(false);
+                }}
+                className="relative p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label={FR.barreSuperieure.notifications}
+              >
+                <Bell className="w-4 h-4" />
+                {nbNotifs > 0 && (
+                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-600 text-white text-[10px] font-mono flex items-center justify-center">
+                    {nbNotifs}
+                  </span>
+                )}
+              </button>
 
               {notifOuvertes && (
-                <div className="absolute right-0 mt-1.5 w-80 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 z-40">
+                <div className="absolute right-0 mt-1.5 w-80 sm:w-96 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 z-40">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-                    <span className="text-xs font-semibold">Alertes & tâches à traiter</span>
+                    <span className="text-xs font-semibold">
+                      Alertes &amp; invitations{nbNotifs > 0 ? ` (${nbNotifs})` : ''}
+                    </span>
                     <button
                       type="button"
                       onClick={() => setNotifOuvertes(false)}
@@ -746,7 +807,48 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="mt-2 space-y-1.5 text-xs">
+                  <div className="mt-2 space-y-2 text-xs">
+                    {pendingInvitations.map((inv) => {
+                      const cleInv = inv.id || inv.code;
+                      const occupe = actionInvitationEnCours === cleInv;
+                      return (
+                        <div
+                          key={cleInv}
+                          className="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-2"
+                        >
+                          <div className="flex items-start gap-2">
+                            <MailPlus className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                Invitation : {inv.companyName || 'Entreprise ClairLivre'}
+                              </div>
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                Rôle proposé : <strong>{inv.role}</strong> · Code{' '}
+                                <span className="font-mono">{inv.code}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={occupe}
+                              onClick={() => void gererActionInvitation(cleInv, 'refuser')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                            >
+                              <X className="w-3 h-3" /> Refuser
+                            </button>
+                            <button
+                              type="button"
+                              disabled={occupe}
+                              onClick={() => void gererActionInvitation(cleInv, 'accepter')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <Check className="w-3 h-3" /> {occupe ? 'Traitement…' : 'Accepter'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                     {facturesEnRetard > 0 && (
                       <button
                         type="button"
@@ -789,7 +891,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
                           Déclaration TCA prête à payer
                         </div>
-                        <div className="text-slate-500">Consulter l'onglet Taxes & TCA</div>
+                        <div className="text-slate-500">Consulter l'onglet Taxes &amp; TCA</div>
                       </button>
                     )}
                     {congesEnAttente > 0 && (
@@ -804,15 +906,18 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
                           {congesEnAttente} demande(s) de congé en attente
                         </div>
-                        <div className="text-slate-500">Ouvrir Paie & Employés</div>
+                        <div className="text-slate-500">Ouvrir Paie &amp; Employés</div>
                       </button>
+                    )}
+                    {nbNotifs === 0 && (
+                      <div className="py-4 text-center text-slate-500 dark:text-slate-400">
+                        Aucune alerte ni invitation en attente.
+                      </div>
                     )}
                   </div>
                 </div>
               )}
             </div>
-            </>
-            )}
 
             <button
               type="button"
@@ -903,7 +1008,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       <User className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                       <span>Mon profil &amp; photo</span>
                     </button>
-                    {!estSuperuserSansDossier && (
+                    {!estSuperuserSansDossier &&
+                      peutAccederRoute(currentUserRole, 'utilisateurs', isSuperuser) && (
                       <button
                         type="button"
                         onClick={() => {
@@ -1194,34 +1300,40 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             )}
 
             {!estSuperuserSansDossier &&
-              GROUPES_NAVIGATION.map((g) => (
-                <div key={g.label}>
-                  <div className="text-[11px] font-semibold text-slate-400 mb-1.5">{g.label}</div>
-                  <div className="space-y-1">
-                    {g.items.map((item) => {
-                      const Icone = item.icon;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            definirRoute(item.id);
-                            setMenuMobileOuvert(false);
-                          }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium ${
-                            activeRoute === item.id
-                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                              : 'text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          <Icone className="w-4 h-4" />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
+              GROUPES_NAVIGATION.map((g) => {
+                const itemsAutorises = g.items.filter((item) =>
+                  peutAccederRoute(currentUserRole, item.id, isSuperuser)
+                );
+                if (itemsAutorises.length === 0) return null;
+                return (
+                  <div key={g.label}>
+                    <div className="text-[11px] font-semibold text-slate-400 mb-1.5">{g.label}</div>
+                    <div className="space-y-1">
+                      {itemsAutorises.map((item) => {
+                        const Icone = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              definirRoute(item.id);
+                              setMenuMobileOuvert(false);
+                            }}
+                            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium ${
+                              activeRoute === item.id
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            <Icone className="w-4 h-4" />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
             <div className="pt-3 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-2">
               <button

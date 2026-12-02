@@ -5,6 +5,7 @@
 import React, { useEffect } from 'react';
 import { ConteneurNotifications } from './composants/interface/ComposantsCommuns';
 import { CadreApplication } from './composants/miseEnPage/CadreApplication';
+import { ModaleChangementMotDePasseRequis } from './composants/superpositions/ModaleChangementMotDePasseRequis';
 import { ModaleDeconnexion } from './composants/superpositions/ModaleDeconnexion';
 import { SuperpositionsGlobales } from './composants/superpositions/SuperpositionsGlobales';
 import { ModalesCreationRapide } from './composants/transactions/ModalesTransactions';
@@ -30,20 +31,23 @@ import { PageTableauDeBord } from './pages/PageTableauDeBord';
 import { PageTaxes } from './pages/PageTaxes';
 import { PageUtilisateurs } from './pages/PageUtilisateurs';
 import { PageVentes } from './pages/PageVentes';
-import type { RouteApplication } from './types/comptabilite';
+import { analyserNavigationUrl, peutAccederRoute } from './utilitaires/permissionsRoutes';
 
 export default function Application() {
+  const workspace = utiliserMagasinApplication((s) => s.workspace);
   const activeRoute = utiliserMagasinApplication((s) => s.activeRoute);
   const definirRoute = utiliserMagasinApplication((s) => s.definirRoute);
+  const changerEntreprise = utiliserMagasinApplication((s) => s.changerEntreprise);
+  const companySwitchCount = utiliserMagasinApplication((s) => s.companySwitchCount);
   const isAuthenticated = utiliserMagasinApplication((s) => s.isAuthenticated);
   const isSuperuser = utiliserMagasinApplication((s) => s.isSuperuser);
+  const currentUserRole = utiliserMagasinApplication((s) => s.currentUserRole);
   const attachedCompaniesCount = utiliserMagasinApplication((s) => s.attachedCompaniesCount);
   const apiReady = utiliserMagasinApplication((s) => s.apiReady);
   const initialiserDepuisApi = utiliserMagasinApplication((s) => s.initialiserDepuisApi);
   const viewingPublicLanding = utiliserMagasinApplication((s) => s.viewingPublicLanding);
   const obtenirConfigPlateforme = utiliserMagasinApplication((s) => s.obtenirConfigPlateforme);
-  const platformState = utiliserMagasinApplication((s) => s.workspace.platform);
-  const plateforme = platformState ?? obtenirConfigPlateforme();
+  const plateforme = workspace.platform ?? obtenirConfigPlateforme();
   const estSuperuserSansDossier = isAuthenticated && isSuperuser && attachedCompaniesCount === 0;
 
   useEffect(() => {
@@ -54,21 +58,43 @@ export default function Application() {
     document.title = `${plateforme.platformName} — ${plateforme.tagline}`;
   }, [plateforme.platformName, plateforme.tagline]);
 
-  // Synchronisation avec la navigation navigateur (boutons Précédent / Suivant)
+  // Synchronisation avec la navigation navigateur (boutons Précédent / Suivant & changement d'entreprise via URL)
   useEffect(() => {
     const onHashChange = () => {
-      const hash = window.location.hash.replace(/^#\/?/, '') as RouteApplication;
-      if (hash && hash !== activeRoute) {
-        if (estSuperuserSansDossier && hash !== 'admin-plateforme' && hash !== 'aide' && hash !== 'profil') {
-          definirRoute('admin-plateforme');
-          return;
-        }
-        definirRoute(hash);
+      const nav = analyserNavigationUrl();
+      if (
+        nav.companyIdFromUrl &&
+        nav.companyIdFromUrl !== workspace.activeCompanyId &&
+        workspace.companies[nav.companyIdFromUrl]
+      ) {
+        changerEntreprise(nav.companyIdFromUrl);
+        return;
+      }
+      if (estSuperuserSansDossier && !['admin-plateforme', 'aide', 'profil'].includes(nav.route)) {
+        definirRoute('admin-plateforme');
+        return;
+      }
+      if (isAuthenticated && !estSuperuserSansDossier && !peutAccederRoute(currentUserRole, nav.route, isSuperuser)) {
+        definirRoute('tableau-de-bord');
+        return;
+      }
+      if (nav.route !== activeRoute) {
+        definirRoute(nav.route, nav.subTab);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [activeRoute, definirRoute, estSuperuserSansDossier]);
+  }, [
+    activeRoute,
+    changerEntreprise,
+    currentUserRole,
+    definirRoute,
+    estSuperuserSansDossier,
+    isAuthenticated,
+    isSuperuser,
+    workspace.activeCompanyId,
+    workspace.companies,
+  ]);
 
   useEffect(() => {
     if (
@@ -150,11 +176,14 @@ export default function Application() {
         <PageAccueilPublique />
       ) : (
         <>
-          <CadreApplication>{afficherPage()}</CadreApplication>
+          <CadreApplication>
+            <div key={`${workspace.activeCompanyId}-${companySwitchCount}`}>{afficherPage()}</div>
+          </CadreApplication>
           <ModalesCreationRapide />
           <SuperpositionsGlobales />
         </>
       )}
+      <ModaleChangementMotDePasseRequis />
       <ModaleDeconnexion />
       <ConteneurNotifications />
     </>

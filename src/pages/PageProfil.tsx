@@ -21,7 +21,9 @@ import {
   Upload,
   UserCheck,
 } from 'lucide-react';
+import { ChampMotDePasse } from '../composants/interface/ChampMotDePasse';
 import { ChampTelephoneInternational } from '../composants/interface/ChampTelephoneInternational';
+import { IndicateurRobustesseMotDePasse } from '../composants/interface/IndicateurRobustesseMotDePasse';
 import {
   AvatarUtilisateur,
   BadgeStatut,
@@ -42,6 +44,7 @@ import {
   normaliserTelephoneE164,
   validerNomUtilisateur,
 } from '../utilitaires/telephone';
+import { evaluerRobustesseMotDePasse } from '../utilitaires/validationMotDePasse';
 
 function decomposerTelephoneInitial(brut?: string): { country: CountryCode; digits: string } {
   const texte = (brut || '').trim();
@@ -121,6 +124,7 @@ export function PageProfil() {
   const [nouveauMotDePasse, setNouveauMotDePasse] = useState('');
   const [confirmationMotDePasse, setConfirmationMotDePasse] = useState('');
   const [erreurMotDePasse, setErreurMotDePasse] = useState<string | null>(null);
+  const [revoquerAutresSessions, setRevoquerAutresSessions] = useState(false);
   const [enregistrementMotDePasse, setEnregistrementMotDePasse] = useState(false);
   const [googleEmailAssocie, setGoogleEmailAssocie] = useState(utilisateur?.googleEmail || utilisateur?.email || '');
   const [traitementImage, setTraitementImage] = useState(false);
@@ -157,6 +161,11 @@ export function PageProfil() {
     setDefiVerifTel(null);
     setCodeOtpProfil('');
     setErreurVerifTel(null);
+    setMotDePasseActuel('');
+    setNouveauMotDePasse('');
+    setConfirmationMotDePasse('');
+    setErreurMotDePasse(null);
+    setRevoquerAutresSessions(false);
   }, [estSuperuserSansDossier, superuserConnecte?.id, utilisateur?.id, entreprise.settings.id]);
 
   const activiteUtilisateur = useMemo(() => {
@@ -170,6 +179,173 @@ export function PageProfil() {
     if (!utilisateur) return 0;
     return entreprise.journalEntries.filter((e) => e.createdBy === utilisateur.name).length;
   }, [entreprise.journalEntries, utilisateur]);
+
+  const compteCibleMdp = estSuperuserSansDossier ? superuserConnecte : utilisateur;
+  const aMotDePasseLocal = estSuperuserSansDossier
+    ? (superuserConnecte?.hasUsablePassword ?? superuserConnecte?.authProvider !== 'google')
+    : (utilisateur?.hasUsablePassword ?? Boolean(utilisateur?.passwordHash));
+  const dateMajMdp = compteCibleMdp?.passwordUpdatedAt;
+
+  const evalMdpProfil = evaluerRobustesseMotDePasse(nouveauMotDePasse, {
+    email: compteCibleMdp?.email,
+    fullName: compteCibleMdp?.name,
+    username: compteCibleMdp?.username,
+  });
+
+  const sauvegarderMotDePasse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErreurMotDePasse(null);
+    if (aMotDePasseLocal && !motDePasseActuel) {
+      setErreurMotDePasse('Saisissez votre mot de passe actuel.');
+      return;
+    }
+    if (!evalMdpProfil.valide) {
+      setErreurMotDePasse(
+        evalMdpProfil.erreurs[0] ||
+          'Choisissez un mot de passe d’au moins 8 caractères qui respecte les critères de sécurité.'
+      );
+      return;
+    }
+    if (nouveauMotDePasse !== confirmationMotDePasse) {
+      setErreurMotDePasse('Les deux mots de passe saisis ne correspondent pas.');
+      return;
+    }
+    setEnregistrementMotDePasse(true);
+    try {
+      const res = await definirMotDePasse({
+        currentPassword: aMotDePasseLocal ? motDePasseActuel : undefined,
+        newPassword: nouveauMotDePasse,
+        revokeOtherSessions: revoquerAutresSessions,
+      });
+      if (!res.ok) {
+        setErreurMotDePasse(res.error || 'Impossible de mettre à jour le mot de passe.');
+        return;
+      }
+      setMotDePasseActuel('');
+      setNouveauMotDePasse('');
+      setConfirmationMotDePasse('');
+      setRevoquerAutresSessions(false);
+    } finally {
+      setEnregistrementMotDePasse(false);
+    }
+  };
+
+  const blocCarteMotDePasse = compteCibleMdp ? (
+    <Carte
+      title={aMotDePasseLocal ? 'Modifier votre mot de passe' : 'Définir un mot de passe'}
+      subtitle={
+        aMotDePasseLocal
+          ? 'Un mot de passe personnel est configuré. Renseignez votre mot de passe actuel pour le modifier.'
+          : compteCibleMdp.authProvider === 'google'
+            ? "Compte créé via Google sans mot de passe local : définissez-en un pour pouvoir aussi vous connecter par courriel."
+            : 'Aucun mot de passe personnel défini : définissez un mot de passe pour sécuriser la connexion locale.'
+      }
+      action={
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded border whitespace-nowrap ${
+              aMotDePasseLocal
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70'
+                : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70'
+            }`}
+          >
+            {aMotDePasseLocal ? 'Mot de passe configuré' : 'À définir'}
+          </span>
+          {dateMajMdp && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Mis à jour le {formaterDateFr(dateMajMdp)}
+            </span>
+          )}
+        </div>
+      }
+    >
+      <form onSubmit={sauvegarderMotDePasse} className="space-y-4">
+        <div className={`grid grid-cols-1 ${aMotDePasseLocal ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
+          {aMotDePasseLocal && (
+            <div>
+              <label htmlFor="profil-mdp-actuel" className="block text-xs font-semibold mb-1">
+                Ancien mot de passe *
+              </label>
+              <ChampMotDePasse
+                id="profil-mdp-actuel"
+                autoComplete="current-password"
+                required
+                value={motDePasseActuel}
+                onChange={(e) => setMotDePasseActuel(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          )}
+          <div>
+            <label htmlFor="profil-mdp" className="block text-xs font-semibold mb-1">
+              Nouveau mot de passe (8+ car.) *
+            </label>
+            <ChampMotDePasse
+              id="profil-mdp"
+              autoComplete="new-password"
+              required
+              minLength={8}
+              value={nouveauMotDePasse}
+              onChange={(e) => setNouveauMotDePasse(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <div>
+            <label htmlFor="profil-mdp-confirm" className="block text-xs font-semibold mb-1">
+              Confirmer le mot de passe *
+            </label>
+            <ChampMotDePasse
+              id="profil-mdp-confirm"
+              autoComplete="new-password"
+              required
+              minLength={8}
+              value={confirmationMotDePasse}
+              onChange={(e) => setConfirmationMotDePasse(e.target.value)}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        </div>
+
+        <IndicateurRobustesseMotDePasse
+          password={nouveauMotDePasse}
+          confirmation={confirmationMotDePasse}
+          email={compteCibleMdp.email}
+          fullName={compteCibleMdp.name}
+          username={compteCibleMdp.username}
+        />
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={revoquerAutresSessions}
+              onChange={(e) => setRevoquerAutresSessions(e.target.checked)}
+              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <span>Déconnecter mes autres sessions actives</span>
+          </label>
+          <BoutonSecondaire
+            type="submit"
+            disabled={enregistrementMotDePasse}
+            className="justify-center py-2"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            {enregistrementMotDePasse
+              ? 'Enregistrement…'
+              : aMotDePasseLocal
+                ? 'Mettre à jour le mot de passe'
+                : 'Définir un mot de passe'}
+          </BoutonSecondaire>
+        </div>
+
+        {erreurMotDePasse && (
+          <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreurMotDePasse}
+          </div>
+        )}
+      </form>
+    </Carte>
+  ) : null;
 
   if (estSuperuserSansDossier && superuserConnecte) {
     const taillePhotoSuKo = estimerTailleDataUrlKo(superuserConnecte.avatarDataUrl);
@@ -340,71 +516,74 @@ export function PageProfil() {
             </div>
           </Carte>
 
-          <Carte
-            className="lg:col-span-8"
-            title="Informations du compte superutilisateur"
-            subtitle="Nom affiché, fonction et présentation"
-          >
-            <form onSubmit={sauvegarderProfilSuperuser} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="lg:col-span-8 space-y-6">
+            <Carte
+              title="Informations du compte superutilisateur"
+              subtitle="Nom affiché, fonction et présentation"
+            >
+              <form onSubmit={sauvegarderProfilSuperuser} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Nom complet
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={nom}
+                      onChange={(e) => setNom(e.target.value)}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Fonction / Titre
+                    </label>
+                    <input
+                      type="text"
+                      value={fonction}
+                      onChange={(e) => setFonction(e.target.value)}
+                      placeholder="Ex: Administrateur général plateforme"
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Nom complet
+                    Courriel associé
                   </label>
                   <input
-                    type="text"
-                    required
-                    value={nom}
-                    onChange={(e) => setNom(e.target.value)}
+                    type="email"
+                    disabled
+                    value={courriel}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 cursor-not-allowed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Biographie / note interne
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={biographie}
+                    onChange={(e) => setBiographie(e.target.value)}
+                    placeholder="Présentation ou note de supervision..."
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Fonction / Titre
-                  </label>
-                  <input
-                    type="text"
-                    value={fonction}
-                    onChange={(e) => setFonction(e.target.value)}
-                    placeholder="Ex: Administrateur général plateforme"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
+
+                <div className="flex justify-end pt-2">
+                  <BoutonPrincipal type="submit">
+                    <Check className="w-4 h-4" /> Enregistrer les modifications
+                  </BoutonPrincipal>
                 </div>
-              </div>
+              </form>
+            </Carte>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Courriel associé
-                </label>
-                <input
-                  type="email"
-                  disabled
-                  value={courriel}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 cursor-not-allowed"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Biographie / note interne
-                </label>
-                <textarea
-                  rows={3}
-                  value={biographie}
-                  onChange={(e) => setBiographie(e.target.value)}
-                  placeholder="Présentation ou note de supervision..."
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-              </div>
-
-              <div className="flex justify-end pt-2">
-                <BoutonPrincipal type="submit">
-                  <Check className="w-4 h-4" /> Enregistrer les modifications
-                </BoutonPrincipal>
-              </div>
-            </form>
-          </Carte>
+            {blocCarteMotDePasse}
+          </div>
         </div>
       </div>
     );
@@ -580,41 +759,6 @@ export function PageProfil() {
       setCodeOtpProfil('');
     } finally {
       setVerifTelEnCours(false);
-    }
-  };
-
-  const aMotDePasseLocal = utilisateur.hasUsablePassword ?? Boolean(utilisateur.passwordHash);
-
-  const sauvegarderMotDePasse = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErreurMotDePasse(null);
-    if (aMotDePasseLocal && !motDePasseActuel) {
-      setErreurMotDePasse('Saisissez votre mot de passe actuel.');
-      return;
-    }
-    if (nouveauMotDePasse.length < 6) {
-      setErreurMotDePasse('Utilisez au moins 6 caractères.');
-      return;
-    }
-    if (nouveauMotDePasse !== confirmationMotDePasse) {
-      setErreurMotDePasse('Les deux mots de passe saisis ne correspondent pas.');
-      return;
-    }
-    setEnregistrementMotDePasse(true);
-    try {
-      const res = await definirMotDePasse({
-        currentPassword: aMotDePasseLocal ? motDePasseActuel : undefined,
-        newPassword: nouveauMotDePasse,
-      });
-      if (!res.ok) {
-        setErreurMotDePasse(res.error || 'Impossible de mettre à jour le mot de passe.');
-        return;
-      }
-      setMotDePasseActuel('');
-      setNouveauMotDePasse('');
-      setConfirmationMotDePasse('');
-    } finally {
-      setEnregistrementMotDePasse(false);
     }
   };
 
@@ -1066,87 +1210,7 @@ export function PageProfil() {
             </div>
           </Carte>
 
-          <Carte
-            title={aMotDePasseLocal ? 'Modifier votre mot de passe local' : 'Définir un mot de passe'}
-            subtitle={
-              aMotDePasseLocal
-                ? 'Un mot de passe personnel est configuré. Renseignez votre mot de passe actuel pour le modifier.'
-                : utilisateur.authProvider === 'google'
-                  ? "Compte créé via Google sans mot de passe local : définissez-en un pour pouvoir aussi vous connecter par courriel."
-                  : 'Aucun mot de passe personnel défini : définissez un mot de passe pour sécuriser la connexion locale.'
-            }
-          >
-            <form onSubmit={sauvegarderMotDePasse} className="space-y-3">
-              <div
-                className={`grid grid-cols-1 ${
-                  aMotDePasseLocal ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
-                } gap-3 items-end`}
-              >
-                {aMotDePasseLocal && (
-                  <div>
-                    <label htmlFor="profil-mdp-actuel" className="block text-xs font-semibold mb-1">
-                      Ancien mot de passe *
-                    </label>
-                    <input
-                      id="profil-mdp-actuel"
-                      type="password"
-                      required
-                      value={motDePasseActuel}
-                      onChange={(e) => setMotDePasseActuel(e.target.value)}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                )}
-                <div>
-                  <label htmlFor="profil-mdp" className="block text-xs font-semibold mb-1">
-                    Nouveau mot de passe (6+ car.) *
-                  </label>
-                  <input
-                    id="profil-mdp"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={nouveauMotDePasse}
-                    onChange={(e) => setNouveauMotDePasse(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="profil-mdp-confirm" className="block text-xs font-semibold mb-1">
-                    Confirmer le mot de passe *
-                  </label>
-                  <input
-                    id="profil-mdp-confirm"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmationMotDePasse}
-                    onChange={(e) => setConfirmationMotDePasse(e.target.value)}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-                <div>
-                  <BoutonSecondaire
-                    type="submit"
-                    disabled={enregistrementMotDePasse}
-                    className="w-full justify-center py-2"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    {enregistrementMotDePasse
-                      ? 'Enregistrement…'
-                      : aMotDePasseLocal
-                        ? 'Mettre à jour'
-                        : 'Définir un mot de passe'}
-                  </BoutonSecondaire>
-                </div>
-              </div>
-              {erreurMotDePasse && (
-                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
-                  {erreurMotDePasse}
-                </div>
-              )}
-            </form>
-          </Carte>
+          {blocCarteMotDePasse}
 
           <Carte
             title="Connexion avec Google (simulation locale)"

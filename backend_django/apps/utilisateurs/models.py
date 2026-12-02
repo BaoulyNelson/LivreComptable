@@ -54,6 +54,8 @@ class Utilisateur(AbstractUser):
     auth_provider = models.CharField(max_length=16, choices=FournisseurAuth.choices, default=FournisseurAuth.LOCAL)
     google_sub = models.CharField(max_length=255, blank=True, default="", db_index=True)
     google_email = models.EmailField(blank=True, default="")
+    password_updated_at = models.DateTimeField(null=True, blank=True)
+    must_change_password = models.BooleanField(default=False)
     last_active_company = models.ForeignKey(Entreprise, null=True, blank=True, on_delete=models.SET_NULL)
 
     USERNAME_FIELD = "email"
@@ -158,6 +160,7 @@ class InvitationUtilisateur(models.Model):
     class Statut(models.TextChoices):
         EN_ATTENTE = "en_attente", "En attente"
         ACCEPTEE = "acceptée", "Acceptée"
+        REFUSEE = "refusée", "Refusée"
         REVOQUEE = "révoquée", "Révoquée"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -172,10 +175,59 @@ class InvitationUtilisateur(models.Model):
     status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.EN_ATTENTE)
     accepted_at = models.DateTimeField(null=True, blank=True)
 
+    def save(self, *args, **kwargs):
+        self.email = (self.email or "").strip().lower()
+        self.code = (self.code or "").strip().upper()
+        self.recipient_name = (self.recipient_name or "").strip()
+        if self.expires_at and timezone.is_naive(self.expires_at):
+            self.expires_at = timezone.make_aware(self.expires_at, timezone.get_current_timezone())
+        super().save(*args, **kwargs)
+
     @classmethod
     def generer_code(cls) -> str:
         return f"INV-{secrets.token_hex(3).upper()}"
 
     def est_expiree(self) -> bool:
-        return timezone.now() > self.expires_at
+        if not self.expires_at:
+            return False
+        exp = self.expires_at
+        if timezone.is_naive(exp):
+            exp = timezone.make_aware(exp, timezone.get_current_timezone())
+        return timezone.now() > exp
+
+
+class DefiReinitialisationMotDePasse(models.Model):
+    """Défi OTP haché pour réinitialisation de mot de passe (e-mail ou SMS)."""
+
+    class Canal(models.TextChoices):
+        EMAIL = "email", "Courriel"
+        SMS = "sms", "SMS"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    utilisateur = models.ForeignKey(
+        Utilisateur,
+        on_delete=models.CASCADE,
+        related_name="defis_reinitialisation_mdp",
+    )
+    challenge_id = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    channel = models.CharField(max_length=12, choices=Canal.choices, default=Canal.EMAIL)
+    destination_masked = models.CharField(max_length=160, blank=True, default="")
+    code_hash = models.CharField(max_length=64)
+    salt = models.CharField(max_length=32)
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+    invalidated_at = models.DateTimeField(null=True, blank=True)
+    attempts_count = models.PositiveSmallIntegerField(default=0)
+    max_attempts = models.PositiveSmallIntegerField(default=5)
+    resend_available_at = models.DateTimeField()
+    request_ip = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Défi de réinitialisation de mot de passe"
+        verbose_name_plural = "Défis de réinitialisation de mot de passe"
+        indexes = [
+            models.Index(fields=["utilisateur", "created_at"]),
+        ]
+
 

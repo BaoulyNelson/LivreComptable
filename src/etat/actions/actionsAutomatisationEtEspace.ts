@@ -11,6 +11,7 @@ import {
   ajouterJournalAuditScelle,
   identifiantSuivantMoteur,
 } from '../../moteur/moteurComptable';
+import { clientApi } from '../../services/clientApi';
 import {
   verifierAccesFonctionnalite,
   verifierLimiteUtilisateurs,
@@ -301,9 +302,20 @@ export function creerActionsAutomatisationEtEspace(
         ),
       }));
 
+      if (etat.isAuthenticated) {
+        void clientApi.creerInvitationServeur({
+          id: invitation.id,
+          code: invitation.code,
+          email: invitation.email,
+          recipientName: invitation.recipientName,
+          role: invitation.role,
+          expiresAt: invitation.expiresAt,
+        });
+      }
+
       etat.afficherNotification({
         title: `Invitation créée (${invitation.code})`,
-        description: `Transmettez ce code à ${nomNet} pour qu'il rejoigne ${entreprise.settings.name} (simulation locale).`,
+        description: `Transmettez ce code à ${nomNet} pour qu'il rejoigne ${entreprise.settings.name}.`,
         variant: 'succes',
       });
       return { ok: true, invitation };
@@ -330,6 +342,9 @@ export function creerActionsAutomatisationEtEspace(
           )
         ),
       }));
+      if (etat.isAuthenticated) {
+        void clientApi.revoquerInvitationServeur(invitationId);
+      }
       etat.afficherNotification({
         title: `Invitation ${cible.code} révoquée`,
         variant: 'info',

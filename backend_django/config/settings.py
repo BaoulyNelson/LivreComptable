@@ -206,6 +206,22 @@ VONAGE_FROM_NAME = os.environ.get("VONAGE_FROM_NAME", "ClairLivre").strip()
 SMS_WEBHOOK_URL = os.environ.get("SMS_WEBHOOK_URL", "").strip()
 SMS_WEBHOOK_BEARER_TOKEN = os.environ.get("SMS_WEBHOOK_BEARER_TOKEN", "").strip()
 
+# Envoi d'e-mails transactionnels (réinitialisation de mot de passe, notifications)
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587") or "587")
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "").strip()
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", default=True)
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", default=False)
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "ClairLivre <noreply@clairlivre.local>").strip()
+EMAIL_BACKEND = os.environ.get(
+    "EMAIL_BACKEND",
+    "django.core.mail.backends.smtp.EmailBackend"
+    if EMAIL_HOST
+    else ("django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend"),
+)
+PASSWORD_RESET_TTL_SECONDS = int(os.environ.get("PASSWORD_RESET_TTL_SECONDS", "900") or "900")
+
 # Forfaits, abonnements & passerelle de paiement (aucun tarif fictif en dur)
 CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS", "0") or "0"))
 CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS", "0") or "0"))
@@ -213,3 +229,19 @@ PAYMENT_GATEWAY = (os.environ.get("PAYMENT_GATEWAY") or "non_configuree").strip(
 PAYMENT_WEBHOOK_SECRET = os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip()
 PAYMENT_CHECKOUT_BASE_URL = os.environ.get("PAYMENT_CHECKOUT_BASE_URL", "").strip()
 ALLOW_DEV_PAYMENT_SIMULATION = _env_bool("ALLOW_DEV_PAYMENT_SIMULATION", default=DEBUG) and not (not DEBUG)
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "console": {"class": "logging.StreamHandler"},
+    },
+    "loggers": {
+        "clairlivre": {
+            "handlers": ["console"],
+            "level": "DEBUG" if DEBUG else "INFO",
+            "propagate": False,
+        },
+    },
+}
+

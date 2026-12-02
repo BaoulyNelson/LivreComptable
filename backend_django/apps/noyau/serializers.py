@@ -3,6 +3,7 @@ from .models import (
     AbonnementEntreprise,
     CentreCout,
     DeclarationTaxe,
+    DemandeContact,
     Entrepot,
     Entreprise,
     Etablissement,
@@ -18,6 +19,13 @@ from .models import (
     TauxChange,
     TauxTaxe,
 )
+
+
+class DemandeContactSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DemandeContact
+        fields = ["id", "name", "email", "sector", "message", "created_at"]
+        read_only_fields = ["id", "created_at"]
 
 
 class PlateformeConfigSerializer(serializers.ModelSerializer):

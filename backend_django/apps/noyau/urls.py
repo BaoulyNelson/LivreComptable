@@ -4,6 +4,7 @@ from .views import (
     CentreCoutViewSet,
     DeclarationTaxeViewSet,
     EntrepotViewSet,
+    EntrepriseActiveView,
     EntrepriseViewSet,
     EspaceSnapshotView,
     EtablissementViewSet,
@@ -20,6 +21,7 @@ from .views import (
 from .views_plateforme_admin import (
     PlateformeAdminApercuView,
     PlateformeAdminEntrepriseAbonnementView,
+    PlateformeAdminMonProfilView,
     PlateformeAdminUtilisateurView,
 )
 
@@ -50,7 +52,13 @@ urlpatterns = [
         PlateformeAdminUtilisateurView.as_view(),
         name="plateforme-admin-utilisateur",
     ),
+    path(
+        "plateforme-admin/mon-profil/",
+        PlateformeAdminMonProfilView.as_view(),
+        name="plateforme-admin-mon-profil",
+    ),
     path("espace/", EspaceSnapshotView.as_view(), name="espace-snapshot"),
     path("espace/reinitialiser/", ReinitialiserEspaceView.as_view(), name="espace-reinitialiser"),
+    path("entreprise-active/", EntrepriseActiveView.as_view(), name="entreprise-active"),
     path("", include(router.urls)),
 ]

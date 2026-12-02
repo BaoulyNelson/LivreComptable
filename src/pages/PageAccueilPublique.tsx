@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import heroBureauImg from '../assets/images/hero_clairlivre_bureau_1795441720252.jpg';
 import { SelecteurForfaitSouscription } from '../composants/abonnement/SelecteurForfaitSouscription';
+import { ChampMotDePasse } from '../composants/interface/ChampMotDePasse';
 import { ChampTelephoneInternational } from '../composants/interface/ChampTelephoneInternational';
 import {
   AvatarUtilisateur,
@@ -34,7 +35,9 @@ import {
   Modale,
   OngletsSegmentes,
 } from '../composants/interface/ComposantsCommuns';
+import { IndicateurRobustesseMotDePasse } from '../composants/interface/IndicateurRobustesseMotDePasse';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
+import { clientApi } from '../services/clientApi';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
 import type {
   CodeDevise,
@@ -50,6 +53,7 @@ import {
   type IdentiteGoogleClient,
 } from '../utilitaires/googleOAuth';
 import { normaliserTelephoneE164, validerNomUtilisateur } from '../utilitaires/telephone';
+import { evaluerRobustesseMotDePasse } from '../utilitaires/validationMotDePasse';
 
 function IconeGoogle({ className = 'w-4 h-4' }: { className?: string }) {
   return (
@@ -160,6 +164,9 @@ export function PageAccueilPublique() {
     renvoyerOtpTelephone,
     annulerDefiOtpTelephone,
     pendingPhoneChallenge,
+    demanderReinitialisationMotDePasse,
+    renvoyerCodeReinitialisationMotDePasse,
+    confirmerReinitialisationMotDePasse,
     inscrireNouvelEspace,
     accepterInvitation,
     connecterAvecGoogle,
@@ -198,6 +205,24 @@ export function PageAccueilPublique() {
   const [connexionEnCours, setConnexionEnCours] = useState(false);
   const [maintenantMs, setMaintenantMs] = useState(() => Date.now());
   const [erreurConnexion, setErreurConnexion] = useState<string | null>(null);
+  const [succesConnexion, setSuccesConnexion] = useState<string | null>(null);
+
+  // Parcours Mot de passe oublié (2 étapes OTP)
+  const [motDePasseOublieOuvert, setMotDePasseOublieOuvert] = useState(false);
+  const [resetIdentifiant, setResetIdentifiant] = useState('');
+  const [resetCanal, setResetCanal] = useState<'auto' | 'email' | 'sms'>('auto');
+  const [resetChallenge, setResetChallenge] = useState<{
+    challengeId: string;
+    channel: 'email' | 'sms';
+    expiresAtMs: number;
+    resendAvailableAtMs: number;
+    message?: string;
+  } | null>(null);
+  const [resetCode, setResetCode] = useState('');
+  const [resetNouveauMdp, setResetNouveauMdp] = useState('');
+  const [resetConfirmMdp, setResetConfirmMdp] = useState('');
+  const [resetEnCours, setResetEnCours] = useState(false);
+  const [resetErreur, setResetErreur] = useState<string | null>(null);
 
   // Onglet 2 : Créer un compte (Inscription + création d'entreprise)
   const [insNom, setInsNom] = useState('');
@@ -259,11 +284,11 @@ export function PageAccueilPublique() {
   }, [chargerPlansPublics]);
 
   useEffect(() => {
-    if (!pendingPhoneChallenge) return;
+    if (!pendingPhoneChallenge && !resetChallenge) return;
     setMaintenantMs(Date.now());
     const id = window.setInterval(() => setMaintenantMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [pendingPhoneChallenge]);
+  }, [pendingPhoneChallenge, resetChallenge]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -318,6 +343,46 @@ export function PageAccueilPublique() {
       ) || null
     );
   }, [invCodeOuEmail, invitationsEnAttenteDisponibles]);
+
+  const [invitationServeurApercu, setInvitationServeurApercu] = useState<{
+    code: string;
+    email: string;
+    recipientName: string;
+    companyName: string;
+    role: TypeRole;
+  } | null>(null);
+
+  useEffect(() => {
+    if (ongletAcces !== 'invitation') return;
+    const cle = invCodeOuEmail.trim();
+    if (cle.length < 4 || correspondanceInvitation) {
+      setInvitationServeurApercu(null);
+      return;
+    }
+    let annule = false;
+    const timer = window.setTimeout(() => {
+      void clientApi.verifierInvitationServeur(cle).then((res) => {
+        if (annule) return;
+        if (res.ok && res.invitation) {
+          setInvitationServeurApercu({
+            code: res.invitation.code,
+            email: res.invitation.email,
+            recipientName: res.invitation.recipientName,
+            companyName: res.invitation.companyName,
+            role: res.invitation.role,
+          });
+        } else {
+          setInvitationServeurApercu(null);
+        }
+      });
+    }, 300);
+    return () => {
+      annule = true;
+      window.clearTimeout(timer);
+    };
+  }, [ongletAcces, invCodeOuEmail, correspondanceInvitation]);
+
+  const invitationReconnue = correspondanceInvitation || invitationServeurApercu;
 
   const superusersActifs = useMemo(
     () => (workspace.platformSuperusers || []).filter((su) => su.isActive),
@@ -680,6 +745,126 @@ export function PageAccueilPublique() {
     }
   };
 
+  const ouvrirMotDePasseOublie = () => {
+    setMotDePasseOublieOuvert(true);
+    setResetErreur(null);
+    setSuccesConnexion(null);
+    setResetChallenge(null);
+    setResetCode('');
+    setResetNouveauMdp('');
+    setResetConfirmMdp('');
+    if (!resetIdentifiant && loginIdentifiant.trim()) {
+      setResetIdentifiant(loginIdentifiant.trim());
+    }
+  };
+
+  const gererDemandeResetMotDePasse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetErreur(null);
+    if (!resetIdentifiant.trim()) {
+      setResetErreur('Saisissez votre adresse courriel, nom d’utilisateur ou numéro.');
+      return;
+    }
+    setResetEnCours(true);
+    try {
+      const res = await demanderReinitialisationMotDePasse({
+        identifier: resetIdentifiant.trim(),
+        channel: resetCanal,
+        countryCode: loginPaysTelephone,
+      });
+      if (!res.ok || !res.challengeId) {
+        setResetErreur(res.error || 'Impossible d’envoyer le code de réinitialisation.');
+        return;
+      }
+      const maintenant = Date.now();
+      const exp = res.expiresInSeconds || 900;
+      const resend = res.resendCooldownSeconds || 60;
+      setResetChallenge({
+        challengeId: res.challengeId,
+        channel: res.channel || 'email',
+        expiresAtMs: maintenant + exp * 1000,
+        resendAvailableAtMs: maintenant + resend * 1000,
+        message: res.message,
+      });
+      setResetCode('');
+    } finally {
+      setResetEnCours(false);
+    }
+  };
+
+  const gererRenvoiCodeReset = async () => {
+    if (!resetChallenge) return;
+    setResetErreur(null);
+    setResetEnCours(true);
+    try {
+      const res = await renvoyerCodeReinitialisationMotDePasse({
+        challengeId: resetChallenge.challengeId,
+      });
+      if (!res.ok || !res.challengeId) {
+        setResetErreur(res.error || 'Impossible de renvoyer le code.');
+        return;
+      }
+      const maintenant = Date.now();
+      const exp = res.expiresInSeconds || 900;
+      const resend = res.resendCooldownSeconds || 60;
+      setResetChallenge({
+        challengeId: res.challengeId,
+        channel: res.channel || resetChallenge.channel,
+        expiresAtMs: maintenant + exp * 1000,
+        resendAvailableAtMs: maintenant + resend * 1000,
+        message: resetChallenge.message,
+      });
+      setResetCode('');
+    } finally {
+      setResetEnCours(false);
+    }
+  };
+
+  const gererConfirmationResetMotDePasse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetChallenge) return;
+    setResetErreur(null);
+    const evalMdp = evaluerRobustesseMotDePasse(resetNouveauMdp, {
+      email: resetIdentifiant.includes('@') ? resetIdentifiant : undefined,
+      username: !resetIdentifiant.includes('@') ? resetIdentifiant : undefined,
+    });
+    if (!evalMdp.valide) {
+      setResetErreur(evalMdp.erreurs[0] || 'Choisissez un mot de passe plus robuste.');
+      return;
+    }
+    if (resetNouveauMdp !== resetConfirmMdp) {
+      setResetErreur('Les deux mots de passe saisis ne correspondent pas.');
+      return;
+    }
+    setResetEnCours(true);
+    try {
+      const res = await confirmerReinitialisationMotDePasse({
+        challengeId: resetChallenge.challengeId,
+        code: resetCode,
+        newPassword: resetNouveauMdp,
+        confirmPassword: resetConfirmMdp,
+      });
+      if (!res.ok) {
+        setResetErreur(res.error || 'Impossible de réinitialiser le mot de passe.');
+        return;
+      }
+      setMotDePasseOublieOuvert(false);
+      setResetChallenge(null);
+      setResetCode('');
+      setResetNouveauMdp('');
+      setResetConfirmMdp('');
+      setLoginMotDePasse('');
+      setLoginTelephoneMotDePasse('');
+      if (resetIdentifiant.trim() && !/^\+?\d[\d\s-]{6,}$/.test(resetIdentifiant.trim())) {
+        setModeConnexion('identifiant');
+        setLoginIdentifiant(resetIdentifiant.trim());
+      }
+      setSuccesConnexion(res.message || 'Mot de passe réinitialisé. Connectez-vous avec votre nouveau mot de passe.');
+    } finally {
+      setResetEnCours(false);
+    }
+  };
+
   const gererSoumissionInscription = async (e: React.FormEvent) => {
     e.preventDefault();
     setErreurInscription(null);
@@ -753,6 +938,15 @@ export function PageAccueilPublique() {
         }
       }
 
+      const evalInsMdp = evaluerRobustesseMotDePasse(insMotDePasse, {
+        email: insCourriel,
+        username: insUsername,
+        fullName: insNom,
+      });
+      if (!evalInsMdp.valide) {
+        setErreurInscription(evalInsMdp.erreurs[0] || 'Choisissez un mot de passe plus robuste (8+ caractères).');
+        return;
+      }
       if (insMotDePasse !== insConfirmation) {
         setErreurInscription('Les deux mots de passe ne correspondent pas.');
         return;
@@ -823,6 +1017,12 @@ export function PageAccueilPublique() {
     : 0;
   const secondesRenvoiOtp = pendingPhoneChallenge
     ? Math.max(0, Math.ceil((pendingPhoneChallenge.resendAvailableAtMs - maintenantMs) / 1000))
+    : 0;
+  const secondesExpirationReset = resetChallenge
+    ? Math.max(0, Math.ceil((resetChallenge.expiresAtMs - maintenantMs) / 1000))
+    : 0;
+  const secondesRenvoiReset = resetChallenge
+    ? Math.max(0, Math.ceil((resetChallenge.resendAvailableAtMs - maintenantMs) / 1000))
     : 0;
   const formaterMinuteSeconde = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -1140,10 +1340,197 @@ export function PageAccueilPublique() {
                   />
                 </div>
 
-                {/* PARCOURS 1 : SE CONNECTER (EMAIL/USERNAME OU TÉLÉPHONE+OTP) + GOOGLE + ACCÈS DÉMO RAPIDE */}
+                {/* PARCOURS 1 : SE CONNECTER (EMAIL/USERNAME OU TÉLÉPHONE+OTP) + MOT DE PASSE OUBLIÉ + GOOGLE + ACCÈS DÉMO RAPIDE */}
                 {ongletAcces === 'connexion' && (
                   <div className="mt-6 space-y-5">
-                    {pendingPhoneChallenge ? (
+                    {motDePasseOublieOuvert ? (
+                      !resetChallenge ? (
+                        <form onSubmit={gererDemandeResetMotDePasse} className="space-y-4">
+                          <div className="p-4 sm:p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-4">
+                            <div className="flex items-start gap-3">
+                              <div className="w-9 h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                <KeyRound className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                  Réinitialiser votre mot de passe
+                                </div>
+                                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                                  Saisissez votre courriel, nom d'utilisateur ou téléphone vérifié pour recevoir un code à
+                                  usage unique.
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div className="sm:col-span-2">
+                                <label htmlFor="reset-identifier" className="block text-xs font-semibold mb-1">
+                                  Courriel, nom d'utilisateur ou téléphone *
+                                </label>
+                                <input
+                                  id="reset-identifier"
+                                  type="text"
+                                  required
+                                  autoFocus
+                                  value={resetIdentifiant}
+                                  onChange={(e) => setResetIdentifiant(e.target.value)}
+                                  placeholder="nom@entreprise.ht ou nadege"
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="reset-canal" className="block text-xs font-semibold mb-1">
+                                  Canal d'envoi
+                                </label>
+                                <select
+                                  id="reset-canal"
+                                  value={resetCanal}
+                                  onChange={(e) => setResetCanal(e.target.value as 'auto' | 'email' | 'sms')}
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                                >
+                                  <option value="auto">Automatique</option>
+                                  <option value="email">Courriel</option>
+                                  <option value="sms">SMS (numéro vérifié)</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            {resetErreur && (
+                              <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                                {resetErreur}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMotDePasseOublieOuvert(false);
+                                  setResetErreur(null);
+                                }}
+                                className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                              >
+                                Retour à la connexion
+                              </button>
+                              <BoutonPrincipal type="submit" disabled={resetEnCours}>
+                                {resetEnCours ? 'Envoi en cours…' : 'Envoyer le code de réinitialisation'}
+                                <ArrowRight className="w-4 h-4" />
+                              </BoutonPrincipal>
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <form onSubmit={gererConfirmationResetMotDePasse} className="space-y-4">
+                          <div className="p-4 sm:p-5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-4">
+                            <div>
+                              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                Vérifiez le code reçu et définissez un nouveau mot de passe
+                              </div>
+                              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                                {resetChallenge.message ||
+                                  `Un code à 6 chiffres a été envoyé par ${resetChallenge.channel === 'sms' ? 'SMS' : 'courriel'}.`}{' '}
+                                <span className="font-mono text-slate-500 dark:text-slate-400">
+                                  ({secondesExpirationReset > 0 ? `valide ${formaterMinuteSeconde(secondesExpirationReset)}` : 'expiré'})
+                                </span>
+                              </p>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                              <div>
+                                <label htmlFor="reset-code" className="block text-xs font-semibold mb-1">
+                                  Code à 6 chiffres *
+                                </label>
+                                <input
+                                  id="reset-code"
+                                  type="text"
+                                  inputMode="numeric"
+                                  autoComplete="one-time-code"
+                                  maxLength={6}
+                                  required
+                                  autoFocus
+                                  value={resetCode}
+                                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                  placeholder="000000"
+                                  className="w-full px-3 py-2 text-sm font-mono tracking-[0.3em] text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="reset-new-password" className="block text-xs font-semibold mb-1">
+                                  Nouveau mot de passe (8+ car.) *
+                                </label>
+                                <ChampMotDePasse
+                                  id="reset-new-password"
+                                  autoComplete="new-password"
+                                  required
+                                  minLength={8}
+                                  value={resetNouveauMdp}
+                                  onChange={(e) => setResetNouveauMdp(e.target.value)}
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="reset-confirm-password" className="block text-xs font-semibold mb-1">
+                                  Confirmer *
+                                </label>
+                                <ChampMotDePasse
+                                  id="reset-confirm-password"
+                                  autoComplete="new-password"
+                                  required
+                                  minLength={8}
+                                  value={resetConfirmMdp}
+                                  onChange={(e) => setResetConfirmMdp(e.target.value)}
+                                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                              </div>
+                            </div>
+
+                            <IndicateurRobustesseMotDePasse
+                              password={resetNouveauMdp}
+                              confirmation={resetConfirmMdp}
+                              email={resetIdentifiant.includes('@') ? resetIdentifiant : undefined}
+                              username={!resetIdentifiant.includes('@') ? resetIdentifiant : undefined}
+                            />
+
+                            {resetErreur && (
+                              <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                                {resetErreur}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <button
+                                  type="button"
+                                  disabled={resetEnCours || secondesRenvoiReset > 0}
+                                  onClick={() => void gererRenvoiCodeReset()}
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  {secondesRenvoiReset > 0 ? `Renvoyer (${secondesRenvoiReset}s)` : 'Renvoyer le code'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResetChallenge(null);
+                                    setResetErreur(null);
+                                  }}
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                                >
+                                  Modifier l'identifiant
+                                </button>
+                              </div>
+                              <BoutonPrincipal
+                                type="submit"
+                                disabled={resetEnCours || resetCode.length !== 6 || secondesExpirationReset <= 0}
+                              >
+                                {resetEnCours ? 'Validation…' : 'Enregistrer le nouveau mot de passe'}
+                                <ArrowRight className="w-4 h-4" />
+                              </BoutonPrincipal>
+                            </div>
+                          </div>
+                        </form>
+                      )
+                    ) : pendingPhoneChallenge ? (
                       <form onSubmit={gererValidationOtpSms} className="space-y-4">
                         <div className="p-4 sm:p-5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 space-y-4">
                           <div className="flex items-start gap-3">
@@ -1320,9 +1707,8 @@ export function PageAccueilPublique() {
                                     <label htmlFor="login-password" className="block text-xs font-semibold mb-1">
                                       Mot de passe *
                                     </label>
-                                    <input
+                                    <ChampMotDePasse
                                       id="login-password"
-                                      type="password"
                                       autoComplete="current-password"
                                       required
                                       minLength={6}
@@ -1333,10 +1719,24 @@ export function PageAccueilPublique() {
                                     />
                                   </div>
                                 </div>
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  Saisissez votre adresse courriel ou votre nom d'utilisateur personnel et votre mot de
-                                  passe.
-                                </p>
+                                {succesConnexion && (
+                                  <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-200">
+                                    {succesConnexion}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span>
+                                    Saisissez votre adresse courriel ou votre nom d'utilisateur personnel et votre mot de
+                                    passe.
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={ouvrirMotDePasseOublie}
+                                    className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                                  >
+                                    Mot de passe oublié ?
+                                  </button>
+                                </div>
                               </>
                             ) : (
                               <div className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-3">
@@ -1427,9 +1827,8 @@ export function PageAccueilPublique() {
                               <label htmlFor="login-phone-password" className="block text-xs font-semibold mb-1">
                                 Mot de passe *
                               </label>
-                              <input
+                              <ChampMotDePasse
                                 id="login-phone-password"
-                                type="password"
                                 autoComplete="current-password"
                                 required
                                 minLength={6}
@@ -1440,10 +1839,19 @@ export function PageAccueilPublique() {
                               />
                             </div>
 
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Un code de confirmation à 6 chiffres sera envoyé par SMS après validation de votre mot de
-                              passe. Le numéro doit être vérifié dans <strong>Mon profil</strong>.
-                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>
+                                Un code de confirmation à 6 chiffres sera envoyé par SMS après validation de votre mot de
+                                passe. Le numéro doit être vérifié dans <strong>Mon profil</strong>.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={ouvrirMotDePasseOublie}
+                                className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
+                              >
+                                Mot de passe oublié ?
+                              </button>
+                            </div>
 
                             {erreurConnexion && (
                               <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
@@ -1756,13 +2164,13 @@ export function PageAccueilPublique() {
                           </div>
                           <div>
                             <label htmlFor="ins-pass" className="block text-xs font-semibold mb-1">
-                              Mot de passe (6+ car.) *
+                              Mot de passe (8+ car.) *
                             </label>
-                            <input
+                            <ChampMotDePasse
                               id="ins-pass"
-                              type="password"
+                              autoComplete="new-password"
                               required
-                              minLength={6}
+                              minLength={8}
                               value={insMotDePasse}
                               onChange={(e) => setInsMotDePasse(e.target.value)}
                               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -1772,14 +2180,23 @@ export function PageAccueilPublique() {
                             <label htmlFor="ins-confirm" className="block text-xs font-semibold mb-1">
                               Confirmer le mot de passe *
                             </label>
-                            <input
+                            <ChampMotDePasse
                               id="ins-confirm"
-                              type="password"
+                              autoComplete="new-password"
                               required
-                              minLength={6}
+                              minLength={8}
                               value={insConfirmation}
                               onChange={(e) => setInsConfirmation(e.target.value)}
                               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <IndicateurRobustesseMotDePasse
+                              password={insMotDePasse}
+                              confirmation={insConfirmation}
+                              email={insCourriel}
+                              username={insUsername}
+                              fullName={insNom}
                             />
                           </div>
                         </>
@@ -1989,14 +2406,14 @@ export function PageAccueilPublique() {
                       />
                     </div>
 
-                    {correspondanceInvitation && (
+                    {invitationReconnue && (
                       <div className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-1">
                         <div className="font-bold text-emerald-900 dark:text-emerald-100">
-                          Invitation reconnue · {correspondanceInvitation.companyName}
+                          Invitation reconnue · {invitationReconnue.companyName}
                         </div>
                         <div className="text-emerald-800 dark:text-emerald-200">
-                          Rôle attribué : <strong>{correspondanceInvitation.role}</strong> · Destinataire prévu :{' '}
-                          {correspondanceInvitation.recipientName}
+                          Rôle attribué : <strong>{invitationReconnue.role}</strong> · Destinataire prévu :{' '}
+                          {invitationReconnue.recipientName}
                         </div>
                       </div>
                     )}
@@ -2059,16 +2476,24 @@ export function PageAccueilPublique() {
                       </div>
                       <div>
                         <label htmlFor="inv-pass" className="block text-xs font-semibold mb-1">
-                          Choisir votre mot de passe (6+ caractères) *
+                          Mot de passe (8+ car. pour nouveau compte) *
                         </label>
-                        <input
+                        <ChampMotDePasse
                           id="inv-pass"
-                          type="password"
+                          autoComplete="new-password"
                           required
                           minLength={6}
                           value={invMotDePasse}
                           onChange={(e) => setInvMotDePasse(e.target.value)}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <IndicateurRobustesseMotDePasse
+                          password={invMotDePasse}
+                          email={invCourriel}
+                          username={invUsername}
+                          fullName={invNom}
                         />
                       </div>
                     </div>
@@ -2095,7 +2520,7 @@ export function PageAccueilPublique() {
                                   flow: 'invite',
                                   invitationCode: invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
                                   defaultEmail: googleMismatchInfo.invitedEmail,
-                                  defaultName: correspondanceInvitation?.recipientName || invNom,
+                                  defaultName: invitationReconnue?.recipientName || invNom,
                                 })
                               }
                               className="font-semibold underline underline-offset-2 cursor-pointer"
@@ -2119,8 +2544,8 @@ export function PageAccueilPublique() {
                             void ouvrirModaleGoogle({
                               flow: 'invite',
                               invitationCode: invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
-                              defaultEmail: correspondanceInvitation?.email || invCourriel,
-                              defaultName: correspondanceInvitation?.recipientName || invNom,
+                              defaultEmail: invitationReconnue?.email || invCourriel,
+                              defaultName: invitationReconnue?.recipientName || invNom,
                             })
                           }
                           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer disabled:opacity-60"

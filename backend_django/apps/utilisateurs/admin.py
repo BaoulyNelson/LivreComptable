@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from .models import (
     CodeVerificationSMS,
+    DefiReinitialisationMotDePasse,
     InvitationUtilisateur,
     JournalLimiteAuth,
     MembreEntreprise,
@@ -55,8 +56,8 @@ class UtilisateurAdmin(UserAdmin):
             },
         ),
         (
-            "Fournisseur OAuth",
-            {"fields": ("auth_provider", "google_sub", "google_email")},
+            "Fournisseur OAuth & Sécurité MDP",
+            {"fields": ("auth_provider", "google_sub", "google_email", "must_change_password", "password_updated_at")},
         ),
         (
             "Permissions plateforme",
@@ -118,3 +119,10 @@ class CodeVerificationSMSAdmin(admin.ModelAdmin):
 class JournalLimiteAuthAdmin(admin.ModelAdmin):
     list_display = ("scope", "key_hash", "created_at")
     list_filter = ("scope",)
+
+
+@admin.register(DefiReinitialisationMotDePasse)
+class DefiReinitialisationMotDePasseAdmin(admin.ModelAdmin):
+    list_display = ("challenge_id", "utilisateur", "channel", "destination_masked", "attempts_count", "expires_at", "used_at")
+    list_filter = ("channel",)
+    readonly_fields = ("id", "challenge_id", "code_hash", "salt", "created_at")

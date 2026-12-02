@@ -4,6 +4,7 @@
 
 import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
 import type { JournalAudit, RouteApplication } from '../../types/comptabilite';
+import { analyserNavigationUrl } from '../../utilitaires/permissionsRoutes';
 import type { EtatMagasinApplication } from '../typesMagasin';
 
 export function construireAudit(
@@ -38,26 +39,5 @@ export function synchroniserClasseModeSombre(modeSombre: boolean): void {
 
 export function obtenirRouteInitialeDepuisHash(): RouteApplication {
   if (typeof window === 'undefined') return 'tableau-de-bord';
-  const hash = window.location.hash.replace(/^#\/?/, '') as RouteApplication;
-  const routesValides: RouteApplication[] = [
-    'tableau-de-bord',
-    'banque',
-    'ventes',
-    'depenses',
-    'comptabilite',
-    'multi-devises',
-    'taxes',
-    'paie',
-    'projets',
-    'rapports',
-    'automatisation',
-    'documents',
-    'integrations',
-    'espace-comptable',
-    'profil',
-    'utilisateurs',
-    'parametres',
-    'aide',
-  ];
-  return routesValides.includes(hash) ? hash : 'tableau-de-bord';
+  return analyserNavigationUrl().route;
 }

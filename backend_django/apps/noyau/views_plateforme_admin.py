@@ -325,3 +325,40 @@ class PlateformeAdminUtilisateurView(APIView):
             cible.save(update_fields=champs_maj)
 
         return Response({"ok": True, "user": _serialiser_utilisateur_plateforme(cible)})
+
+
+class PlateformeAdminMonProfilView(APIView):
+    """Permet au superutilisateur plateforme de mettre à jour son propre nom/profil."""
+
+    permission_classes = [EstSuperutilisateurPlateforme]
+
+    def patch(self, request):
+        body = request.data if isinstance(request.data, dict) else {}
+        utilisateur = request.user
+        nom = body.get("name") if "name" in body else body.get("fullName")
+        if nom is not None:
+            nom_propre = str(nom or "").strip()
+            if not nom_propre:
+                return Response(
+                    {"detail": "Le nom complet ne peut pas être vide."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            utilisateur.full_name = nom_propre[:120]
+            utilisateur.save(update_fields=["full_name"])
+
+        return Response(
+            {
+                "ok": True,
+                "superuser": {
+                    "id": str(utilisateur.id),
+                    "name": utilisateur.full_name or utilisateur.email,
+                    "email": utilisateur.email,
+                    "username": utilisateur.username,
+                    "isSuperuser": bool(utilisateur.is_superuser),
+                    "isStaff": bool(utilisateur.is_staff),
+                    "avatarDataUrl": body.get("avatarDataUrl") if isinstance(body.get("avatarDataUrl"), str) else None,
+                    "jobTitle": body.get("jobTitle") if isinstance(body.get("jobTitle"), str) else None,
+                    "bio": body.get("bio") if isinstance(body.get("bio"), str) else None,
+                },
+            }
+        )

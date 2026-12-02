@@ -41,6 +41,8 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "google_sub",
             "google_email",
             "has_usable_password",
+            "password_updated_at",
+            "must_change_password",
             "is_staff",
             "is_superuser",
             "last_active_company",
@@ -52,6 +54,8 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "phone_verified_at",
             "google_sub",
             "has_usable_password",
+            "password_updated_at",
+            "must_change_password",
             "is_staff",
             "is_superuser",
             "last_login",
@@ -128,10 +132,19 @@ class MembreEntrepriseSerializer(serializers.ModelSerializer):
 
 
 class InvitationSerializer(serializers.ModelSerializer):
+    code = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    expires_at = serializers.DateTimeField(required=False)
+
     class Meta:
         model = InvitationUtilisateur
         fields = "__all__"
-        read_only_fields = ["id", "entreprise", "code", "invited_by_name", "created_at", "status", "accepted_at"]
+        read_only_fields = ["id", "entreprise", "invited_by_name", "created_at", "status", "accepted_at"]
+
+    def validate_email(self, value: str) -> str:
+        return (value or "").strip().lower()
+
+    def validate_code(self, value: str) -> str:
+        return (value or "").strip().upper()
 
 
 class InscriptionEspaceSerializer(serializers.Serializer):
@@ -238,22 +251,56 @@ class ProfilTelephoneVerifierOtpSerializer(VerifierOtpTelephoneSerializer):
     pass
 
 
+class VerifierInvitationSerializer(serializers.Serializer):
+    code_or_email = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    codeOrEmail = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+
+    def validate(self, attrs: dict) -> dict:
+        cle = (attrs.get("code_or_email") or attrs.get("codeOrEmail") or "").strip()
+        if not cle:
+            raise serializers.ValidationError({"code_or_email": "Le code d'invitation ou courriel est requis."})
+        attrs["code_or_email"] = cle
+        return attrs
+
+
+class RepondreInvitationSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["accepter", "refuser"])
+
+
 class AccepterInvitationSerializer(serializers.Serializer):
-    code_or_email = serializers.CharField(max_length=160)
-    full_name = serializers.CharField(max_length=160)
+    code_or_email = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    codeOrEmail = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    full_name = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    fullName = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     email = serializers.EmailField()
     username = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
     countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
-    password = serializers.CharField(min_length=8, write_only=True)
-    two_factor_enabled = serializers.BooleanField(default=False)
+    password = serializers.CharField(min_length=6, write_only=True)
+    two_factor_enabled = serializers.BooleanField(required=False, default=False)
+    twoFactorEnabled = serializers.BooleanField(required=False, default=False)
+
+    def validate_email(self, value: str) -> str:
+        return (value or "").strip().lower()
 
     def validate_username(self, value: str) -> str:
         val = (value or "").strip()
         if not val:
             return ""
         return valider_format_username(val)
+
+    def validate(self, attrs: dict) -> dict:
+        cle = (attrs.get("code_or_email") or attrs.get("codeOrEmail") or "").strip()
+        if not cle:
+            raise serializers.ValidationError({"code_or_email": "Le code d'invitation ou courriel est requis."})
+        nom = (attrs.get("full_name") or attrs.get("fullName") or "").strip()
+        if not nom:
+            raise serializers.ValidationError({"full_name": "Votre nom complet est obligatoire."})
+        attrs["code_or_email"] = cle
+        attrs["full_name"] = nom
+        attrs["two_factor_enabled"] = bool(attrs.get("two_factor_enabled") or attrs.get("twoFactorEnabled"))
+        return attrs
 
 
 class GoogleAuthSerializer(serializers.Serializer):
@@ -302,4 +349,133 @@ class GoogleAuthSerializer(serializers.Serializer):
 
 class DefinirMotDePasseSerializer(serializers.Serializer):
     current_password = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
-    new_password = serializers.CharField(min_length=8, write_only=True)
+    currentPassword = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    new_password = serializers.CharField(min_length=8, required=False, allow_blank=True, default="", write_only=True)
+    newPassword = serializers.CharField(min_length=8, required=False, allow_blank=True, default="", write_only=True)
+    revoke_other_sessions = serializers.BooleanField(required=False, default=False)
+    revokeOtherSessions = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs: dict) -> dict:
+        curr = attrs.get("current_password") or attrs.get("currentPassword") or ""
+        new_pwd = attrs.get("new_password") or attrs.get("newPassword") or ""
+        if len(new_pwd) < 8:
+            raise serializers.ValidationError({"new_password": "Le nouveau mot de passe doit contenir au moins 8 caractères."})
+        attrs["current_password"] = curr
+        attrs["new_password"] = new_pwd
+        attrs["revoke_other_sessions"] = bool(attrs.get("revoke_other_sessions") or attrs.get("revokeOtherSessions"))
+        return attrs
+
+
+class DemanderReinitialisationMotDePasseSerializer(serializers.Serializer):
+    identifier = serializers.CharField(max_length=160)
+    channel = serializers.ChoiceField(choices=["auto", "email", "sms"], required=False, default="auto")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+
+    def validate(self, attrs: dict) -> dict:
+        attrs["identifier"] = (attrs.get("identifier") or "").strip()
+        if not attrs["identifier"]:
+            raise serializers.ValidationError({"identifier": "Veuillez saisir votre e-mail, identifiant ou téléphone."})
+        attrs["country_code"] = (attrs.get("countryCode") or attrs.get("country_code") or "HT").strip().upper()
+        return attrs
+
+
+class RenvoyerReinitialisationMotDePasseSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField(required=False)
+    challengeId = serializers.UUIDField(required=False)
+
+    def validate(self, attrs: dict) -> dict:
+        cid = attrs.get("challenge_id") or attrs.get("challengeId")
+        if not cid:
+            raise serializers.ValidationError({"challenge_id": "Identifiant de réinitialisation manquant."})
+        attrs["challenge_id"] = str(cid)
+        return attrs
+
+
+class ConfirmerReinitialisationMotDePasseSerializer(serializers.Serializer):
+    challenge_id = serializers.UUIDField(required=False)
+    challengeId = serializers.UUIDField(required=False)
+    code = serializers.CharField(max_length=12)
+    new_password = serializers.CharField(min_length=8, required=False, allow_blank=True, default="", write_only=True)
+    newPassword = serializers.CharField(min_length=8, required=False, allow_blank=True, default="", write_only=True)
+    confirm_password = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    confirmPassword = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+
+    def validate(self, attrs: dict) -> dict:
+        cid = attrs.get("challenge_id") or attrs.get("challengeId")
+        if not cid:
+            raise serializers.ValidationError({"challenge_id": "Identifiant de réinitialisation manquant."})
+        new_pwd = attrs.get("new_password") or attrs.get("newPassword") or ""
+        confirm_pwd = attrs.get("confirm_password") or attrs.get("confirmPassword") or ""
+        if len(new_pwd) < 8:
+            raise serializers.ValidationError({"new_password": "Le nouveau mot de passe doit contenir au moins 8 caractères."})
+        if confirm_pwd and new_pwd != confirm_pwd:
+            raise serializers.ValidationError({"confirm_password": "Les deux mots de passe ne correspondent pas."})
+        attrs["challenge_id"] = str(cid)
+        attrs["new_password"] = new_pwd
+        return attrs
+
+
+class AdminReinitialiserMotDePasseMembreSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=["temp_password", "send_reset"], default="temp_password")
+    temporary_password = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    temporaryPassword = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    must_change_password = serializers.BooleanField(required=False, default=True)
+    mustChangePassword = serializers.BooleanField(required=False, default=True)
+    revoke_sessions = serializers.BooleanField(required=False, default=True)
+    revokeSessions = serializers.BooleanField(required=False, default=True)
+    channel = serializers.ChoiceField(choices=["auto", "email", "sms"], required=False, default="auto")
+
+    def validate(self, attrs: dict) -> dict:
+        temp_pwd = attrs.get("temporary_password") or attrs.get("temporaryPassword") or ""
+        if attrs.get("mode") == "temp_password" and len(temp_pwd) < 8:
+            raise serializers.ValidationError(
+                {"temporary_password": "Le mot de passe temporaire doit contenir au moins 8 caractères."}
+            )
+        attrs["temporary_password"] = temp_pwd
+        attrs["must_change_password"] = bool(
+            attrs.get("must_change_password") if "must_change_password" in self.initial_data else attrs.get("mustChangePassword", True)
+        )
+        attrs["revoke_sessions"] = bool(
+            attrs.get("revoke_sessions") if "revoke_sessions" in self.initial_data else attrs.get("revokeSessions", True)
+        )
+        return attrs
+
+
+class AdminCreerMembreDirectSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    fullName = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    name = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
+    email = serializers.EmailField()
+    username = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
+    role = serializers.ChoiceField(choices=MembreEntreprise.Role.choices, default=MembreEntreprise.Role.COMPTABLE)
+    temporary_password = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    temporaryPassword = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
+    must_change_password = serializers.BooleanField(required=False, default=True)
+    mustChangePassword = serializers.BooleanField(required=False, default=True)
+
+    def validate_email(self, value: str) -> str:
+        return (value or "").strip().lower()
+
+    def validate_username(self, value: str) -> str:
+        val = (value or "").strip()
+        if not val:
+            return ""
+        return valider_format_username(val)
+
+    def validate(self, attrs: dict) -> dict:
+        nom = (attrs.get("full_name") or attrs.get("fullName") or attrs.get("name") or "").strip()
+        if not nom:
+            raise serializers.ValidationError({"full_name": "Le nom complet est obligatoire."})
+        temp_pwd = attrs.get("temporary_password") or attrs.get("temporaryPassword") or ""
+        if len(temp_pwd) < 8:
+            raise serializers.ValidationError(
+                {"temporary_password": "Définissez un mot de passe initial d'au moins 8 caractères."}
+            )
+        attrs["full_name"] = nom
+        attrs["temporary_password"] = temp_pwd
+        attrs["must_change_password"] = bool(
+            attrs.get("must_change_password") if "must_change_password" in self.initial_data else attrs.get("mustChangePassword", True)
+        )
+        return attrs
+

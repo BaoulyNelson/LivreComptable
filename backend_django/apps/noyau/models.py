@@ -52,6 +52,17 @@ class EspaceSnapshot(models.Model):
         verbose_name_plural = "Instantanés espace ClairLivre"
 
 
+class DemandeContact(models.Model):
+    name = models.CharField(max_length=160)
+    email = models.EmailField()
+    sector = models.CharField(max_length=80)
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
 class Entreprise(models.Model):
     """Dossier entreprise isolé (ParametresEntreprise)."""
 

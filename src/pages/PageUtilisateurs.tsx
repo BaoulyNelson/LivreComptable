@@ -10,13 +10,18 @@ import {
   Download,
   FileUp,
   KeyRound,
+  Lock,
   MailPlus,
+  Send,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Upload,
+  UserPlus,
   XCircle,
 } from 'lucide-react';
+import { ChampMotDePasse } from '../composants/interface/ChampMotDePasse';
 import {
   AvatarUtilisateur,
   BadgeStatut,
@@ -24,9 +29,11 @@ import {
   BoutonSecondaire,
   Carte,
   EntetePage,
+  Modale,
   OngletsSegmentes,
   TableauDonnees,
 } from '../composants/interface/ComposantsCommuns';
+import { IndicateurRobustesseMotDePasse } from '../composants/interface/IndicateurRobustesseMotDePasse';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import {
   identifiantSuivantMoteur,
@@ -38,7 +45,7 @@ import {
   serviceDonnees,
   VERSION_SCHEMA_ACTUELLE,
 } from '../services/serviceDonnees';
-import type { TypeRole } from '../types/comptabilite';
+import type { CompteUtilisateur, TypeRole } from '../types/comptabilite';
 import {
   analyserTableurImporte,
   exporterVersCsv,
@@ -46,6 +53,10 @@ import {
   telechargerBlob,
 } from '../utilitaires/exportations';
 import { formaterDateFr, formaterMontant } from '../utilitaires/monnaie';
+import {
+  evaluerRobustesseMotDePasse,
+  genererMotDePasseSecurise,
+} from '../utilitaires/validationMotDePasse';
 
 const LISTE_ROLES: TypeRole[] = [
   'Propriétaire',
@@ -65,10 +76,13 @@ export function PageUtilisateurs() {
     obtenirEntrepriseActive,
     currentUserId,
     currentUserRole,
+    isSuperuser,
     definirRoleUtilisateurActuel,
     changerUtilisateurConnecte,
     definirRoute,
     enregistrerCompteUtilisateur,
+    creerMembreDirectServeur,
+    reinitialiserMotDePasseMembre,
     creerInvitationUtilisateur,
     revoquerInvitationUtilisateur,
     enregistrerClient,
@@ -82,10 +96,50 @@ export function PageUtilisateurs() {
   const [modeAjout, setModeAjout] = useState<'inviter' | 'direct'>('inviter');
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newUsername, setNewUsername] = useState('');
   const [newRole, setNewRole] = useState<TypeRole>('Comptable');
+  const [newTempPassword, setNewTempPassword] = useState('');
+  const [newMustChangePassword, setNewMustChangePassword] = useState(true);
+  const [creationDirecteEnCours, setCreationDirecteEnCours] = useState(false);
+  const [erreurCreationDirecte, setErreurCreationDirecte] = useState<string | null>(null);
+  const [dernierMdpTempCree, setDernierMdpTempCree] = useState<{
+    name: string;
+    email: string;
+    password: string;
+  } | null>(null);
   const [dernierCodeInvite, setDernierCodeInvite] = useState<string | null>(null);
   const [codeCopieId, setCodeCopieId] = useState<string | null>(null);
   const [tamperReport, setTamperReport] = useState<ReturnType<typeof verifierReconciliationCroisee> | null>(null);
+
+  // Modale gestion mot de passe membre
+  const [membreModaleMdp, setMembreModaleMdp] = useState<CompteUtilisateur | null>(null);
+  const [modeReinitMembre, setModeReinitMembre] = useState<'temp_password' | 'send_reset'>('temp_password');
+  const [mdpTempMembre, setMdpTempMembre] = useState('');
+  const [exigerChangementMembre, setExigerChangementMembre] = useState(true);
+  const [revoquerSessionsMembre, setRevoquerSessionsMembre] = useState(true);
+  const [canalReinitMembre, setCanalReinitMembre] = useState<'auto' | 'email' | 'sms'>('auto');
+  const [reinitEnCours, setReinitEnCours] = useState(false);
+  const [erreurReinitMembre, setErreurReinitMembre] = useState<string | null>(null);
+  const [confirmationMdpTempMembre, setConfirmationMdpTempMembre] = useState<{
+    name: string;
+    email: string;
+    password: string;
+  } | null>(null);
+
+  const peutGererMdpEquipe =
+    isSuperuser || currentUserRole === 'Propriétaire' || currentUserRole === 'Administrateur';
+
+  const estCibleMdpAutorisee = (u: CompteUtilisateur) =>
+    peutGererMdpEquipe &&
+    (!u.isSuperuser || isSuperuser) &&
+    (u.role !== 'Propriétaire' || currentUserRole === 'Propriétaire' || isSuperuser);
+
+  const fermerModaleMdpMembre = () => {
+    setMembreModaleMdp(null);
+    setMdpTempMembre('');
+    setErreurReinitMembre(null);
+    setConfirmationMdpTempMembre(null);
+  };
 
   const integrityReport = verifierReconciliationCroisee(company);
   const quotaInfo = obtenirInfoQuotaStockage(workspace);
@@ -472,7 +526,10 @@ export function PageUtilisateurs() {
             <div className="mb-3 grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/70 text-xs">
               <button
                 type="button"
-                onClick={() => setModeAjout('inviter')}
+                onClick={() => {
+                  setModeAjout('inviter');
+                  setErreurCreationDirecte(null);
+                }}
                 className={`py-1.5 px-2 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   modeAjout === 'inviter'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
@@ -483,7 +540,10 @@ export function PageUtilisateurs() {
               </button>
               <button
                 type="button"
-                onClick={() => setModeAjout('direct')}
+                onClick={() => {
+                  setModeAjout('direct');
+                  setErreurCreationDirecte(null);
+                }}
                 className={`py-1.5 px-2 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   modeAjout === 'direct'
                     ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
@@ -495,8 +555,9 @@ export function PageUtilisateurs() {
             </div>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
+                setErreurCreationDirecte(null);
                 if (!newName.trim() || !newEmail.trim()) return;
                 if (modeAjout === 'inviter') {
                   const res = creerInvitationUtilisateur({
@@ -510,17 +571,49 @@ export function PageUtilisateurs() {
                     setNewEmail('');
                   }
                 } else {
-                  enregistrerCompteUtilisateur({
-                    id: identifiantSuivantMoteur('usr'),
-                    name: newName.trim(),
-                    email: newEmail.trim(),
-                    role: newRole,
-                    twoFactorEnabled: false,
-                    lastLoginAt: new Date().toISOString(),
-                    isActive: true,
+                  const evalMdp = evaluerRobustesseMotDePasse(newTempPassword, {
+                    email: newEmail,
+                    fullName: newName,
+                    username: newUsername,
                   });
-                  setNewName('');
-                  setNewEmail('');
+                  if (!evalMdp.valide) {
+                    setErreurCreationDirecte(
+                      evalMdp.erreurs[0] ||
+                        'Choisissez un mot de passe temporaire d’au moins 8 caractères qui respecte les critères de sécurité.'
+                    );
+                    return;
+                  }
+                  setCreationDirecteEnCours(true);
+                  setDernierMdpTempCree(null);
+                  try {
+                    const mdpSoumis = newTempPassword;
+                    const nomSoumis = newName.trim();
+                    const emailSoumis = newEmail.trim();
+                    const res = await creerMembreDirectServeur({
+                      fullName: nomSoumis,
+                      email: emailSoumis,
+                      username: newUsername.trim() || undefined,
+                      role: newRole,
+                      temporaryPassword: mdpSoumis,
+                      mustChangePassword: newMustChangePassword,
+                    });
+                    if (!res.ok) {
+                      setErreurCreationDirecte(res.error || 'Impossible de créer ce membre.');
+                      return;
+                    }
+                    setDernierMdpTempCree({
+                      name: nomSoumis,
+                      email: emailSoumis,
+                      password: mdpSoumis,
+                    });
+                    setNewName('');
+                    setNewEmail('');
+                    setNewUsername('');
+                    setNewTempPassword('');
+                    setNewMustChangePassword(true);
+                  } finally {
+                    setCreationDirecteEnCours(false);
+                  }
                 }
               }}
               className="space-y-3 text-xs"
@@ -546,6 +639,17 @@ export function PageUtilisateurs() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
+              {modeAjout === 'direct' && (
+                <div>
+                  <label className="block font-semibold mb-1">Nom d'utilisateur (optionnel)</label>
+                  <input
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder="Ex : jbaptiste"
+                    className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block font-semibold mb-1">Rôle attribué</label>
                 <select
@@ -560,13 +664,68 @@ export function PageUtilisateurs() {
                   ))}
                 </select>
               </div>
-              <BoutonPrincipal type="submit" className="w-full">
+              {modeAjout === 'direct' && (
+                <div className="space-y-2.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label htmlFor="direct-temp-mdp" className="font-semibold">
+                        Mot de passe temporaire initial (8+ car.) *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setNewTempPassword(genererMotDePasseSecurise())}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" /> Générer
+                      </button>
+                    </div>
+                    <ChampMotDePasse
+                      id="direct-temp-mdp"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      value={newTempPassword}
+                      onChange={(e) => setNewTempPassword(e.target.value)}
+                      placeholder="Mot de passe initial sécurisé"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+
+                  <IndicateurRobustesseMotDePasse
+                    password={newTempPassword}
+                    email={newEmail}
+                    fullName={newName}
+                    username={newUsername}
+                  />
+
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={newMustChangePassword}
+                      onChange={(e) => setNewMustChangePassword(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Exiger un changement à la prochaine connexion</span>
+                  </label>
+                </div>
+              )}
+
+              {erreurCreationDirecte && modeAjout === 'direct' && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
+                  {erreurCreationDirecte}
+                </div>
+              )}
+
+              <BoutonPrincipal type="submit" disabled={creationDirecteEnCours} className="w-full">
                 {modeAjout === 'inviter' ? (
                   <>
                     <MailPlus className="w-3.5 h-3.5" /> Générer l'invitation
                   </>
                 ) : (
-                  "Créer l'accès directement"
+                  <>
+                    <UserPlus className="w-3.5 h-3.5" />
+                    {creationDirecteEnCours ? 'Création…' : "Créer l'accès directement"}
+                  </>
                 )}
               </BoutonPrincipal>
             </form>
@@ -574,7 +733,7 @@ export function PageUtilisateurs() {
             {modeAjout === 'inviter' && dernierCodeInvite && (
               <div className="mt-4 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-2">
                 <div className="font-semibold text-emerald-900 dark:text-emerald-100">
-                  Code prêt à partager (simulation locale)
+                  Code d'invitation prêt à partager
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
@@ -596,6 +755,43 @@ export function PageUtilisateurs() {
                 <p className="text-[11px] text-emerald-800 dark:text-emerald-200">
                   Le destinataire pourra utiliser ce code sur l'accueil public dans l'onglet « Rejoindre sur invitation ».
                 </p>
+              </div>
+            )}
+
+            {modeAjout === 'direct' && dernierMdpTempCree && (
+              <div className="mt-4 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-100">
+                    Accès créé pour {dernierMdpTempCree.name}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDernierMdpTempCree(null)}
+                    className="text-[11px] text-slate-500 hover:underline cursor-pointer"
+                  >
+                    Masquer
+                  </button>
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Transmettez ce mot de passe temporaire une seule fois ({dernierMdpTempCree.email}) :
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-slate-900 dark:text-slate-100 break-all">
+                    {dernierMdpTempCree.password}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(dernierMdpTempCree.password);
+                      setCodeCopieId('direct-temp');
+                      setTimeout(() => setCodeCopieId(null), 2000);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold shrink-0 cursor-pointer"
+                  >
+                    {codeCopieId === 'direct-temp' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {codeCopieId === 'direct-temp' ? 'Copié' : 'Copier'}
+                  </button>
+                </div>
               </div>
             )}
           </Carte>
@@ -635,19 +831,39 @@ export function PageUtilisateurs() {
                 { key: 'st', header: 'Statut', render: (u) => <BadgeStatut status={u.isActive ? 'actif' : 'brouillon'} /> },
                 {
                   key: 'profil',
-                  header: 'Session & profil',
+                  header: 'Session & accès',
                   align: 'right',
                   render: (u) => (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        changerUtilisateurConnecte(u.id);
-                        definirRoute('profil');
-                      }}
-                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {u.id === currentUserId ? 'Mon profil' : 'Ouvrir profil'}
-                    </button>
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      {estCibleMdpAutorisee(u) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMembreModaleMdp(u);
+                            setModeReinitMembre('temp_password');
+                            setMdpTempMembre('');
+                            setExigerChangementMembre(true);
+                            setRevoquerSessionsMembre(true);
+                            setCanalReinitMembre('auto');
+                            setErreurReinitMembre(null);
+                            setConfirmationMdpTempMembre(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3" /> Mot de passe
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          changerUtilisateurConnecte(u.id);
+                          definirRoute('profil');
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {u.id === currentUserId ? 'Mon profil' : 'Ouvrir profil'}
+                      </button>
+                    </div>
                   ),
                 },
               ]}
@@ -889,6 +1105,278 @@ export function PageUtilisateurs() {
           </div>
         </div>
       )}
+      <Modale
+        open={Boolean(membreModaleMdp)}
+        onClose={fermerModaleMdpMembre}
+        title={membreModaleMdp ? `Gestion du mot de passe — ${membreModaleMdp.name}` : 'Gestion du mot de passe'}
+        subtitle={membreModaleMdp ? `${membreModaleMdp.email} · ${membreModaleMdp.role}` : undefined}
+        maxWidthClass="max-w-lg"
+      >
+        {membreModaleMdp && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/70">
+              <button
+                type="button"
+                onClick={() => {
+                  setModeReinitMembre('temp_password');
+                  setErreurReinitMembre(null);
+                  setConfirmationMdpTempMembre(null);
+                }}
+                className={`py-1.5 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                  modeReinitMembre === 'temp_password'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Mot de passe temporaire
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModeReinitMembre('send_reset');
+                  setErreurReinitMembre(null);
+                  setConfirmationMdpTempMembre(null);
+                }}
+                className={`py-1.5 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                  modeReinitMembre === 'send_reset'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Envoyer un code OTP
+              </button>
+            </div>
+
+            {modeReinitMembre === 'temp_password' ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setErreurReinitMembre(null);
+                  const evalMdp = evaluerRobustesseMotDePasse(mdpTempMembre, {
+                    email: membreModaleMdp.email,
+                    fullName: membreModaleMdp.name,
+                    username: membreModaleMdp.username,
+                  });
+                  if (!evalMdp.valide) {
+                    setErreurReinitMembre(
+                      evalMdp.erreurs[0] ||
+                        'Choisissez un mot de passe temporaire d’au moins 8 caractères qui respecte les critères de sécurité.'
+                    );
+                    return;
+                  }
+                  setReinitEnCours(true);
+                  try {
+                    const mdpSoumis = mdpTempMembre;
+                    const res = await reinitialiserMotDePasseMembre(membreModaleMdp.id, {
+                      mode: 'temp_password',
+                      temporaryPassword: mdpSoumis,
+                      mustChangePassword: exigerChangementMembre,
+                      revokeSessions: revoquerSessionsMembre,
+                    });
+                    if (!res.ok) {
+                      setErreurReinitMembre(res.error || 'Impossible de réinitialiser le mot de passe.');
+                      return;
+                    }
+                    setConfirmationMdpTempMembre({
+                      name: membreModaleMdp.name,
+                      email: membreModaleMdp.email,
+                      password: mdpSoumis,
+                    });
+                    setMdpTempMembre('');
+                  } finally {
+                    setReinitEnCours(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="membre-mdp-temp" className="font-semibold">
+                      Nouveau mot de passe temporaire (8+ car.) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setMdpTempMembre(genererMotDePasseSecurise())}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" /> Générer
+                    </button>
+                  </div>
+                  <ChampMotDePasse
+                    id="membre-mdp-temp"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={mdpTempMembre}
+                    onChange={(e) => setMdpTempMembre(e.target.value)}
+                    placeholder="Saisissez ou générez un mot de passe"
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+
+                <IndicateurRobustesseMotDePasse
+                  password={mdpTempMembre}
+                  email={membreModaleMdp.email}
+                  fullName={membreModaleMdp.name}
+                  username={membreModaleMdp.username}
+                />
+
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exigerChangementMembre}
+                      onChange={(e) => setExigerChangementMembre(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Exiger un changement à la prochaine connexion</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={revoquerSessionsMembre}
+                      onChange={(e) => setRevoquerSessionsMembre(e.target.checked)}
+                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Révoquer ses sessions actives</span>
+                  </label>
+                </div>
+
+                {erreurReinitMembre && (
+                  <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
+                    {erreurReinitMembre}
+                  </div>
+                )}
+
+                {confirmationMdpTempMembre && (
+                  <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-2">
+                    <div className="font-semibold text-emerald-900 dark:text-emerald-100">
+                      Mot de passe temporaire enregistré pour {confirmationMdpTempMembre.name}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Communiquez ce mot de passe de manière sécurisée (affiché une seule fois) :
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100 break-all">
+                        {confirmationMdpTempMembre.password}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(confirmationMdpTempMembre.password);
+                          setCodeCopieId('modal-temp');
+                          setTimeout(() => setCodeCopieId(null), 2000);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold shrink-0 cursor-pointer"
+                      >
+                        {codeCopieId === 'modal-temp' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {codeCopieId === 'modal-temp' ? 'Copié' : 'Copier'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <BoutonSecondaire type="button" onClick={fermerModaleMdpMembre}>
+                    Fermer
+                  </BoutonSecondaire>
+                  <BoutonPrincipal type="submit" disabled={reinitEnCours}>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {reinitEnCours ? 'Application…' : 'Appliquer le mot de passe'}
+                  </BoutonPrincipal>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setErreurReinitMembre(null);
+                  setReinitEnCours(true);
+                  try {
+                    const res = await reinitialiserMotDePasseMembre(membreModaleMdp.id, {
+                      mode: 'send_reset',
+                      channel: canalReinitMembre,
+                    });
+                    if (!res.ok) {
+                      setErreurReinitMembre(res.error || "Impossible d'envoyer le code de réinitialisation.");
+                      return;
+                    }
+                    fermerModaleMdpMembre();
+                  } finally {
+                    setReinitEnCours(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Un code de réinitialisation à usage unique (valide 15 minutes) sera envoyé au membre afin qu'il définisse
+                  lui-même un nouveau mot de passe.
+                </p>
+
+                <div className="space-y-2">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">Canal d'envoi</div>
+                  <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="canal-reinit-membre"
+                      value="auto"
+                      checked={canalReinitMembre === 'auto'}
+                      onChange={() => setCanalReinitMembre('auto')}
+                      className="text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Automatique (courriel en priorité, sinon SMS vérifié)</span>
+                  </label>
+                  <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="canal-reinit-membre"
+                      value="email"
+                      checked={canalReinitMembre === 'email'}
+                      onChange={() => setCanalReinitMembre('email')}
+                      className="text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>Courriel ({membreModaleMdp.email})</span>
+                  </label>
+                  <label
+                    className={`flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 ${
+                      membreModaleMdp.phoneVerified ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="canal-reinit-membre"
+                      value="sms"
+                      disabled={!membreModaleMdp.phoneVerified}
+                      checked={canalReinitMembre === 'sms'}
+                      onChange={() => setCanalReinitMembre('sms')}
+                      className="text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>
+                      SMS ({membreModaleMdp.phoneVerified ? membreModaleMdp.phoneE164 || membreModaleMdp.phone : 'aucun numéro vérifié'})
+                    </span>
+                  </label>
+                </div>
+
+                {erreurReinitMembre && (
+                  <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
+                    {erreurReinitMembre}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <BoutonSecondaire type="button" onClick={fermerModaleMdpMembre}>
+                    Annuler
+                  </BoutonSecondaire>
+                  <BoutonPrincipal type="submit" disabled={reinitEnCours}>
+                    <Send className="w-3.5 h-3.5" />
+                    {reinitEnCours ? 'Envoi…' : 'Envoyer le code de réinitialisation'}
+                  </BoutonPrincipal>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </Modale>
     </div>
   );
 }

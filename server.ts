@@ -35,6 +35,7 @@ const SMS_RATE_LIMIT_PHONE_15M = Math.max(1, Number(process.env.SMS_RATE_LIMIT_P
 const SMS_RATE_LIMIT_IP_15M = Math.max(1, Number(process.env.SMS_RATE_LIMIT_IP_15M || 10));
 const AUTH_RATE_LIMIT_IP_15M = Math.max(1, Number(process.env.AUTH_RATE_LIMIT_IP_15M || 20));
 const AUTH_RATE_LIMIT_IDENT_15M = Math.max(1, Number(process.env.AUTH_RATE_LIMIT_IDENT_15M || 10));
+const PASSWORD_RESET_TTL_SECONDS = Math.max(120, Number(process.env.PASSWORD_RESET_TTL_SECONDS || 900));
 
 interface SessionServeur {
   id: string;
@@ -50,8 +51,10 @@ interface SessionServeur {
 interface DefiOtpServeur {
   challengeId: string;
   userId: string;
-  purpose: 'login' | 'verify_phone';
+  purpose: 'login' | 'verify_phone' | 'password_reset';
   phoneE164: string;
+  channel?: 'email' | 'sms';
+  destinationMasked?: string;
   codeHash: string;
   salt: string;
   expiresAtMs: number;
@@ -229,6 +232,21 @@ function supprimerSession(req: Request, res: Response): void {
     }
   }
   ecrireCookieSession(req, res, null);
+}
+
+function revoquerSessionsUtilisateur(userId: string, exceptSessionId?: string): number {
+  const sessions = chargerSessions();
+  let count = 0;
+  for (const [sid, s] of Object.entries(sessions)) {
+    if (s.userId === userId && (!exceptSessionId || sid !== exceptSessionId)) {
+      delete sessions[sid];
+      count += 1;
+    }
+  }
+  if (count > 0) {
+    sauvegarderSessions(sessions);
+  }
+  return count;
 }
 
 function synchroniserExpirationsEspace(ws: any, seed: SeedModule, nowIso?: string): boolean {
@@ -430,6 +448,111 @@ function verifierCodeOtpConstant(
   const b = Buffer.from(expectedHash, 'hex');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+const MOTS_DE_PASSE_FAIBLES = new Set([
+  '123456',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'password',
+  'password1',
+  'password123',
+  'motdepasse',
+  'azerty',
+  'azerty12',
+  'azerty123',
+  'qwerty',
+  'qwerty12',
+  'qwerty123',
+  'clairlivre',
+  'clairlivre123',
+  'admin123',
+  'admin1234',
+  'welcome1',
+  '00000000',
+  '11111111',
+]);
+
+function hacherMotDePasseScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
+
+function verifierMotDePasseCompte(
+  email: string,
+  password: string,
+  storedHash: string | undefined,
+  seed: SeedModule
+): boolean {
+  if (!storedHash || !password) return false;
+  if (storedHash.startsWith('scrypt:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    try {
+      const derived = crypto.scryptSync(password, salt, 64);
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  const legacyHash = seed.hacherMotDePasseLocal(email, password);
+  const a = Buffer.from(legacyHash, 'utf-8');
+  const b = Buffer.from(storedHash, 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function validerRobustesseMotDePasseServeur(
+  password: string,
+  contexte: { email?: string; username?: string; fullName?: string } = {}
+): { ok: true } | { ok: false; error: string } {
+  if (!password || password.length < 8) {
+    return { ok: false, error: 'Le mot de passe doit contenir au moins 8 caractères.' };
+  }
+  if (password.length > 128) {
+    return { ok: false, error: 'Le mot de passe ne doit pas dépasser 128 caractères.' };
+  }
+  if (/^\d+$/.test(password)) {
+    return { ok: false, error: 'Le mot de passe ne peut pas être composé uniquement de chiffres.' };
+  }
+  const lower = password.toLowerCase();
+  if (MOTS_DE_PASSE_FAIBLES.has(lower)) {
+    return {
+      ok: false,
+      error: 'Ce mot de passe est trop courant. Choisissez une combinaison plus sûre.',
+    };
+  }
+  const emailLocal = String(contexte.email || '').trim().toLowerCase().split('@')[0] || '';
+  const username = String(contexte.username || '').trim().toLowerCase();
+  const fullNameTokens = String(contexte.fullName || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+  for (const token of [emailLocal, username, ...fullNameTokens]) {
+    if (token.length >= 3 && lower.includes(token)) {
+      return {
+        ok: false,
+        error: 'Le mot de passe ne doit pas contenir votre identifiant, nom ou adresse courriel.',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function masquerEmailServeur(email: string): string {
+  const texte = String(email || '').trim();
+  const idx = texte.indexOf('@');
+  if (idx <= 0) return '•••';
+  const local = texte.slice(0, idx);
+  const domaine = texte.slice(idx + 1);
+  const localMasque = local.length <= 2 ? `${local.slice(0, 1)}•••` : `${local.slice(0, 1)}•••${local.slice(-1)}`;
+  return `${localMasque}@${domaine}`;
 }
 
 function chargerDefisOtp(): Record<string, DefiOtpServeur> {
@@ -671,10 +794,159 @@ async function creerEtEnvoyerDefiOtpServeur(parametres: {
   };
 }
 
+async function envoyerEmailReinitialisationServeur(
+  destinataire: string,
+  fullName: string,
+  codeClair: string,
+  ttlMinutes: number
+): Promise<void> {
+  const webhookUrl = (process.env.EMAIL_WEBHOOK_URL || '').trim();
+  const sujet = 'ClairLivre — Code de réinitialisation de votre mot de passe';
+  const corps =
+    `Bonjour ${fullName || destinataire},\n\n` +
+    `Votre code de réinitialisation de mot de passe ClairLivre est : ${codeClair}\n` +
+    `Ce code est valable pendant ${ttlMinutes} minute(s) et ne peut être utilisé qu'une seule fois.\n\n` +
+    `Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.`;
+
+  if (webhookUrl) {
+    const estLocalDev = !IS_PRODUCTION && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(webhookUrl);
+    if (!webhookUrl.startsWith('https://') && !estLocalDev) {
+      throw new ErreurConfigSms('EMAIL_WEBHOOK_URL doit utiliser HTTPS en production.');
+    }
+    const bearer = (process.env.EMAIL_WEBHOOK_BEARER_TOKEN || '').trim();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
+    const resp = await fetch(webhookUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ to: destinataire, subject: sujet, text: corps, code: codeClair, app: 'ClairLivre' }),
+    });
+    if (!resp.ok) {
+      throw new ErreurEnvoiSms(`Échec passerelle courriel HTTP ${resp.status}`);
+    }
+    return;
+  }
+
+  if (!IS_PRODUCTION) {
+    console.info(`[RESET-EMAIL-DEV ${destinataire}] Code=${codeClair} (valable ${ttlMinutes} min)`);
+    return;
+  }
+
+  throw new ErreurConfigSms(
+    'Aucun fournisseur de courriel configuré (configurez EMAIL_WEBHOOK_URL ou passez par le backend Django SMTP).'
+  );
+}
+
+async function creerEtEnvoyerDefiReinitialisationServeur(parametres: {
+  utilisateur: any;
+  channel: 'auto' | 'email' | 'sms';
+  requestIp: string;
+}): Promise<
+  | {
+      ok: true;
+      challengeId: string;
+      channel: 'email' | 'sms';
+      expiresInSeconds: number;
+      resendCooldownSeconds: number;
+    }
+  | { ok: false; status: number; error: string; retryAfterSeconds?: number }
+> {
+  const limIp = verifierLimiteDebit('pwd_reset_ip', parametres.requestIp, 12);
+  if (!limIp.ok) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Trop de demandes de réinitialisation depuis cette adresse. Patientez quelques minutes.',
+      retryAfterSeconds: limIp.retryAfterSeconds,
+    };
+  }
+  const limUser = verifierLimiteDebit('pwd_reset_user', String(parametres.utilisateur.id), 6);
+  if (!limUser.ok) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Trop de demandes pour ce compte. Patientez quelques minutes.',
+      retryAfterSeconds: limUser.retryAfterSeconds,
+    };
+  }
+
+  const peutSms = Boolean(parametres.utilisateur.phoneVerified && parametres.utilisateur.phoneE164);
+  const canalFinal: 'email' | 'sms' = parametres.channel === 'sms' && peutSms ? 'sms' : 'email';
+  const codeClair = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  const challengeId = crypto.randomUUID();
+  const salt = crypto.randomBytes(16).toString('hex');
+  const codeHash = hacherCodeOtp(challengeId, salt, codeClair);
+  const maintenant = Date.now();
+
+  const defis = chargerDefisOtp();
+  for (const d of Object.values(defis)) {
+    if (d.userId === parametres.utilisateur.id && d.purpose === 'password_reset' && !d.usedAtMs && !d.invalidatedAtMs) {
+      d.invalidatedAtMs = maintenant;
+    }
+  }
+  defis[challengeId] = {
+    challengeId,
+    userId: String(parametres.utilisateur.id),
+    purpose: 'password_reset',
+    phoneE164: canalFinal === 'sms' ? String(parametres.utilisateur.phoneE164 || '') : '',
+    channel: canalFinal,
+    destinationMasked:
+      canalFinal === 'sms'
+        ? String(parametres.utilisateur.phoneE164 || '')
+        : masquerEmailServeur(String(parametres.utilisateur.email || '')),
+    codeHash,
+    salt,
+    expiresAtMs: maintenant + PASSWORD_RESET_TTL_SECONDS * 1000,
+    attemptsCount: 0,
+    maxAttempts: OTP_MAX_ATTEMPTS,
+    resendAvailableAtMs: maintenant + OTP_RESEND_COOLDOWN_SECONDS * 1000,
+    requestIp: parametres.requestIp,
+    createdAtMs: maintenant,
+  };
+  sauvegarderDefisOtp(defis);
+
+  const ttlMin = Math.max(1, Math.floor(PASSWORD_RESET_TTL_SECONDS / 60));
+  try {
+    if (canalFinal === 'sms' && parametres.utilisateur.phoneE164) {
+      await envoyerSmsViaFournisseur(
+        parametres.utilisateur.phoneE164,
+        `ClairLivre : votre code de réinitialisation est ${codeClair}. Valable ${ttlMin} min.`
+      );
+    } else {
+      await envoyerEmailReinitialisationServeur(
+        String(parametres.utilisateur.email || ''),
+        String(parametres.utilisateur.name || ''),
+        codeClair,
+        ttlMin
+      );
+    }
+  } catch (err) {
+    const majDefis = chargerDefisOtp();
+    if (majDefis[challengeId]) {
+      majDefis[challengeId].invalidatedAtMs = Date.now();
+      sauvegarderDefisOtp(majDefis);
+    }
+    if (err instanceof ErreurConfigSms) {
+      return { ok: false, status: 503, error: err.message };
+    }
+    return { ok: false, status: 502, error: err instanceof Error ? err.message : "Échec d'envoi du code." };
+  }
+
+  enregistrerEvenementLimite('pwd_reset_ip', parametres.requestIp);
+  enregistrerEvenementLimite('pwd_reset_user', String(parametres.utilisateur.id));
+  return {
+    ok: true,
+    challengeId,
+    channel: canalFinal,
+    expiresInSeconds: PASSWORD_RESET_TTL_SECONDS,
+    resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+  };
+}
+
 function validerDefiOtpServeur(parametres: {
   challengeId: string;
   code: string;
-  purpose: 'login' | 'verify_phone';
+  purpose: 'login' | 'verify_phone' | 'password_reset';
   userIdRequis?: string;
 }):
   | { ok: true; defi: DefiOtpServeur }
@@ -725,6 +997,183 @@ function validerDefiOtpServeur(parametres: {
   return { ok: true, defi };
 }
 
+const IDS_UTILISATEURS_DEMO = new Set([
+  'usr_1',
+  'usr_2',
+  'usr_3',
+  'usr_4',
+  'usr_5',
+  'usr_owner_comp_kreyol_btp',
+]);
+
+function obtenirEmailUtilisateurSession(ws: any, session: SessionServeur | null): string {
+  if (!session) return '';
+  for (const su of (ws.platformSuperusers || []) as any[]) {
+    if (su.id === session.userId && su.email) {
+      return String(su.email).trim().toLowerCase();
+    }
+  }
+  for (const comp of Object.values(ws.companies || {}) as any[]) {
+    const u = (comp.users || []).find((item: any) => item.id === session.userId);
+    if (u?.email) return String(u.email).trim().toLowerCase();
+  }
+  return '';
+}
+
+function verifierAccesUtilisateurEntreprise(
+  ws: any,
+  session: SessionServeur | null,
+  comp: any
+): { autorise: boolean; user: any | null } {
+  if (!comp || !session) return { autorise: false, user: null };
+  const emailSession = obtenirEmailUtilisateurSession(ws, session);
+  const membre = (comp.users || []).find(
+    (u: any) =>
+      u.isActive !== false &&
+      (u.id === session.userId ||
+        (emailSession && String(u.email || '').trim().toLowerCase() === emailSession))
+  );
+  if (membre) {
+    return { autorise: true, user: membre };
+  }
+  if (
+    !IS_PRODUCTION &&
+    !session.isSuperuser &&
+    IDS_UTILISATEURS_DEMO.has(session.userId) &&
+    (comp.settings?.id === 'comp_caraibe' || comp.settings?.id === 'comp_kreyol_btp')
+  ) {
+    const fallback = (comp.users || []).find((u: any) => u.isActive !== false) || comp.users?.[0] || null;
+    return { autorise: Boolean(fallback), user: fallback };
+  }
+  return { autorise: false, user: null };
+}
+
+function invitationEstExpiree(inv: any): boolean {
+  if (!inv?.expiresAt) return false;
+  const ts = Date.parse(String(inv.expiresAt));
+  if (Number.isNaN(ts)) return false;
+  return Date.now() > ts;
+}
+
+function trouverInvitationDansEspace(
+  ws: any,
+  cle: string,
+  emailAttendu?: string
+):
+  | { ok: true; comp: any; inv: any }
+  | { ok: false; reason: string; error: string } {
+  const cleNet = String(cle || '').trim();
+  const cleUpper = cleNet.toUpperCase();
+  const cleLower = cleNet.toLowerCase();
+  const emailNorm = String(emailAttendu || '').trim().toLowerCase();
+
+  if (!cleNet) {
+    if (!IS_PRODUCTION) {
+      console.debug('[Invitation DEBUG] Rejet EMPTY_KEY', { cle, emailAttendu });
+    }
+    return { ok: false, reason: 'EMPTY_KEY', error: 'Invitation introuvable, expirée ou déjà utilisée.' };
+  }
+
+  const correspondances: { comp: any; inv: any }[] = [];
+  for (const comp of Object.values(ws.companies || {}) as any[]) {
+    for (const inv of comp.invitations || []) {
+      const codeInv = String(inv.code || '').trim().toUpperCase();
+      const emailInv = String(inv.email || '').trim().toLowerCase();
+      const idInv = String(inv.id || '').trim();
+      if (codeInv === cleUpper || emailInv === cleLower || idInv === cleNet) {
+        correspondances.push({ comp, inv });
+      }
+    }
+  }
+
+  if (correspondances.length === 0) {
+    if (!IS_PRODUCTION) {
+      const total = (Object.values(ws.companies || {}) as any[]).reduce(
+        (acc, c) => acc + ((c.invitations || []).length || 0),
+        0
+      );
+      console.debug('[Invitation DEBUG] Rejet NOT_FOUND', { cleNet, emailNorm, totalInvitations: total });
+    }
+    return { ok: false, reason: 'NOT_FOUND', error: 'Invitation introuvable, expirée ou déjà utilisée.' };
+  }
+
+  const enAttente = correspondances.filter((x) => x.inv.status === 'en_attente');
+  if (enAttente.length === 0) {
+    const dernier = correspondances[0].inv;
+    if (!IS_PRODUCTION) {
+      console.debug('[Invitation DEBUG] Rejet ALREADY_USED_OR_REVOKED', {
+        cleNet,
+        code: dernier.code,
+        email: dernier.email,
+        status: dernier.status,
+        acceptedAt: dernier.acceptedAt,
+      });
+    }
+    return {
+      ok: false,
+      reason: 'ALREADY_USED_OR_REVOKED',
+      error: 'Invitation introuvable, expirée ou déjà utilisée.',
+    };
+  }
+
+  const { comp, inv } = enAttente[0];
+  if (invitationEstExpiree(inv)) {
+    if (!IS_PRODUCTION) {
+      console.debug('[Invitation DEBUG] Rejet EXPIRED', {
+        cleNet,
+        code: inv.code,
+        expiresAt: inv.expiresAt,
+        nowIso: new Date().toISOString(),
+      });
+    }
+    return { ok: false, reason: 'EXPIRED', error: 'Invitation introuvable, expirée ou déjà utilisée.' };
+  }
+
+  const invEmailNorm = String(inv.email || '').trim().toLowerCase();
+  if (emailNorm && invEmailNorm !== emailNorm) {
+    if (!IS_PRODUCTION) {
+      console.debug('[Invitation DEBUG] Rejet EMAIL_MISMATCH', {
+        cleNet,
+        code: inv.code,
+        invitedEmail: invEmailNorm,
+        submittedEmail: emailNorm,
+      });
+    }
+    return {
+      ok: false,
+      reason: 'EMAIL_MISMATCH',
+      error: `Cette invitation a été envoyée à ${inv.email}, et ne correspond pas au courriel ${emailNorm}.`,
+    };
+  }
+
+  return { ok: true, comp, inv };
+}
+
+function collecterInvitationsEnAttenteUtilisateur(ws: any, email: string): any[] {
+  const emailNorm = String(email || '').trim().toLowerCase();
+  if (!emailNorm) return [];
+  const resultat: any[] = [];
+  const codesVus = new Set<string>();
+  for (const comp of Object.values(ws.companies || {}) as any[]) {
+    for (const inv of comp.invitations || []) {
+      if (inv.status !== 'en_attente') continue;
+      if (String(inv.email || '').trim().toLowerCase() !== emailNorm) continue;
+      if (invitationEstExpiree(inv)) continue;
+      const codeUpper = String(inv.code || '').trim().toUpperCase();
+      if (codeUpper && codesVus.has(codeUpper)) continue;
+      if (codeUpper) codesVus.add(codeUpper);
+      resultat.push({
+        ...inv,
+        code: codeUpper || inv.code,
+        email: emailNorm,
+        companyId: inv.companyId || comp.settings?.id,
+        companyName: inv.companyName || comp.settings?.name,
+      });
+    }
+  }
+  return resultat;
+}
+
 function compterEntreprisesRattacheesUtilisateur(ws: any, userId: string): number {
   let total = 0;
   for (const comp of Object.values(ws.companies || {}) as any[]) {
@@ -748,7 +1197,7 @@ function rechercherUtilisateursDansEspace(
   const vusIds = new Set<string>();
   for (const comp of ordonnees) {
     for (const u of comp.users || []) {
-      if (predicat(u)) {
+      if (!vusIds.has(String(u.id)) && predicat(u)) {
         vusIds.add(String(u.id));
         resultat.push({ comp, user: u });
       }
@@ -756,10 +1205,109 @@ function rechercherUtilisateursDansEspace(
   }
   for (const su of (ws.platformSuperusers || []) as any[]) {
     if (!vusIds.has(String(su.id)) && predicat(su)) {
+      vusIds.add(String(su.id));
       resultat.push({ comp: null, user: su });
     }
   }
   return resultat;
+}
+
+function trouverInfosUtilisateurDansEspace(ws: any, userId: string): any | null {
+  const entreprises = Object.values(ws.companies || {}) as any[];
+  const activeComp = entreprises.find((c) => c.settings?.id === ws.activeCompanyId);
+  const ordonnees = activeComp
+    ? [activeComp, ...entreprises.filter((c) => c.settings?.id !== ws.activeCompanyId)]
+    : entreprises;
+  for (const comp of ordonnees) {
+    const match = (comp.users || []).find((u: any) => u.id === userId);
+    if (match) return match;
+  }
+  return (ws.platformSuperusers || []).find((su: any) => su.id === userId) || null;
+}
+
+function propagerMajMotDePasseUtilisateur(
+  ws: any,
+  params: {
+    userId: string;
+    email?: string;
+    passwordHash: string;
+    mustChangePassword: boolean;
+    passwordUpdatedAt: string;
+  }
+): { modifie: boolean; companiesUpdated: any[] } {
+  const emailNorm = String(params.email || '').trim().toLowerCase();
+  let modifie = false;
+  const companiesUpdated: any[] = [];
+
+  const correspond = (u: any) =>
+    String(u.id) === String(params.userId) ||
+    (emailNorm && String(u.email || '').trim().toLowerCase() === emailNorm);
+
+  if (Array.isArray(ws.platformSuperusers)) {
+    ws.platformSuperusers = ws.platformSuperusers.map((su: any) => {
+      if (!correspond(su)) return su;
+      modifie = true;
+      return {
+        ...su,
+        passwordHash: params.passwordHash,
+        hasUsablePassword: true,
+        mustChangePassword: params.mustChangePassword,
+        passwordUpdatedAt: params.passwordUpdatedAt,
+      };
+    });
+  }
+
+  for (const comp of Object.values(ws.companies || {}) as any[]) {
+    if (!Array.isArray(comp.users)) continue;
+    let toucheComp = false;
+    comp.users = comp.users.map((u: any) => {
+      if (!correspond(u)) return u;
+      toucheComp = true;
+      modifie = true;
+      return {
+        ...u,
+        passwordHash: params.passwordHash,
+        hasUsablePassword: true,
+        mustChangePassword: params.mustChangePassword,
+        passwordUpdatedAt: params.passwordUpdatedAt,
+      };
+    });
+    if (toucheComp) companiesUpdated.push(comp);
+  }
+
+  return { modifie, companiesUpdated };
+}
+
+function rechercherUtilisateurParIdentifiantReinitialisation(
+  ws: any,
+  identifiant: string,
+  countryCode: string,
+  seed: SeedModule
+): any | null {
+  const ident = String(identifiant || '').trim();
+  if (!ident) return null;
+  if (ident.includes('@')) {
+    const matches = rechercherUtilisateursDansEspace(
+      ws,
+      (u) => String(u.email || '').trim().toLowerCase() === ident.toLowerCase()
+    );
+    return matches.length === 1 ? matches[0].user : null;
+  }
+  const parUsername = rechercherUtilisateursDansEspace(
+    ws,
+    (u) => String(u.username || '').trim().toLowerCase() === ident.toLowerCase()
+  );
+  if (parUsername.length === 1) return parUsername[0].user;
+
+  const normTel = seed.normaliserTelephoneE164(ident, countryCode || 'HT');
+  if (normTel.ok) {
+    const parTel = rechercherUtilisateursDansEspace(
+      ws,
+      (u) => String(u.phoneE164 || '').trim() === normTel.e164
+    );
+    if (parTel.length === 1) return parTel[0].user;
+  }
+  return null;
 }
 
 function construireResumeEntreprisePlateforme(comp: any, seed: SeedModule, plans: any[]) {
@@ -1923,36 +2471,133 @@ async function demarrerServeur(): Promise<void> {
       const attachedCompaniesCount = session
         ? compterEntreprisesRattacheesUtilisateur(ws, session.userId)
         : 0;
+      const requestedCompanyId = String(
+        req.headers['x-company-id'] || req.query.entreprise || req.query.company || ''
+      ).trim();
+
       let workspacePourSession = ws;
-      if (session && session.isSuperuser && attachedCompaniesCount > 0) {
-        const compActiveActuelle = ws.companies?.[ws.activeCompanyId];
-        const estMembreActive = Boolean(
-          compActiveActuelle?.users?.some((u: any) => u.id === session.userId && u.isActive)
-        );
-        if (!estMembreActive) {
-          const premiereEntrepriseSu = (Object.values(ws.companies || {}) as any[]).find((c) =>
-            (c.users || []).some((u: any) => u.id === session.userId && u.isActive)
-          );
-          if (premiereEntrepriseSu?.settings?.id) {
-            workspacePourSession = {
-              ...ws,
-              activeCompanyId: premiereEntrepriseSu.settings.id,
-            };
+      let roleCourant = session?.userRole;
+
+      if (session) {
+        const candidats: string[] = [];
+        if (requestedCompanyId && ws.companies?.[requestedCompanyId]) {
+          candidats.push(requestedCompanyId);
+        }
+        if (session.companyId && ws.companies?.[session.companyId] && !candidats.includes(session.companyId)) {
+          candidats.push(session.companyId);
+        }
+        if (ws.activeCompanyId && ws.companies?.[ws.activeCompanyId] && !candidats.includes(ws.activeCompanyId)) {
+          candidats.push(ws.activeCompanyId);
+        }
+        for (const cid of Object.keys(ws.companies || {})) {
+          if (!candidats.includes(cid)) candidats.push(cid);
+        }
+
+        let resolvedCid: string | null = null;
+        let resolvedUser: any = null;
+        for (const cid of candidats) {
+          const comp = ws.companies?.[cid];
+          const verif = verifierAccesUtilisateurEntreprise(ws, session, comp);
+          if (verif.autorise) {
+            resolvedCid = cid;
+            resolvedUser = verif.user;
+            break;
+          }
+        }
+
+        if (resolvedCid) {
+          if (ws.activeCompanyId !== resolvedCid) {
+            workspacePourSession = { ...ws, activeCompanyId: resolvedCid };
+          }
+          if (resolvedUser?.role) {
+            roleCourant = resolvedUser.role;
+          }
+          if (session.companyId !== resolvedCid) {
+            const sessionsActuelles = chargerSessions();
+            if (sessionsActuelles[session.id]) {
+              sessionsActuelles[session.id] = {
+                ...sessionsActuelles[session.id],
+                companyId: resolvedCid,
+                ...(roleCourant ? { userRole: roleCourant } : {}),
+              };
+              sauvegarderSessions(sessionsActuelles);
+            }
           }
         }
       }
+
+      const emailSession = obtenirEmailUtilisateurSession(ws, session);
+      const pendingInvitations = session
+        ? collecterInvitationsEnAttenteUtilisateur(ws, emailSession)
+        : [];
+      const userInfosSession = session
+        ? trouverInfosUtilisateurDansEspace(workspacePourSession, session.userId)
+        : null;
+
       res.json({
         authenticated: Boolean(session),
         sessionToken: session?.id,
         currentUserId: session?.userId,
         currentUserName: session?.userName,
-        currentUserRole: session?.userRole,
+        currentUserRole: roleCourant,
         isSuperuser: Boolean(session?.isSuperuser),
         isStaff: Boolean(session?.isStaff),
         attachedCompaniesCount,
+        mustChangePassword: Boolean(userInfosSession?.mustChangePassword),
+        passwordUpdatedAt: userInfosSession?.passwordUpdatedAt || null,
+        pendingInvitations,
         platform: { ...seed.CONFIG_PLATEFORME_DEFAUT, ...(ws.platform || {}) },
         workspace: workspacePourSession,
         usedBytes,
+      });
+    });
+
+    app.post('/api/v1/noyau/entreprise-active/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const companyId = String(
+        req.body?.companyId || req.body?.entreprise_id || req.headers['x-company-id'] || ''
+      ).trim();
+      if (!companyId) {
+        res.status(400).json({ ok: false, error: "Identifiant d'entreprise manquant." });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const comp = ws.companies?.[companyId];
+      if (!comp) {
+        res.status(404).json({ ok: false, error: 'Entreprise introuvable.' });
+        return;
+      }
+      const verif = verifierAccesUtilisateurEntreprise(ws, session, comp);
+      if (!verif.autorise) {
+        res.status(403).json({
+          ok: false,
+          error: "Accès refusé : vous n'êtes pas membre actif de cette entreprise.",
+        });
+        return;
+      }
+      const roleCourant = verif.user?.role || session.userRole;
+      ws.activeCompanyId = companyId;
+      sauvegarderEspaceServeur(ws);
+
+      const sessionsActuelles = chargerSessions();
+      if (sessionsActuelles[session.id]) {
+        sessionsActuelles[session.id] = {
+          ...sessionsActuelles[session.id],
+          companyId,
+          userRole: roleCourant,
+        };
+        sauvegarderSessions(sessionsActuelles);
+      }
+
+      res.json({
+        ok: true,
+        companyId,
+        currentUserRole: roleCourant,
+        attachedCompaniesCount: compterEntreprisesRattacheesUtilisateur(ws, session.userId),
       });
     });
 
@@ -1970,13 +2615,28 @@ async function demarrerServeur(): Promise<void> {
       const seed = await obtenirSeedModule();
       // Préserver côté serveur la vérification téléphone ET les champs d'abonnement/paiements/tarifs
       const existant = await chargerEspaceServeur();
-      const etatVerifServeur = new Map<string, { phoneE164?: string; phoneVerified?: boolean; phoneVerifiedAt?: string }>();
+      const etatVerifServeur = new Map<
+        string,
+        {
+          phoneE164?: string;
+          phoneVerified?: boolean;
+          phoneVerifiedAt?: string;
+          passwordHash?: string;
+          hasUsablePassword?: boolean;
+          mustChangePassword?: boolean;
+          passwordUpdatedAt?: string;
+        }
+      >();
       for (const comp of Object.values(existant.companies || {}) as any[]) {
         for (const u of comp.users || []) {
           etatVerifServeur.set(u.id, {
             phoneE164: u.phoneE164,
             phoneVerified: u.phoneVerified,
             phoneVerifiedAt: u.phoneVerifiedAt,
+            passwordHash: u.passwordHash,
+            hasUsablePassword: u.hasUsablePassword,
+            mustChangePassword: u.mustChangePassword,
+            passwordUpdatedAt: u.passwordUpdatedAt,
           });
         }
       }
@@ -2024,6 +2684,14 @@ async function demarrerServeur(): Promise<void> {
             const estStaff = estSu || Boolean(
               (compExistante?.users || []).find((cu: any) => cu.id === u.id)?.isStaff
             );
+            const champsSecurite = ref
+              ? {
+                  ...(ref.passwordHash ? { passwordHash: ref.passwordHash } : {}),
+                  ...(ref.hasUsablePassword !== undefined ? { hasUsablePassword: ref.hasUsablePassword } : {}),
+                  ...(ref.mustChangePassword !== undefined ? { mustChangePassword: ref.mustChangePassword } : {}),
+                  ...(ref.passwordUpdatedAt ? { passwordUpdatedAt: ref.passwordUpdatedAt } : {}),
+                }
+              : {};
             if (!ref) {
               return {
                 ...u,
@@ -2036,6 +2704,7 @@ async function demarrerServeur(): Promise<void> {
             if (ref.phoneE164 !== u.phoneE164) {
               return {
                 ...u,
+                ...champsSecurite,
                 phoneVerified: false,
                 phoneVerifiedAt: undefined,
                 ...(estSu ? { isSuperuser: true } : {}),
@@ -2044,6 +2713,7 @@ async function demarrerServeur(): Promise<void> {
             }
             return {
               ...u,
+              ...champsSecurite,
               phoneVerified: Boolean(ref.phoneVerified),
               phoneVerifiedAt: ref.phoneVerifiedAt,
               ...(estSu ? { isSuperuser: true } : {}),
@@ -2157,6 +2827,7 @@ async function demarrerServeur(): Promise<void> {
           isSuperuser: true,
           isStaff: true,
           attachedCompaniesCount,
+          pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, superuserCible.email),
           workspace: ws,
         });
         return;
@@ -2205,6 +2876,7 @@ async function demarrerServeur(): Promise<void> {
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, cible.email),
         workspace: ws,
       });
     });
@@ -2283,8 +2955,7 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
       if (utilisateurTrouve.passwordHash) {
-        const hashSaisi = seed.hacherMotDePasseLocal(utilisateurTrouve.email, password);
-        if (hashSaisi !== utilisateurTrouve.passwordHash) {
+        if (!verifierMotDePasseCompte(utilisateurTrouve.email, password, utilisateurTrouve.passwordHash, seed)) {
           enregistrerEvenementLimite('auth_ip', ip);
           enregistrerEvenementLimite('auth_ident', identNorm);
           res.status(401).json({ ok: false, error: 'Identifiant ou mot de passe incorrect.' });
@@ -2369,6 +3040,9 @@ async function demarrerServeur(): Promise<void> {
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
+        mustChangePassword: Boolean(utilisateurTrouve.mustChangePassword),
+        passwordUpdatedAt: utilisateurTrouve.passwordUpdatedAt || null,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, utilisateurTrouve.email),
         workspace: ws,
       });
     });
@@ -2434,8 +3108,7 @@ async function demarrerServeur(): Promise<void> {
       }
 
       if (utilisateur.passwordHash) {
-        const hashSaisi = seed.hacherMotDePasseLocal(utilisateur.email, password);
-        if (hashSaisi !== utilisateur.passwordHash) {
+        if (!verifierMotDePasseCompte(utilisateur.email, password, utilisateur.passwordHash, seed)) {
           enregistrerEvenementLimite('auth_ip', ip);
           enregistrerEvenementLimite('auth_ident', norm.e164);
           res.status(401).json({ ok: false, error: 'Numéro de téléphone ou mot de passe incorrect.' });
@@ -2560,6 +3233,9 @@ async function demarrerServeur(): Promise<void> {
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
+        mustChangePassword: Boolean(user.mustChangePassword),
+        passwordUpdatedAt: user.passwordUpdatedAt || null,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, user.email),
         workspace: ws,
       });
     });
@@ -2796,8 +3472,13 @@ async function demarrerServeur(): Promise<void> {
         res.status(400).json({ ok: false, error: 'Veuillez saisir une adresse courriel valide.' });
         return;
       }
-      if (password.length < 6) {
-        res.status(400).json({ ok: false, error: 'Choisissez un mot de passe d’au moins 6 caractères.' });
+      const verifMdp = validerRobustesseMotDePasseServeur(password, {
+        email,
+        username: p.username ? String(p.username) : undefined,
+        fullName,
+      });
+      if (!verifMdp.ok) {
+        res.status(400).json({ ok: false, error: verifMdp.error });
         return;
       }
 
@@ -2987,8 +3668,10 @@ async function demarrerServeur(): Promise<void> {
           phone: phoneE164,
           phoneE164,
           phoneVerified: false,
-          passwordHash: seed.hacherMotDePasseLocal(email, password),
+          passwordHash: hacherMotDePasseScrypt(password),
           hasUsablePassword: true,
+          mustChangePassword: false,
+          passwordUpdatedAt: nowIso,
           planTier: planTierCompat,
           twoFactorEnabled: Boolean(p.twoFactorEnabled),
         },
@@ -3010,6 +3693,12 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: ownerId,
         currentUserName: fullName,
         currentUserRole: 'Propriétaire',
+        isSuperuser: false,
+        isStaff: false,
+        attachedCompaniesCount: 1,
+        mustChangePassword: false,
+        passwordUpdatedAt: nowIso,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, email),
         subscription,
         pendingPayment,
         gatewayResponse,
@@ -3022,10 +3711,323 @@ async function demarrerServeur(): Promise<void> {
       res.status(201).json(corpsReponse);
     });
 
+    // Vérification en lecture seule d'une invitation (ne consomme jamais le code)
+    const handlerVerifierInvitation = async (req: Request, res: Response) => {
+      const cle = String(
+        req.query.codeOrEmail ||
+          req.query.code ||
+          req.body?.codeOrEmail ||
+          req.body?.code_or_email ||
+          req.body?.code ||
+          ''
+      ).trim();
+      const email = String(req.query.email || req.body?.email || '').trim().toLowerCase();
+      const ws = await chargerEspaceServeur();
+      const recherche = trouverInvitationDansEspace(ws, cle, email || undefined);
+      if (!recherche.ok) {
+        res.status(400).json({
+          ok: false,
+          error: recherche.error,
+          ...(!IS_PRODUCTION ? { debugReason: recherche.reason } : {}),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        invitation: {
+          ...recherche.inv,
+          companyId: recherche.inv.companyId || recherche.comp.settings.id,
+          companyName: recherche.inv.companyName || recherche.comp.settings.name,
+        },
+      });
+    };
+    app.get('/api/v1/auth/invitation/verifier/', handlerVerifierInvitation);
+    app.post('/api/v1/auth/invitation/verifier/', handlerVerifierInvitation);
+
+    // Gestion directe des invitations de l'entreprise active
+    app.get('/api/v1/auth/invitations/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const companyId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
+      const comp = ws.companies?.[companyId];
+      if (!comp || !verifierAccesUtilisateurEntreprise(ws, session, comp).autorise) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      res.json(comp.invitations || []);
+    });
+
+    app.post('/api/v1/auth/invitations/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const companyId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
+      const comp = ws.companies?.[companyId];
+      const verif = verifierAccesUtilisateurEntreprise(ws, session, comp);
+      if (!comp || !verif.autorise) {
+        res.status(403).json({ ok: false, error: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const roleActeur = verif.user?.role || session.userRole;
+      if (!['Propriétaire', 'Administrateur'].includes(roleActeur)) {
+        res.status(403).json({ ok: false, error: "Seuls les propriétaires et administrateurs peuvent inviter." });
+        return;
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const recipientName = String(req.body?.recipientName || req.body?.recipient_name || email).trim();
+      const role = String(req.body?.role || 'Employé').trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ ok: false, error: 'Adresse courriel invalide.' });
+        return;
+      }
+      if ((comp.users || []).some((u: any) => String(u.email || '').trim().toLowerCase() === email && u.isActive)) {
+        res.status(400).json({ ok: false, error: `Un membre actif utilise déjà le courriel ${email} sur ce dossier.` });
+        return;
+      }
+
+      const maintenant = new Date();
+      const expBody = req.body?.expiresAt || req.body?.expires_at;
+      const expiresAt = expBody && !Number.isNaN(Date.parse(String(expBody)))
+        ? new Date(String(expBody)).toISOString()
+        : new Date(maintenant.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      const codeNet = String(req.body?.code || '').trim().toUpperCase() ||
+        `INV-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+
+      if ((comp.invitations || []).some((i: any) => String(i.code || '').trim().toUpperCase() === codeNet)) {
+        res.status(200).json({ ok: true, invitation: (comp.invitations || []).find((i: any) => String(i.code || '').trim().toUpperCase() === codeNet) });
+        return;
+      }
+
+      const nouvelleInv = {
+        id: String(req.body?.id || seed.identifiantSuivantMoteur('inv')),
+        code: codeNet,
+        email,
+        recipientName,
+        role,
+        companyId: comp.settings.id,
+        companyName: comp.settings.name,
+        invitedByName: session.userName,
+        createdAt: maintenant.toISOString(),
+        expiresAt,
+        status: 'en_attente',
+      };
+      comp.invitations = [nouvelleInv, ...(comp.invitations || [])];
+      comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+        id: seed.identifiantSuivantMoteur('aud'),
+        timestamp: maintenant.toISOString(),
+        userId: session.userId,
+        userName: session.userName,
+        userRole: roleActeur,
+        action: 'création',
+        entityType: 'Invitation collaborateur',
+        entityId: nouvelleInv.id,
+        entityLabel: nouvelleInv.code,
+        afterSummary: `${recipientName} (${email}) · Rôle : ${role}`,
+      });
+      sauvegarderEspaceServeur(ws);
+      res.status(201).json({ ok: true, invitation: nouvelleInv });
+    });
+
+    app.post('/api/v1/auth/invitations/:id/revoquer/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const cibleId = String(req.params.id || '').trim();
+      let invMaj: any = null;
+      for (const comp of Object.values(ws.companies || {}) as any[]) {
+        const inv = (comp.invitations || []).find(
+          (i: any) => String(i.id) === cibleId || String(i.code || '').toUpperCase() === cibleId.toUpperCase()
+        );
+        if (inv && verifierAccesUtilisateurEntreprise(ws, session, comp).autorise) {
+          if (inv.status === 'en_attente') {
+            inv.status = 'révoquée';
+            comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+              id: seed.identifiantSuivantMoteur('aud'),
+              timestamp: new Date().toISOString(),
+              userId: session.userId,
+              userName: session.userName,
+              userRole: session.userRole,
+              action: 'modification',
+              entityType: 'Invitation collaborateur',
+              entityId: inv.id,
+              entityLabel: inv.code,
+              afterSummary: `Invitation révoquée pour ${inv.email}`,
+            });
+            sauvegarderEspaceServeur(ws);
+          }
+          invMaj = inv;
+          break;
+        }
+      }
+      if (!invMaj) {
+        res.status(404).json({ ok: false, error: 'Invitation introuvable.' });
+        return;
+      }
+      res.json({ ok: true, invitation: invMaj });
+    });
+
+    // Invitations en attente de l'utilisateur connecté (badge notifications & acceptation directe)
+    app.get('/api/v1/auth/mes-invitations/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const emailSession = obtenirEmailUtilisateurSession(ws, session);
+      const invitations = collecterInvitationsEnAttenteUtilisateur(ws, emailSession);
+      res.json({ ok: true, invitations });
+    });
+
+    app.post('/api/v1/auth/mes-invitations/:identifiant/repondre/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+      const action = String(req.body?.action || '').trim().toLowerCase();
+      if (action !== 'accepter' && action !== 'refuser') {
+        res.status(400).json({ ok: false, error: "Action invalide (attendu : 'accepter' ou 'refuser')." });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const emailSession = obtenirEmailUtilisateurSession(ws, session);
+      const recherche = trouverInvitationDansEspace(ws, req.params.identifiant, emailSession);
+      if (!recherche.ok) {
+        res.status(400).json({
+          ok: false,
+          error: recherche.error,
+          ...(!IS_PRODUCTION ? { debugReason: recherche.reason } : {}),
+        });
+        return;
+      }
+
+      const { comp, inv } = recherche;
+      const maintenant = new Date().toISOString();
+      if (action === 'refuser') {
+        comp.invitations = (comp.invitations || []).map((i: any) =>
+          i.id === inv.id ? { ...i, status: 'refusée' } : i
+        );
+        comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+          id: seed.identifiantSuivantMoteur('aud'),
+          timestamp: maintenant,
+          userId: session.userId,
+          userName: session.userName,
+          userRole: inv.role,
+          action: 'modification',
+          entityType: 'Invitation collaborateur',
+          entityId: inv.id,
+          entityLabel: inv.code,
+          afterSummary: `Invitation ${inv.code} refusée par ${emailSession}`,
+        });
+        sauvegarderEspaceServeur(ws);
+        res.json({
+          ok: true,
+          action: 'refuser',
+          pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, emailSession),
+          attachedCompaniesCount: compterEntreprisesRattacheesUtilisateur(ws, session.userId),
+          workspace: ws,
+        });
+        return;
+      }
+
+      const trouveProfil = rechercherUtilisateursDansEspace(ws, (u) => u.id === session.userId)[0];
+      const profil = trouveProfil?.user;
+      const existant = (comp.users || []).find(
+        (u: any) => u.id === session.userId || String(u.email || '').trim().toLowerCase() === emailSession
+      );
+      if (existant) {
+        comp.users = (comp.users || []).map((u: any) =>
+          u.id === existant.id
+            ? { ...u, id: session.userId, role: inv.role, isActive: true, lastLoginAt: maintenant }
+            : u
+        );
+      } else {
+        comp.users = [
+          ...(comp.users || []),
+          {
+            id: session.userId,
+            name: profil?.name || session.userName || inv.recipientName,
+            email: emailSession || inv.email,
+            username: profil?.username,
+            phone: profil?.phone,
+            phoneE164: profil?.phoneE164,
+            phoneVerified: Boolean(profil?.phoneVerified),
+            role: inv.role,
+            twoFactorEnabled: Boolean(profil?.twoFactorEnabled),
+            lastLoginAt: maintenant,
+            isActive: true,
+            passwordHash: profil?.passwordHash,
+            hasUsablePassword: profil?.hasUsablePassword ?? Boolean(profil?.passwordHash),
+            authProvider: profil?.authProvider || 'local',
+            googleSub: profil?.googleSub,
+            googleEmail: profil?.googleEmail,
+            avatarDataUrl: profil?.avatarDataUrl,
+            planTier: 'invitation',
+            ...(session.isSuperuser ? { isSuperuser: true } : {}),
+            ...(session.isStaff ? { isStaff: true } : {}),
+          },
+        ];
+      }
+      comp.invitations = (comp.invitations || []).map((i: any) =>
+        i.id === inv.id ? { ...i, status: 'acceptée', acceptedAt: maintenant } : i
+      );
+      comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+        id: seed.identifiantSuivantMoteur('aud'),
+        timestamp: maintenant,
+        userId: session.userId,
+        userName: session.userName,
+        userRole: inv.role,
+        action: 'création',
+        entityType: 'Accès sur invitation',
+        entityId: session.userId,
+        entityLabel: session.userName,
+        afterSummary: `Invitation ${inv.code} acceptée depuis l'espace connecté · Rôle : ${inv.role}`,
+      });
+      ws.activeCompanyId = comp.settings.id;
+      sauvegarderEspaceServeur(ws);
+
+      const sessionsActuelles = chargerSessions();
+      if (sessionsActuelles[session.id]) {
+        sessionsActuelles[session.id] = {
+          ...sessionsActuelles[session.id],
+          companyId: comp.settings.id,
+          userRole: inv.role,
+        };
+        sauvegarderSessions(sessionsActuelles);
+      }
+
+      res.json({
+        ok: true,
+        action: 'accepter',
+        companyId: comp.settings.id,
+        companyName: comp.settings.name,
+        role: inv.role,
+        currentUserRole: inv.role,
+        attachedCompaniesCount: compterEntreprisesRattacheesUtilisateur(ws, session.userId),
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, emailSession),
+        workspace: ws,
+      });
+    });
+
     app.post('/api/v1/auth/invitation/', async (req: Request, res: Response) => {
       const p = req.body || {};
-      const cle = String(p.codeOrEmail || '').trim().toLowerCase();
-      const fullName = String(p.fullName || '').trim();
+      const cle = String(p.codeOrEmail || p.code_or_email || '').trim();
+      const fullName = String(p.fullName || p.full_name || '').trim();
       const email = String(p.email || '').trim().toLowerCase();
       const password = String(p.password || '');
 
@@ -3048,29 +4050,18 @@ async function demarrerServeur(): Promise<void> {
 
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      let entrepriseCible: any = null;
-      let invitationCible: any = null;
-      for (const comp of Object.values(ws.companies) as any[]) {
-        const inv = (comp.invitations || []).find(
-          (i: any) =>
-            i.status === 'en_attente' &&
-            (String(i.code || '').trim().toLowerCase() === cle ||
-              String(i.email || '').trim().toLowerCase() === cle)
-        );
-        if (inv) {
-          entrepriseCible = comp;
-          invitationCible = inv;
-          break;
-        }
-      }
-
-      if (!entrepriseCible || !invitationCible) {
+      const sessionActuelle = extraireSession(req);
+      const recherche = trouverInvitationDansEspace(ws, cle, email);
+      if (!recherche.ok) {
         res.status(400).json({
           ok: false,
-          error: "Aucune invitation en attente ne correspond à ce code ou à ce courriel.",
+          error: recherche.error,
+          ...(!IS_PRODUCTION ? { debugReason: recherche.reason } : {}),
         });
         return;
       }
+      const { comp: entrepriseCible, inv: invitationCible } = recherche;
+
       if ((entrepriseCible.users || []).some((u: any) => String(u.email || '').trim().toLowerCase() === email)) {
         res.status(400).json({
           ok: false,
@@ -3079,8 +4070,36 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
 
+      const existantGlobal = rechercherUtilisateursDansEspace(
+        ws,
+        (u) => String(u.email || '').trim().toLowerCase() === email
+      )[0];
+      if (existantGlobal) {
+        const uExist = existantGlobal.user;
+        const sessionValide = Boolean(sessionActuelle && sessionActuelle.userId === uExist.id);
+        const mdpValide = verifierMotDePasseCompte(email, password, uExist.passwordHash, seed);
+        if (!sessionValide && !mdpValide) {
+          res.status(400).json({
+            ok: false,
+            error:
+              'Un compte ClairLivre existe déjà avec ce courriel. Connectez-vous ou saisissez votre mot de passe actuel pour rejoindre cette entreprise.',
+          });
+          return;
+        }
+      } else {
+        const verifMdpInv = validerRobustesseMotDePasseServeur(password, {
+          email,
+          username: p.username ? String(p.username) : undefined,
+          fullName,
+        });
+        if (!verifMdpInv.ok) {
+          res.status(400).json({ ok: false, error: verifMdpInv.error });
+          return;
+        }
+      }
+
       let usernamePropre: string | undefined;
-      if (p.username && String(p.username).trim() !== '') {
+      if (!existantGlobal && p.username && String(p.username).trim() !== '') {
         const verifUser = seed.validerNomUtilisateur(String(p.username));
         if (!verifUser.ok) {
           res.status(400).json({ ok: false, error: verifUser.error });
@@ -3098,7 +4117,7 @@ async function demarrerServeur(): Promise<void> {
       }
 
       let phoneE164: string | undefined;
-      if (p.phone && String(p.phone).trim() !== '') {
+      if (!existantGlobal && p.phone && String(p.phone).trim() !== '') {
         const normTel = seed.normaliserTelephoneE164(
           String(p.phone),
           String(p.countryCode || p.country_code || 'HT')
@@ -3119,22 +4138,29 @@ async function demarrerServeur(): Promise<void> {
       }
 
       const maintenant = new Date().toISOString();
-      const nouvelId = seed.identifiantSuivantMoteur('usr');
+      const nouvelId = existantGlobal ? existantGlobal.user.id : seed.identifiantSuivantMoteur('usr');
+      const nomFinal = existantGlobal ? existantGlobal.user.name || fullName : fullName;
       const nouvelUser = {
         id: nouvelId,
-        name: fullName,
+        name: nomFinal,
         email,
-        username: usernamePropre,
-        phone: phoneE164,
-        phoneE164,
-        phoneVerified: false,
+        username: existantGlobal ? existantGlobal.user.username : usernamePropre,
+        phone: existantGlobal ? existantGlobal.user.phone : phoneE164,
+        phoneE164: existantGlobal ? existantGlobal.user.phoneE164 : phoneE164,
+        phoneVerified: existantGlobal ? Boolean(existantGlobal.user.phoneVerified) : false,
         role: invitationCible.role,
-        twoFactorEnabled: Boolean(p.twoFactorEnabled),
+        twoFactorEnabled: existantGlobal
+          ? Boolean(existantGlobal.user.twoFactorEnabled)
+          : Boolean(p.twoFactorEnabled),
         lastLoginAt: maintenant,
         isActive: true,
-        passwordHash: seed.hacherMotDePasseLocal(email, password),
+        passwordHash: existantGlobal?.user.passwordHash || hacherMotDePasseScrypt(password),
         hasUsablePassword: true,
+        mustChangePassword: Boolean(existantGlobal?.user.mustChangePassword),
+        passwordUpdatedAt: existantGlobal?.user.passwordUpdatedAt || maintenant,
         planTier: 'invitation',
+        ...(existantGlobal?.user.isSuperuser ? { isSuperuser: true } : {}),
+        ...(existantGlobal?.user.isStaff ? { isStaff: true } : {}),
       };
       entrepriseCible.users.push(nouvelUser);
       entrepriseCible.invitations = (entrepriseCible.invitations || []).map((i: any) =>
@@ -3144,29 +4170,40 @@ async function demarrerServeur(): Promise<void> {
         id: seed.identifiantSuivantMoteur('aud'),
         timestamp: maintenant,
         userId: nouvelId,
-        userName: fullName,
+        userName: nomFinal,
         userRole: invitationCible.role,
         action: 'création',
         entityType: 'Accès sur invitation',
         entityId: nouvelId,
-        entityLabel: fullName,
+        entityLabel: nomFinal,
         afterSummary: `Invitation ${invitationCible.code} acceptée · Rôle : ${invitationCible.role}`,
       });
       ws.activeCompanyId = entrepriseCible.settings.id;
       sauvegarderEspaceServeur(ws);
 
+      const isSuperuser = Boolean(existantGlobal?.user.isSuperuser);
+      const isStaff = Boolean(existantGlobal?.user.isStaff || isSuperuser);
+      const attachedCompaniesCount = compterEntreprisesRattacheesUtilisateur(ws, nouvelId);
       const session = creerSession(req, res, {
         userId: nouvelId,
-        userName: fullName,
+        userName: nomFinal,
         userRole: invitationCible.role,
         companyId: entrepriseCible.settings.id,
+        isSuperuser,
+        isStaff,
       });
       res.status(201).json({
         ok: true,
         sessionToken: session.id,
         currentUserId: nouvelId,
-        currentUserName: fullName,
+        currentUserName: nomFinal,
         currentUserRole: invitationCible.role,
+        isSuperuser,
+        isStaff,
+        attachedCompaniesCount,
+        mustChangePassword: Boolean(nouvelUser.mustChangePassword),
+        passwordUpdatedAt: nouvelUser.passwordUpdatedAt || null,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, email),
         workspace: ws,
       });
     });
@@ -3345,6 +4382,9 @@ async function demarrerServeur(): Promise<void> {
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
+          mustChangePassword: Boolean(match.mustChangePassword),
+          passwordUpdatedAt: match.passwordUpdatedAt || null,
+          pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, match.email),
           workspace: ws,
         });
         return;
@@ -3546,46 +4586,28 @@ async function demarrerServeur(): Promise<void> {
       }
 
       // PARCOURS 3 : REJOINDRE SUR INVITATION
-      const cleInv = String(p.invitationCode || '').trim().toLowerCase();
-      let compInv: any = null;
-      let invCible: any = null;
-      for (const comp of ordonnees) {
-        const inv = (comp.invitations || []).find((i: any) => {
-          if (i.status !== 'en_attente') return false;
-          if (cleInv) {
-            return (
-              String(i.code || '').trim().toLowerCase() === cleInv ||
-              String(i.email || '').trim().toLowerCase() === cleInv
-            );
-          }
-          return String(i.email || '').trim().toLowerCase() === email;
-        });
-        if (inv) {
-          compInv = comp;
-          invCible = inv;
-          break;
+      const cleInv = String(p.invitationCode || '').trim() || email;
+      const rechercheGoogleInv = trouverInvitationDansEspace(ws, cleInv, email);
+      if (!rechercheGoogleInv.ok) {
+        if (rechercheGoogleInv.reason === 'EMAIL_MISMATCH') {
+          const fallbackMatch = trouverInvitationDansEspace(ws, cleInv);
+          res.status(400).json({
+            ok: false,
+            code: 'google_email_mismatch',
+            invitedEmail: fallbackMatch.ok ? fallbackMatch.inv.email : '',
+            googleEmail: email,
+            error: rechercheGoogleInv.error,
+          });
+          return;
         }
-      }
-
-      if (!compInv || !invCible) {
         res.status(400).json({
           ok: false,
-          error: "Aucune invitation en attente ne correspond à ce code ou à ce courriel.",
+          error: rechercheGoogleInv.error,
+          ...(!IS_PRODUCTION ? { debugReason: rechercheGoogleInv.reason } : {}),
         });
         return;
       }
-
-      const emailInvite = String(invCible.email || '').trim().toLowerCase();
-      if (emailInvite !== email) {
-        res.status(400).json({
-          ok: false,
-          code: 'google_email_mismatch',
-          invitedEmail: invCible.email,
-          googleEmail: email,
-          error: `Cette invitation a été envoyée à ${invCible.email}, mais vous êtes connecté avec ${email}.`,
-        });
-        return;
-      }
+      const { comp: compInv, inv: invCible } = rechercheGoogleInv;
 
       const maintenant = new Date().toISOString();
       let userIdFinal = '';
@@ -3619,8 +4641,16 @@ async function demarrerServeur(): Promise<void> {
             : u
         );
       } else {
-        let phoneE164Invite: string | undefined;
-        if (p.phone && String(p.phone).trim() !== '') {
+        const existantGlobalGoogle = rechercherUtilisateursDansEspace(
+          ws,
+          (u) =>
+            (u.googleSub && String(u.googleSub) === googleSub) ||
+            String(u.email || '').trim().toLowerCase() === email ||
+            String(u.googleEmail || '').trim().toLowerCase() === email
+        )[0];
+
+        let phoneE164Invite: string | undefined = existantGlobalGoogle?.user.phoneE164;
+        if (!existantGlobalGoogle && p.phone && String(p.phone).trim() !== '') {
           const normTel = seed.normaliserTelephoneE164(
             String(p.phone),
             String(p.countryCode || p.country_code || 'HT')
@@ -3639,23 +4669,33 @@ async function demarrerServeur(): Promise<void> {
           }
           phoneE164Invite = normTel.e164;
         }
-        userIdFinal = seed.identifiantSuivantMoteur('usr');
+        userIdFinal = existantGlobalGoogle
+          ? existantGlobalGoogle.user.id
+          : seed.identifiantSuivantMoteur('usr');
+        userNameFinal = existantGlobalGoogle?.user.name || fullName;
         compInv.users.push({
           id: userIdFinal,
-          name: fullName,
+          name: userNameFinal,
           email,
-          phone: phoneE164Invite,
+          username: existantGlobalGoogle?.user.username,
+          phone: existantGlobalGoogle?.user.phone || phoneE164Invite,
           phoneE164: phoneE164Invite,
-          phoneVerified: false,
+          phoneVerified: Boolean(existantGlobalGoogle?.user.phoneVerified),
           role: invCible.role,
-          twoFactorEnabled: Boolean(p.twoFactorEnabled),
+          twoFactorEnabled: existantGlobalGoogle
+            ? Boolean(existantGlobalGoogle.user.twoFactorEnabled)
+            : Boolean(p.twoFactorEnabled),
           lastLoginAt: maintenant,
           isActive: true,
           planTier: 'invitation',
           authProvider: 'google',
           googleSub,
           googleEmail: email,
-          hasUsablePassword: false,
+          avatarDataUrl: existantGlobalGoogle?.user.avatarDataUrl,
+          hasUsablePassword: Boolean(existantGlobalGoogle?.user.hasUsablePassword),
+          passwordHash: existantGlobalGoogle?.user.passwordHash,
+          ...(existantGlobalGoogle?.user.isSuperuser ? { isSuperuser: true } : {}),
+          ...(existantGlobalGoogle?.user.isStaff ? { isStaff: true } : {}),
         });
       }
 
@@ -3677,11 +4717,18 @@ async function demarrerServeur(): Promise<void> {
       ws.activeCompanyId = compInv.settings.id;
       sauvegarderEspaceServeur(ws);
 
+      const utilisateurInvite = (compInv.users || []).find((u: any) => u.id === userIdFinal);
+      const isSuperuser = Boolean(utilisateurInvite?.isSuperuser);
+      const isStaff = Boolean(utilisateurInvite?.isStaff || isSuperuser);
+      const attachedCompaniesCount = compterEntreprisesRattacheesUtilisateur(ws, userIdFinal);
+
       const session = creerSession(req, res, {
         userId: userIdFinal,
         userName: userNameFinal,
         userRole: invCible.role,
         companyId: compInv.settings.id,
+        isSuperuser,
+        isStaff,
       });
       res.status(201).json({
         ok: true,
@@ -3691,6 +4738,10 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: userIdFinal,
         currentUserName: userNameFinal,
         currentUserRole: invCible.role,
+        isSuperuser,
+        isStaff,
+        attachedCompaniesCount,
+        pendingInvitations: collecterInvitationsEnAttenteUtilisateur(ws, email),
         workspace: ws,
       });
     });
@@ -3702,62 +4753,620 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
 
-      const currentPassword = String(req.body?.currentPassword || '');
-      const newPassword = String(req.body?.newPassword || '');
-      if (newPassword.length < 6) {
-        res.status(400).json({ ok: false, error: 'Le nouveau mot de passe doit contenir au moins 6 caractères.' });
-        return;
-      }
+      const currentPassword = String(req.body?.currentPassword ?? req.body?.current_password ?? '');
+      const newPassword = String(req.body?.newPassword ?? req.body?.new_password ?? '');
+      const revokeOtherSessions = Boolean(req.body?.revokeOtherSessions ?? req.body?.revoke_other_sessions);
 
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      let userTrouve: any = null;
-      let compTrouvee: any = null;
+      const userTrouve = trouverInfosUtilisateurDansEspace(ws, session.userId);
 
-      for (const comp of Object.values(ws.companies) as any[]) {
-        const u = (comp.users || []).find((item: any) => item.id === session.userId);
-        if (u) {
-          userTrouve = u;
-          compTrouvee = comp;
-          break;
-        }
-      }
-
-      if (!userTrouve || !compTrouvee) {
+      if (!userTrouve) {
         res.status(404).json({ ok: false, error: 'Compte utilisateur introuvable.' });
         return;
       }
 
       const aMotDePasse = userTrouve.hasUsablePassword ?? Boolean(userTrouve.passwordHash);
       if (aMotDePasse && userTrouve.passwordHash) {
-        const hashActuel = seed.hacherMotDePasseLocal(userTrouve.email, currentPassword);
-        if (!currentPassword || hashActuel !== userTrouve.passwordHash) {
+        if (!currentPassword || !verifierMotDePasseCompte(userTrouve.email, currentPassword, userTrouve.passwordHash, seed)) {
           res.status(400).json({ ok: false, error: 'Le mot de passe actuel est incorrect.' });
           return;
         }
       }
 
-      const nouveauHash = seed.hacherMotDePasseLocal(userTrouve.email, newPassword);
+      const verifMdp = validerRobustesseMotDePasseServeur(newPassword, {
+        email: userTrouve.email,
+        username: userTrouve.username,
+        fullName: userTrouve.name,
+      });
+      if (!verifMdp.ok) {
+        res.status(400).json({ ok: false, error: verifMdp.error });
+        return;
+      }
+
+      const nouveauHash = hacherMotDePasseScrypt(newPassword);
       const maintenant = new Date().toISOString();
-      compTrouvee.users = compTrouvee.users.map((u: any) =>
-        u.id === userTrouve.id ? { ...u, passwordHash: nouveauHash, hasUsablePassword: true } : u
+      const { companiesUpdated } = propagerMajMotDePasseUtilisateur(ws, {
+        userId: userTrouve.id,
+        email: userTrouve.email,
+        passwordHash: nouveauHash,
+        mustChangePassword: false,
+        passwordUpdatedAt: maintenant,
+      });
+
+      for (const comp of companiesUpdated) {
+        const membreComp = (comp.users || []).find((u: any) => u.id === userTrouve.id) || userTrouve;
+        comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+          id: seed.identifiantSuivantMoteur('aud'),
+          timestamp: maintenant,
+          userId: userTrouve.id,
+          userName: userTrouve.name,
+          userRole: membreComp.role || session.userRole || 'Propriétaire',
+          action: 'modification',
+          entityType: 'Sécurité utilisateur',
+          entityId: userTrouve.id,
+          entityLabel: userTrouve.name,
+          afterSummary: aMotDePasse
+            ? 'Mot de passe local modifié'
+            : 'Mot de passe local initial défini (compte Google)',
+        });
+      }
+
+      sauvegarderEspaceServeur(ws);
+      if (revokeOtherSessions) {
+        revoquerSessionsUtilisateur(session.userId, session.id);
+      }
+
+      res.json({
+        ok: true,
+        hasUsablePassword: true,
+        mustChangePassword: false,
+        passwordUpdatedAt: maintenant,
+        workspace: ws,
+      });
+    });
+
+    app.post('/api/v1/auth/mot-de-passe/oublie/', async (req: Request, res: Response) => {
+      const ip = extraireIpCliente(req);
+      const identifiant = String(req.body?.identifier || req.body?.email || '').trim();
+      const canalDemande = String(req.body?.channel || 'auto').trim().toLowerCase();
+      const channel = (canalDemande === 'sms' ? 'sms' : canalDemande === 'email' ? 'email' : 'auto') as
+        | 'auto'
+        | 'email'
+        | 'sms';
+      const countryCode = String(req.body?.countryCode || req.body?.country_code || 'HT').trim().toUpperCase();
+
+      if (!identifiant) {
+        res.status(400).json({ ok: false, error: 'Veuillez saisir votre courriel, identifiant ou numéro.' });
+        return;
+      }
+
+      const limIp = verifierLimiteDebit('pwd_reset_ip', ip, 12);
+      if (!limIp.ok) {
+        res.status(429).json({
+          ok: false,
+          error: 'Trop de demandes récentes. Patientez quelques minutes.',
+          retryAfterSeconds: limIp.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const utilisateur = rechercherUtilisateurParIdentifiantReinitialisation(ws, identifiant, countryCode, seed);
+
+      if (!utilisateur || utilisateur.isActive === false) {
+        enregistrerEvenementLimite('pwd_reset_ip', ip);
+        res.json({
+          ok: true,
+          challengeId: crypto.randomUUID(),
+          channel: channel === 'sms' ? 'sms' : 'email',
+          expiresInSeconds: PASSWORD_RESET_TTL_SECONDS,
+          resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+          message:
+            "Si un compte actif correspond à cet identifiant, un code de réinitialisation vient d'être envoyé.",
+        });
+        return;
+      }
+
+      let canalResolu: 'auto' | 'email' | 'sms' = channel;
+      if (channel === 'auto') {
+        const normTel = seed.normaliserTelephoneE164(identifiant, countryCode);
+        if (!identifiant.includes('@') && normTel.ok && utilisateur.phoneVerified && normTel.e164 === utilisateur.phoneE164) {
+          canalResolu = 'sms';
+        } else {
+          canalResolu = 'email';
+        }
+      }
+
+      const envoi = await creerEtEnvoyerDefiReinitialisationServeur({
+        utilisateur,
+        channel: canalResolu,
+        requestIp: ip,
+      });
+      if (!envoi.ok) {
+        res.status(envoi.status).json({
+          ok: false,
+          error: envoi.error,
+          retryAfterSeconds: envoi.retryAfterSeconds,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        challengeId: envoi.challengeId,
+        channel: envoi.channel,
+        expiresInSeconds: envoi.expiresInSeconds,
+        resendCooldownSeconds: envoi.resendCooldownSeconds,
+        message:
+          "Si un compte actif correspond à cet identifiant, un code de réinitialisation vient d'être envoyé.",
+      });
+    });
+
+    app.post('/api/v1/auth/mot-de-passe/oublie/renvoyer/', async (req: Request, res: Response) => {
+      const ip = extraireIpCliente(req);
+      const challengeId = String(req.body?.challengeId || req.body?.challenge_id || '').trim();
+      if (!challengeId) {
+        res.status(400).json({ ok: false, error: 'Identifiant de réinitialisation manquant.' });
+        return;
+      }
+
+      const defis = chargerDefisOtp();
+      const actuel = defis[challengeId];
+      if (!actuel || actuel.purpose !== 'password_reset' || actuel.usedAtMs || actuel.invalidatedAtMs) {
+        res.status(400).json({
+          ok: false,
+          error: 'Session de réinitialisation expirée ou déjà utilisée. Recommencez la demande.',
+        });
+        return;
+      }
+
+      const maintenant = Date.now();
+      if (maintenant < actuel.resendAvailableAtMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((actuel.resendAvailableAtMs - maintenant) / 1000));
+        res.status(429).json({
+          ok: false,
+          error: `Veuillez patienter ${retryAfterSeconds} seconde(s) avant de demander un nouveau code.`,
+          retryAfterSeconds,
+        });
+        return;
+      }
+
+      const ws = await chargerEspaceServeur();
+      const utilisateur = trouverInfosUtilisateurDansEspace(ws, actuel.userId);
+      if (!utilisateur || utilisateur.isActive === false) {
+        res.status(403).json({ ok: false, error: 'Compte introuvable ou désactivé.' });
+        return;
+      }
+
+      const envoi = await creerEtEnvoyerDefiReinitialisationServeur({
+        utilisateur,
+        channel: actuel.channel || 'email',
+        requestIp: ip,
+      });
+      if (!envoi.ok) {
+        res.status(envoi.status).json({
+          ok: false,
+          error: envoi.error,
+          retryAfterSeconds: envoi.retryAfterSeconds,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        challengeId: envoi.challengeId,
+        channel: envoi.channel,
+        expiresInSeconds: envoi.expiresInSeconds,
+        resendCooldownSeconds: envoi.resendCooldownSeconds,
+      });
+    });
+
+    app.post('/api/v1/auth/mot-de-passe/reinitialiser/', async (req: Request, res: Response) => {
+      const ip = extraireIpCliente(req);
+      const limIp = verifierLimiteDebit('auth_ip', ip, AUTH_RATE_LIMIT_IP_15M);
+      if (!limIp.ok) {
+        res.status(429).json({
+          ok: false,
+          error: 'Trop de tentatives récentes. Patientez quelques minutes.',
+          retryAfterSeconds: limIp.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const challengeId = String(req.body?.challengeId || req.body?.challenge_id || '').trim();
+      const code = String(req.body?.code || '').trim();
+      const newPassword = String(req.body?.newPassword ?? req.body?.new_password ?? '');
+      const confirmPassword = String(req.body?.confirmPassword ?? req.body?.confirm_password ?? '');
+
+      if (!challengeId) {
+        res.status(400).json({ ok: false, error: 'Identifiant de réinitialisation manquant.' });
+        return;
+      }
+      if (confirmPassword && newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Les deux mots de passe ne correspondent pas.' });
+        return;
+      }
+
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const defisPre = chargerDefisOtp();
+      const defiPre = defisPre[challengeId];
+      if (defiPre && defiPre.purpose === 'password_reset') {
+        const userPre = trouverInfosUtilisateurDansEspace(ws, defiPre.userId);
+        if (userPre) {
+          if (userPre.isActive === false) {
+            res.status(403).json({ ok: false, error: 'Ce compte est désactivé.' });
+            return;
+          }
+          const verifMdp = validerRobustesseMotDePasseServeur(newPassword, {
+            email: userPre.email,
+            username: userPre.username,
+            fullName: userPre.name,
+          });
+          if (!verifMdp.ok) {
+            res.status(400).json({ ok: false, error: verifMdp.error });
+            return;
+          }
+        }
+      }
+
+      const verif = validerDefiOtpServeur({ challengeId, code, purpose: 'password_reset' });
+      if (!verif.ok) {
+        enregistrerEvenementLimite('auth_ip', ip);
+        res.status(verif.status).json({ ok: false, error: verif.error });
+        return;
+      }
+
+      const userCible = trouverInfosUtilisateurDansEspace(ws, verif.defi.userId);
+      if (!userCible || userCible.isActive === false) {
+        res.status(403).json({ ok: false, error: 'Compte introuvable ou désactivé.' });
+        return;
+      }
+
+      const verifFinal = validerRobustesseMotDePasseServeur(newPassword, {
+        email: userCible.email,
+        username: userCible.username,
+        fullName: userCible.name,
+      });
+      if (!verifFinal.ok) {
+        res.status(400).json({ ok: false, error: verifFinal.error });
+        return;
+      }
+
+      const nouveauHash = hacherMotDePasseScrypt(newPassword);
+      const maintenant = new Date().toISOString();
+      const { companiesUpdated } = propagerMajMotDePasseUtilisateur(ws, {
+        userId: userCible.id,
+        email: userCible.email,
+        passwordHash: nouveauHash,
+        mustChangePassword: false,
+        passwordUpdatedAt: maintenant,
+      });
+
+      for (const comp of companiesUpdated) {
+        const membreComp = (comp.users || []).find((u: any) => u.id === userCible.id) || userCible;
+        comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+          id: seed.identifiantSuivantMoteur('aud'),
+          timestamp: maintenant,
+          userId: userCible.id,
+          userName: userCible.name,
+          userRole: membreComp.role || 'Employé',
+          action: 'modification',
+          entityType: 'Sécurité utilisateur',
+          entityId: userCible.id,
+          entityLabel: userCible.name,
+          afterSummary: `Mot de passe réinitialisé par code (${verif.defi.channel || 'email'})`,
+        });
+      }
+
+      sauvegarderEspaceServeur(ws);
+      revoquerSessionsUtilisateur(userCible.id);
+
+      res.json({
+        ok: true,
+        message: 'Votre mot de passe a été réinitialisé. Vous pouvez maintenant vous connecter.',
+      });
+    });
+
+    app.post('/api/v1/auth/membres/creer/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const compId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
+      const comp = ws.companies?.[compId];
+      if (!comp) {
+        res.status(404).json({ ok: false, error: 'Entreprise introuvable.' });
+        return;
+      }
+      const membreActeur = (comp.users || []).find((u: any) => u.id === session.userId && u.isActive);
+      const roleActeur = membreActeur?.role || (session.isSuperuser ? 'Superutilisateur plateforme' : '');
+      if (!session.isSuperuser && !['Propriétaire', 'Administrateur'].includes(roleActeur)) {
+        res.status(403).json({
+          ok: false,
+          error: 'Seuls les propriétaires et administrateurs peuvent créer un membre directement.',
+        });
+        return;
+      }
+
+      const controleLimite = seed.verifierLimiteUtilisateurs(comp, ws.plans);
+      if (!controleLimite.allowed) {
+        res.status(403).json({
+          ok: false,
+          error: controleLimite.reason || "Limite d'utilisateurs atteinte pour votre forfait actuel.",
+        });
+        return;
+      }
+
+      const p = req.body || {};
+      const fullName = String(p.fullName || p.full_name || p.name || '').trim();
+      const email = String(p.email || '').trim().toLowerCase();
+      const usernameBrut = String(p.username || '').trim();
+      const role = String(p.role || 'Comptable').trim();
+      const tempPassword = String(p.temporaryPassword ?? p.temporary_password ?? '');
+      const mustChangePassword =
+        p.mustChangePassword !== undefined
+          ? Boolean(p.mustChangePassword)
+          : p.must_change_password !== undefined
+            ? Boolean(p.must_change_password)
+            : true;
+
+      if (!fullName) {
+        res.status(400).json({ ok: false, error: 'Le nom complet est obligatoire.' });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ ok: false, error: 'Adresse courriel invalide.' });
+        return;
+      }
+
+      const existantsEmail = rechercherUtilisateursDansEspace(
+        ws,
+        (u) => String(u.email || '').trim().toLowerCase() === email
       );
-      compTrouvee.auditLogs = seed.ajouterJournalAuditScelle(compTrouvee.auditLogs, {
+      if (existantsEmail.length > 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'Un compte ClairLivre existe déjà avec ce courriel. Utilisez l’invitation par code.',
+        });
+        return;
+      }
+
+      let usernamePropre: string | undefined;
+      if (usernameBrut) {
+        const verifUser = seed.validerNomUtilisateur(usernameBrut);
+        if (!verifUser.ok) {
+          res.status(400).json({ ok: false, error: verifUser.error });
+          return;
+        }
+        const pris = rechercherUtilisateursDansEspace(
+          ws,
+          (u) => String(u.username || '').trim().toLowerCase() === verifUser.username.toLowerCase()
+        );
+        if (pris.length > 0) {
+          res.status(400).json({ ok: false, error: "Ce nom d'utilisateur est déjà utilisé." });
+          return;
+        }
+        usernamePropre = verifUser.username;
+      }
+
+      const verifMdp = validerRobustesseMotDePasseServeur(tempPassword, {
+        email,
+        username: usernamePropre,
+        fullName,
+      });
+      if (!verifMdp.ok) {
+        res.status(400).json({ ok: false, error: verifMdp.error });
+        return;
+      }
+
+      const maintenant = new Date().toISOString();
+      const nouvelId = seed.identifiantSuivantMoteur('usr');
+      const nouveauMembre = {
+        id: nouvelId,
+        name: fullName,
+        email,
+        ...(usernamePropre ? { username: usernamePropre } : {}),
+        role,
+        twoFactorEnabled: false,
+        lastLoginAt: maintenant,
+        isActive: true,
+        passwordHash: hacherMotDePasseScrypt(tempPassword),
+        hasUsablePassword: true,
+        mustChangePassword,
+        passwordUpdatedAt: maintenant,
+        planTier: 'pro',
+        authProvider: 'local',
+      };
+      comp.users = [...(comp.users || []), nouveauMembre];
+      comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
         id: seed.identifiantSuivantMoteur('aud'),
         timestamp: maintenant,
-        userId: userTrouve.id,
-        userName: userTrouve.name,
-        userRole: userTrouve.role,
-        action: 'modification',
-        entityType: 'Sécurité utilisateur',
-        entityId: userTrouve.id,
-        entityLabel: userTrouve.name,
-        afterSummary: aMotDePasse
-          ? 'Mot de passe local modifié'
-          : 'Mot de passe local initial défini (compte Google)',
+        userId: session.userId,
+        userName: session.userName,
+        userRole: roleActeur || 'Propriétaire',
+        action: 'création',
+        entityType: 'Utilisateur',
+        entityId: nouvelId,
+        entityLabel: fullName,
+        afterSummary: `Création directe (${role}) avec mot de passe initial${mustChangePassword ? ' (renouvellement requis)' : ''}`,
       });
       sauvegarderEspaceServeur(ws);
-      res.json({ ok: true, hasUsablePassword: true, workspace: ws });
+
+      res.status(201).json({
+        ok: true,
+        membre: {
+          id: nouveauMembre.id,
+          name: nouveauMembre.name,
+          email: nouveauMembre.email,
+          username: nouveauMembre.username,
+          role: nouveauMembre.role,
+          mustChangePassword,
+          passwordUpdatedAt: maintenant,
+        },
+        mustChangePassword,
+        workspace: ws,
+      });
+    });
+
+    app.post('/api/v1/auth/membres/:id/reinitialiser-mot-de-passe/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ ok: false, error: 'Authentification requise.' });
+        return;
+      }
+
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
+      const compId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
+      const comp = ws.companies?.[compId];
+      if (!comp) {
+        res.status(404).json({ ok: false, error: 'Entreprise introuvable.' });
+        return;
+      }
+      const membreActeur = (comp.users || []).find((u: any) => u.id === session.userId && u.isActive);
+      const roleActeur = membreActeur?.role || (session.isSuperuser ? 'Superutilisateur plateforme' : '');
+      if (!session.isSuperuser && !['Propriétaire', 'Administrateur'].includes(roleActeur)) {
+        res.status(403).json({
+          ok: false,
+          error: 'Seuls les propriétaires et administrateurs peuvent gérer les mots de passe de l’équipe.',
+        });
+        return;
+      }
+
+      const membreId = String(req.params.id || '').trim();
+      const cible = (comp.users || []).find((u: any) => String(u.id) === membreId);
+      if (!cible) {
+        res.status(404).json({ ok: false, error: 'Membre introuvable dans cette entreprise.' });
+        return;
+      }
+      if (cible.isSuperuser && !session.isSuperuser) {
+        res.status(403).json({
+          ok: false,
+          error: 'Seul un superutilisateur plateforme peut modifier les identifiants d’un superutilisateur.',
+        });
+        return;
+      }
+      if (cible.role === 'Propriétaire' && roleActeur !== 'Propriétaire' && !session.isSuperuser) {
+        res.status(403).json({
+          ok: false,
+          error: 'Seul le propriétaire du dossier peut réinitialiser le mot de passe du propriétaire.',
+        });
+        return;
+      }
+
+      const p = req.body || {};
+      const mode = p.mode === 'send_reset' ? 'send_reset' : 'temp_password';
+      const maintenant = new Date().toISOString();
+
+      if (mode === 'send_reset') {
+        const canalDemande = String(p.channel || 'auto').trim().toLowerCase();
+        const channel = (canalDemande === 'sms' ? 'sms' : canalDemande === 'email' ? 'email' : 'auto') as
+          | 'auto'
+          | 'email'
+          | 'sms';
+        const envoi = await creerEtEnvoyerDefiReinitialisationServeur({
+          utilisateur: cible,
+          channel,
+          requestIp: extraireIpCliente(req),
+        });
+        if (!envoi.ok) {
+          res.status(envoi.status).json({
+            ok: false,
+            error: envoi.error,
+            retryAfterSeconds: envoi.retryAfterSeconds,
+          });
+          return;
+        }
+        comp.auditLogs = seed.ajouterJournalAuditScelle(comp.auditLogs, {
+          id: seed.identifiantSuivantMoteur('aud'),
+          timestamp: maintenant,
+          userId: session.userId,
+          userName: session.userName,
+          userRole: roleActeur || 'Propriétaire',
+          action: 'modification',
+          entityType: 'Sécurité utilisateur',
+          entityId: cible.id,
+          entityLabel: cible.name,
+          afterSummary: `Code de réinitialisation envoyé par administrateur (${envoi.channel})`,
+        });
+        sauvegarderEspaceServeur(ws);
+        res.json({
+          ok: true,
+          mode: 'send_reset',
+          channel: envoi.channel,
+          message: `Un code de réinitialisation a été envoyé à ${cible.name}.`,
+        });
+        return;
+      }
+
+      const tempPassword = String(p.temporaryPassword ?? p.temporary_password ?? '');
+      const mustChangePassword =
+        p.mustChangePassword !== undefined
+          ? Boolean(p.mustChangePassword)
+          : p.must_change_password !== undefined
+            ? Boolean(p.must_change_password)
+            : true;
+      const revokeSessions =
+        p.revokeSessions !== undefined
+          ? Boolean(p.revokeSessions)
+          : p.revoke_sessions !== undefined
+            ? Boolean(p.revoke_sessions)
+            : true;
+
+      const verifMdp = validerRobustesseMotDePasseServeur(tempPassword, {
+        email: cible.email,
+        username: cible.username,
+        fullName: cible.name,
+      });
+      if (!verifMdp.ok) {
+        res.status(400).json({ ok: false, error: verifMdp.error });
+        return;
+      }
+
+      const nouveauHash = hacherMotDePasseScrypt(tempPassword);
+      const { companiesUpdated } = propagerMajMotDePasseUtilisateur(ws, {
+        userId: cible.id,
+        email: cible.email,
+        passwordHash: nouveauHash,
+        mustChangePassword,
+        passwordUpdatedAt: maintenant,
+      });
+
+      for (const compMaj of companiesUpdated) {
+        compMaj.auditLogs = seed.ajouterJournalAuditScelle(compMaj.auditLogs, {
+          id: seed.identifiantSuivantMoteur('aud'),
+          timestamp: maintenant,
+          userId: session.userId,
+          userName: session.userName,
+          userRole: roleActeur || 'Propriétaire',
+          action: 'modification',
+          entityType: 'Sécurité utilisateur',
+          entityId: cible.id,
+          entityLabel: cible.name,
+          afterSummary: `Mot de passe temporaire défini par administrateur${mustChangePassword ? ' (renouvellement imposé)' : ''}`,
+        });
+      }
+
+      sauvegarderEspaceServeur(ws);
+      if (revokeSessions) {
+        revoquerSessionsUtilisateur(cible.id, cible.id === session.userId ? session.id : undefined);
+      }
+
+      res.json({
+        ok: true,
+        mode: 'temp_password',
+        mustChangePassword,
+        passwordUpdatedAt: maintenant,
+        workspace: ws,
+        message: `Mot de passe temporaire enregistré pour ${cible.name}.`,
+      });
     });
 
     app.post('/api/v1/auth/deconnexion/', async (req: Request, res: Response) => {
