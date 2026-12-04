@@ -9,6 +9,7 @@ from apps.utilisateurs.services_invitations import (
     collecter_invitations_en_attente_utilisateur,
     synchroniser_invitations_snapshot_vers_db,
 )
+from .packs_pays import resoudre_geo_depuis_requete
 from .models import (
     CentreCout,
     DeclarationTaxe,
@@ -73,6 +74,15 @@ def _resoudre_acces_entreprise_snapshot(user, cid: str, comp_val: dict | None, a
 
     return False, None, None
 
+
+
+class GeoDefaultsView(APIView):
+    """Détecte dynamiquement les valeurs régionales initiales (pays, devise, fuseau, langue, pack pays)."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        return Response({"ok": True, **resoudre_geo_depuis_requete(request)})
 
 
 class DemandeContactView(APIView):

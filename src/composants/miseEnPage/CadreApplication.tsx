@@ -58,10 +58,13 @@ import {
   sauvegardeHebdomadaireRequise,
   serviceDonnees,
 } from '../../services/serviceDonnees';
-import { FR } from '../../traductions/fr';
-import type { CodeDevise, ParametresEntreprise, RouteApplication } from '../../types/comptabilite';
+import { listerDevises } from '../../configuration/devises';
+import { listerPacksPays, obtenirPackPays, type CodePackPays } from '../../configuration/packsPays';
+import { LANGUES_SUPPORTEES, utiliserTraduction } from '../../traductions';
+import type { CodeDevise, CodeLangue, ParametresEntreprise, RouteApplication } from '../../types/comptabilite';
 import { telechargerBlob } from '../../utilitaires/exportations';
 import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
+import { detecterPaysParDefautNavigateur } from '../../utilitaires/telephone';
 import {
   AvatarUtilisateur,
   BoutonPrincipal,
@@ -74,55 +77,57 @@ interface GroupeNavigation {
   items: { id: RouteApplication; label: string; icon: React.ComponentType<{ className?: string }> }[];
 }
 
-const GROUPES_NAVIGATION: GroupeNavigation[] = [
-  {
-    label: FR.groupesNavigation.principal,
-    items: [
-      { id: 'tableau-de-bord', label: FR.navigation.tableauDeBord, icon: LayoutDashboard },
-      { id: 'banque', label: FR.navigation.banque, icon: Landmark },
-    ],
-  },
-  {
-    label: FR.groupesNavigation.operations,
-    items: [
-      { id: 'ventes', label: FR.navigation.ventes, icon: TrendingUp },
-      { id: 'depenses', label: FR.navigation.depenses, icon: Receipt },
-      { id: 'projets', label: FR.navigation.projets, icon: Clock },
-      { id: 'paie', label: FR.navigation.paie, icon: Users },
-    ],
-  },
-  {
-    label: FR.groupesNavigation.finance,
-    items: [
-      { id: 'comptabilite', label: FR.navigation.comptabilite, icon: Calculator },
-      { id: 'taxes', label: FR.navigation.taxes, icon: BadgePercent },
-      { id: 'multi-devises', label: FR.navigation.multiDevises, icon: Coins },
-      { id: 'rapports', label: FR.navigation.rapports, icon: BarChart3 },
-      { id: 'automatisation', label: FR.navigation.automatisation, icon: Zap },
-      { id: 'documents', label: FR.navigation.documents, icon: FolderOpen },
-    ],
-  },
-  {
-    label: FR.groupesNavigation.organisation,
-    items: [
-      { id: 'espace-comptable', label: FR.navigation.espaceComptable, icon: Briefcase },
-      { id: 'integrations', label: FR.navigation.integrations, icon: Grid2x2 },
-      { id: 'abonnement', label: FR.navigation.abonnement, icon: CreditCard },
-      { id: 'profil', label: FR.navigation.profil, icon: User },
-      { id: 'utilisateurs', label: FR.navigation.utilisateurs, icon: ShieldCheck },
-      { id: 'parametres', label: FR.navigation.parametres, icon: Settings },
-      { id: 'aide', label: FR.navigation.aide, icon: CircleHelp },
-    ],
-  },
-];
-
 export function CadreApplication({ children }: { children: React.ReactNode }) {
+  const { langue, dict, t } = utiliserTraduction();
+  const groupesNavigation: GroupeNavigation[] = [
+    {
+      label: dict.groupesNavigation.principal,
+      items: [
+        { id: 'tableau-de-bord', label: dict.navigation.tableauDeBord, icon: LayoutDashboard },
+        { id: 'banque', label: dict.navigation.banque, icon: Landmark },
+      ],
+    },
+    {
+      label: dict.groupesNavigation.operations,
+      items: [
+        { id: 'ventes', label: dict.navigation.ventes, icon: TrendingUp },
+        { id: 'depenses', label: dict.navigation.depenses, icon: Receipt },
+        { id: 'projets', label: dict.navigation.projets, icon: Clock },
+        { id: 'paie', label: dict.navigation.paie, icon: Users },
+      ],
+    },
+    {
+      label: dict.groupesNavigation.finance,
+      items: [
+        { id: 'comptabilite', label: dict.navigation.comptabilite, icon: Calculator },
+        { id: 'taxes', label: dict.navigation.taxes, icon: BadgePercent },
+        { id: 'multi-devises', label: dict.navigation.multiDevises, icon: Coins },
+        { id: 'rapports', label: dict.navigation.rapports, icon: BarChart3 },
+        { id: 'automatisation', label: dict.navigation.automatisation, icon: Zap },
+        { id: 'documents', label: dict.navigation.documents, icon: FolderOpen },
+      ],
+    },
+    {
+      label: dict.groupesNavigation.organisation,
+      items: [
+        { id: 'espace-comptable', label: dict.navigation.espaceComptable, icon: Briefcase },
+        { id: 'integrations', label: dict.navigation.integrations, icon: Grid2x2 },
+        { id: 'abonnement', label: dict.navigation.abonnement, icon: CreditCard },
+        { id: 'profil', label: dict.navigation.profil, icon: User },
+        { id: 'utilisateurs', label: dict.navigation.utilisateurs, icon: ShieldCheck },
+        { id: 'parametres', label: dict.navigation.parametres, icon: Settings },
+        { id: 'aide', label: dict.navigation.aide, icon: CircleHelp },
+      ],
+    },
+  ];
+
   const {
     workspace,
     subscriptionSummary,
     activeRoute,
     sidebarCollapsed,
     definirRoute,
+    definirLangueInterface,
     basculerBarreLaterale,
     basculerModeSombre,
     definirRechercheOuverte,
@@ -239,18 +244,32 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     telechargerBlob(blob, `clairlivre_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`);
     marquerSauvegardeTelechargee();
     afficherNotification({
-      title: 'Sauvegarde JSON téléchargée',
-      description: 'Fichier contrôlé par empreinte SHA-256 prêt à être archivé.',
+      title: dict.cadre.sauvegardeToastTitre,
+      description: dict.cadre.sauvegardeToastDesc,
       variant: 'succes',
     });
   };
 
-  // Formulaire création d'entreprise
+  // Formulaire création d'entreprise (profil pays configurable)
+  const packsPays = listerPacksPays();
+  const packInitial = obtenirPackPays(
+    entreprise?.settings.countryPackCode || undefined,
+    entreprise?.settings.countryCode || detecterPaysParDefautNavigateur()
+  );
   const [nomNouvelleEnt, setNomNouvelleEnt] = useState('');
   const [secteurNouvelleEnt, setSecteurNouvelleEnt] = useState<ParametresEntreprise['sector']>('services');
-  const [villeNouvelleEnt, setVilleNouvelleEnt] = useState('Port-au-Prince');
-  const [deviseNouvelleEnt, setDeviseNouvelleEnt] = useState<CodeDevise>('HTG');
+  const [packNouvelleEnt, setPackNouvelleEnt] = useState<CodePackPays>(packInitial.code);
+  const [paysNouvelleEnt, setPaysNouvelleEnt] = useState(packInitial.countryName);
+  const [villeNouvelleEnt, setVilleNouvelleEnt] = useState('');
+  const [deviseNouvelleEnt, setDeviseNouvelleEnt] = useState<CodeDevise>(packInitial.primaryCurrency);
   const [nifNouvelleEnt, setNifNouvelleEnt] = useState('');
+
+  const appliquerPackNouvelleEnt = (codePack: CodePackPays) => {
+    const pack = obtenirPackPays(codePack);
+    setPackNouvelleEnt(pack.code);
+    setPaysNouvelleEnt(pack.countryName);
+    setDeviseNouvelleEnt(pack.primaryCurrency);
+  };
 
   // Raccourci clavier Ctrl+K / Cmd+K pour la recherche globale
   useEffect(() => {
@@ -304,17 +323,31 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
   const gererCreationEntreprise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nomNouvelleEnt.trim() || creationEntrepriseEnCours) return;
+    const pack = obtenirPackPays(packNouvelleEnt);
     setCreationEntrepriseEnCours(true);
     const res = await creerEntreprise({
       name: nomNouvelleEnt.trim(),
       sector: secteurNouvelleEnt,
-      city: villeNouvelleEnt.trim() || 'Port-au-Prince',
+      country: paysNouvelleEnt.trim() || pack.countryName,
+      countryCode: pack.countryCode,
+      city: villeNouvelleEnt.trim() || pack.defaultCity,
       primaryCurrency: deviseNouvelleEnt,
-      nif: nifNouvelleEnt.trim() || '000-000-000-0',
+      nif: nifNouvelleEnt.trim(),
+      countryPackCode: pack.code,
+      accountingStandard: pack.accountingStandard,
+      taxIdLabel: pack.taxIdLabel,
+      indirectTaxLabel: pack.indirectTaxName,
+      taxAuthorityName: pack.taxAuthorityName,
+      locale: pack.defaultLocale,
+      language: langue || pack.defaultLanguage,
+      timezone: pack.defaultTimezone,
+      dateFormat: pack.dateFormat,
+      fiscalYearStartMonth: pack.fiscalYearStartMonth,
     });
     setCreationEntrepriseEnCours(false);
     if (res.ok) {
       setNomNouvelleEnt('');
+      setVilleNouvelleEnt('');
       setNifNouvelleEnt('');
       definirModaleNouvelleEntrepriseOuverte(false);
     }
@@ -359,8 +392,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={basculerBarreLaterale}
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            title={sidebarCollapsed ? 'Déplier le menu' : 'Réduire le menu'}
-            aria-label="Basculer le menu latéral"
+            title={sidebarCollapsed ? dict.cadre.deplierMenu : dict.cadre.reduireMenu}
+            aria-label={dict.cadre.basculerMenu}
           >
             {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
@@ -375,10 +408,10 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors cursor-pointer ${
                 sidebarCollapsed ? 'px-0' : ''
               }`}
-              title={FR.barreSuperieure.boutonNouveau}
+              title={dict.barreSuperieure.boutonNouveau}
             >
               <Plus className="w-4 h-4 shrink-0" />
-              {!sidebarCollapsed && <span>{FR.barreSuperieure.boutonNouveau}</span>}
+              {!sidebarCollapsed && <span>{dict.barreSuperieure.boutonNouveau}</span>}
             </button>
           </div>
         )}
@@ -389,14 +422,14 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             <div>
               {!sidebarCollapsed && (
                 <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500 tracking-wide">
-                  Supervision plateforme
+                  {dict.cadre.supervisionPlateforme}
                 </div>
               )}
               <div className="space-y-0.5">
                 <button
                   type="button"
                   onClick={() => definirRoute('admin-plateforme')}
-                  title={sidebarCollapsed ? 'Console plateforme' : undefined}
+                  title={sidebarCollapsed ? dict.cadre.consolePlateforme : undefined}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     activeRoute === 'admin-plateforme'
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
@@ -404,35 +437,35 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   } ${sidebarCollapsed ? 'justify-center' : ''}`}
                 >
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">Console plateforme</span>}
+                  {!sidebarCollapsed && <span className="truncate">{dict.cadre.consolePlateforme}</span>}
                 </button>
                 <button
                   type="button"
                   onClick={() => definirModaleNouvelleEntrepriseOuverte(true)}
-                  title={sidebarCollapsed ? 'Créer mon entreprise' : undefined}
+                  title={sidebarCollapsed ? dict.cadre.creerMonEntreprise : undefined}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer ${
                     sidebarCollapsed ? 'justify-center' : ''
                   }`}
                 >
                   <Plus className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">Créer mon entreprise</span>}
+                  {!sidebarCollapsed && <span className="truncate">{dict.cadre.creerMonEntreprise}</span>}
                 </button>
                 <a
                   href="/admin/"
                   target="_blank"
                   rel="noopener noreferrer"
-                  title={sidebarCollapsed ? 'Django Admin' : undefined}
+                  title={sidebarCollapsed ? dict.cadre.djangoAdmin : undefined}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
                     sidebarCollapsed ? 'justify-center' : ''
                   }`}
                 >
                   <ExternalLink className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">Django Admin (/admin/)</span>}
+                  {!sidebarCollapsed && <span className="truncate">{dict.cadre.djangoAdmin}</span>}
                 </a>
                 <button
                   type="button"
                   onClick={() => definirRoute('profil')}
-                  title={sidebarCollapsed ? 'Mon profil & photo' : undefined}
+                  title={sidebarCollapsed ? dict.cadre.monProfilPhoto : undefined}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     activeRoute === 'profil'
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
@@ -440,12 +473,12 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   } ${sidebarCollapsed ? 'justify-center' : ''}`}
                 >
                   <User className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">Mon profil &amp; photo</span>}
+                  {!sidebarCollapsed && <span className="truncate">{dict.cadre.monProfilPhoto}</span>}
                 </button>
                 <button
                   type="button"
                   onClick={() => definirRoute('aide')}
-                  title={sidebarCollapsed ? FR.navigation.aide : undefined}
+                  title={sidebarCollapsed ? dict.navigation.aide : undefined}
                   className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                     activeRoute === 'aide'
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
@@ -453,7 +486,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   } ${sidebarCollapsed ? 'justify-center' : ''}`}
                 >
                   <CircleHelp className="w-4 h-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">{FR.navigation.aide}</span>}
+                  {!sidebarCollapsed && <span className="truncate">{dict.navigation.aide}</span>}
                 </button>
               </div>
             </div>
@@ -463,14 +496,14 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 <div>
                   {!sidebarCollapsed && (
                     <div className="px-2.5 mb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500 tracking-wide">
-                      Administration plateforme
+                      {dict.cadre.adminPlateforme}
                     </div>
                   )}
                   <div className="space-y-0.5">
                     <button
                       type="button"
                       onClick={() => definirRoute('admin-plateforme')}
-                      title={sidebarCollapsed ? 'Console plateforme' : undefined}
+                      title={sidebarCollapsed ? dict.cadre.consolePlateforme : undefined}
                       className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                         activeRoute === 'admin-plateforme'
                           ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold'
@@ -478,12 +511,12 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       } ${sidebarCollapsed ? 'justify-center' : ''}`}
                     >
                       <ShieldCheck className="w-4 h-4 shrink-0" />
-                      {!sidebarCollapsed && <span className="truncate">Console plateforme</span>}
+                      {!sidebarCollapsed && <span className="truncate">{dict.cadre.consolePlateforme}</span>}
                     </button>
                   </div>
                 </div>
               )}
-              {GROUPES_NAVIGATION.map((groupe) => {
+              {groupesNavigation.map((groupe) => {
                 const itemsAutorises = groupe.items.filter((item) =>
                   peutAccederRoute(currentUserRole, item.id, isSuperuser)
                 );
@@ -538,7 +571,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               className="w-full text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
             >
               <div className="flex items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200">
-                <span>Premiers pas</span>
+                <span>{dict.cadre.premiersPas}</span>
                 <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                   {Object.values(entreprise.settings.onboardingSteps).filter(Boolean).length}/5
                 </span>
@@ -556,13 +589,13 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => definirModaleDeconnexionOuverte(true)}
-            title="Se déconnecter"
+            title={dict.cadre.seDeconnecter}
             className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer ${
               sidebarCollapsed ? 'justify-center' : ''
             }`}
           >
             <LogOut className="w-4 h-4 shrink-0" />
-            {!sidebarCollapsed && <span className="whitespace-nowrap">Se déconnecter</span>}
+            {!sidebarCollapsed && <span className="whitespace-nowrap">{dict.cadre.seDeconnecter}</span>}
           </button>
         </div>
       </aside>
@@ -576,7 +609,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-2 min-w-0">
               <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold text-slate-800 dark:text-slate-100">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span className="truncate">Console plateforme · {plateforme.platformName}</span>
+                <span className="truncate">{t('cadre.consolePlateformeNom', undefined, { nom: plateforme.platformName })}</span>
               </div>
               <button
                 type="button"
@@ -584,8 +617,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Créer mon entreprise</span>
-                <span className="sm:hidden">Mon entreprise</span>
+                <span className="hidden sm:inline">{dict.cadre.creerMonEntreprise}</span>
+                <span className="sm:hidden">{dict.cadre.monEntrepriseCourt}</span>
               </button>
             </div>
           ) : (
@@ -619,7 +652,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 {menuEntrepriseOuvert && (
                   <div className="absolute left-0 mt-1.5 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40">
                     <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-400">
-                      {FR.barreSuperieure.changerEntreprise}
+                      {dict.barreSuperieure.changerEntreprise}
                     </div>
                     {listeEntreprises.map((comp) => (
                       <button
@@ -665,7 +698,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      {FR.barreSuperieure.nouvelleEntreprise}
+                      {dict.barreSuperieure.nouvelleEntreprise}
                     </button>
                   </div>
                 )}
@@ -684,7 +717,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Nouveau</span>
+                  <span>{dict.barreSuperieure.boutonNouveau.replace(/^\+\s*/, '')}</span>
                   <ChevronDown className="w-3.5 h-3.5 opacity-80" />
                 </button>
 
@@ -692,25 +725,25 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   <div className="absolute left-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40 grid grid-cols-1 gap-0.5">
                     {(
                       [
-                        ['invoice', FR.creationRapide.facture, FileText],
-                        ['prefacture', FR.creationRapide.prefacture, FileText],
-                        ['quote', FR.creationRapide.devis, BookOpen],
-                        ['customer_order', FR.creationRapide.commandeClient, ShoppingCart],
-                        ['sales_receipt', FR.creationRapide.recuVente, Receipt],
-                        ['payment_in', FR.creationRapide.encaissement, Coins],
-                        ['customer_refund', FR.creationRapide.remboursementClient, RotateCcw],
-                        ['expense', FR.creationRapide.depense, Receipt],
-                        ['bill', FR.creationRapide.factureFournisseur, FileText],
-                        ['purchase_order', FR.creationRapide.bonCommande, ShoppingCart],
-                        ['batch_entry', FR.creationRapide.saisieLot, Layers],
-                        ['recurring_tpl', FR.creationRapide.modeleRecurrent, Repeat],
-                        ['customer', FR.creationRapide.client, Users],
-                        ['vendor', FR.creationRapide.fournisseur, Building2],
-                        ['product', FR.creationRapide.produit, Grid2x2],
-                        ['journal', FR.creationRapide.ecriture, Calculator],
-                        ['transfer', FR.creationRapide.virement, ArrowLeftRight],
-                        ['bank_deposit', FR.creationRapide.depotBancaire, Landmark],
-                        ['internal_task', FR.creationRapide.tacheInterne, CheckSquare],
+                        ['invoice', dict.creationRapide.facture, FileText],
+                        ['prefacture', dict.creationRapide.prefacture, FileText],
+                        ['quote', dict.creationRapide.devis, BookOpen],
+                        ['customer_order', dict.creationRapide.commandeClient, ShoppingCart],
+                        ['sales_receipt', dict.creationRapide.recuVente, Receipt],
+                        ['payment_in', dict.creationRapide.encaissement, Coins],
+                        ['customer_refund', dict.creationRapide.remboursementClient, RotateCcw],
+                        ['expense', dict.creationRapide.depense, Receipt],
+                        ['bill', dict.creationRapide.factureFournisseur, FileText],
+                        ['purchase_order', dict.creationRapide.bonCommande, ShoppingCart],
+                        ['batch_entry', dict.creationRapide.saisieLot, Layers],
+                        ['recurring_tpl', dict.creationRapide.modeleRecurrent, Repeat],
+                        ['customer', dict.creationRapide.client, Users],
+                        ['vendor', dict.creationRapide.fournisseur, Building2],
+                        ['product', dict.creationRapide.produit, Grid2x2],
+                        ['journal', dict.creationRapide.ecriture, Calculator],
+                        ['transfer', dict.creationRapide.virement, ArrowLeftRight],
+                        ['bank_deposit', dict.creationRapide.depotBancaire, Landmark],
+                        ['internal_task', dict.creationRapide.tacheInterne, CheckSquare],
                       ] as const
                     ).map(([cle, libelle, Icone]) => (
                       <button
@@ -740,7 +773,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               className="hidden lg:flex items-center gap-2.5 flex-1 max-w-md px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate flex-1 text-left">{FR.barreSuperieure.recherchePlaceholder}</span>
+              <span className="truncate flex-1 text-left">{dict.barreSuperieure.recherchePlaceholder}</span>
               <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded">
                 Ctrl+K
               </kbd>
@@ -755,7 +788,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => definirRechercheOuverte(true)}
                   className="lg:hidden p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  aria-label="Recherche globale"
+                  aria-label={dict.cadre.rechercheGlobaleAria}
                 >
                   <Search className="w-4 h-4" />
                 </button>
@@ -764,13 +797,28 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => definirAssistantOuvert(true)}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-                  title="Assistant financier IA"
+                  title={dict.cadre.assistantIaTitre}
                 >
                   <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                  <span className="hidden sm:inline">{FR.barreSuperieure.assistant}</span>
+                  <span className="hidden sm:inline">{dict.barreSuperieure.assistant}</span>
                 </button>
               </>
             )}
+
+            {/* Sélecteur de langue interface (FR / EN / HT / ES) */}
+            <select
+              aria-label={dict.cadre.langueInterfaceAria}
+              value={langue}
+              onChange={(e) => definirLangueInterface(e.target.value as CodeLangue)}
+              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              title={dict.cadre.langueTitre}
+            >
+              {LANGUES_SUPPORTEES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.shortLabel}
+                </option>
+              ))}
+            </select>
 
             {/* Notifications (alertes entreprise + invitations en attente pour tout utilisateur) */}
             <div className="relative">
@@ -783,7 +831,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   setMenuProfilOuvert(false);
                 }}
                 className="relative p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                aria-label={FR.barreSuperieure.notifications}
+                aria-label={dict.barreSuperieure.notifications}
               >
                 <Bell className="w-4 h-4" />
                 {nbNotifs > 0 && (
@@ -797,7 +845,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 <div className="absolute right-0 mt-1.5 w-80 sm:w-96 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-3 z-40">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
                     <span className="text-xs font-semibold">
-                      Alertes &amp; invitations{nbNotifs > 0 ? ` (${nbNotifs})` : ''}
+                      {dict.cadre.alertesEtInvitations}{nbNotifs > 0 ? ` (${nbNotifs})` : ''}
                     </span>
                     <button
                       type="button"
@@ -820,10 +868,12 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                             <MailPlus className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                             <div className="min-w-0 flex-1">
                               <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                Invitation : {inv.companyName || 'Entreprise ClairLivre'}
+                                {t('cadre.invitationPour', undefined, {
+                                  entreprise: inv.companyName || dict.cadre.entrepriseParDefaut,
+                                })}
                               </div>
                               <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                                Rôle proposé : <strong>{inv.role}</strong> · Code{' '}
+                                {dict.cadre.rolePropose} <strong>{(dict.roles as Record<string, string>)[inv.role] || inv.role}</strong> · {dict.cadre.codeLabel}{' '}
                                 <span className="font-mono">{inv.code}</span>
                               </div>
                             </div>
@@ -835,7 +885,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                               onClick={() => void gererActionInvitation(cleInv, 'refuser')}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
                             >
-                              <X className="w-3 h-3" /> Refuser
+                              <X className="w-3 h-3" /> {dict.cadre.refuser}
                             </button>
                             <button
                               type="button"
@@ -843,7 +893,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                               onClick={() => void gererActionInvitation(cleInv, 'accepter')}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                             >
-                              <Check className="w-3 h-3" /> {occupe ? 'Traitement…' : 'Accepter'}
+                              <Check className="w-3 h-3" /> {occupe ? dict.cadre.traitement : dict.cadre.accepter}
                             </button>
                           </div>
                         </div>
@@ -859,9 +909,9 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         className="w-full text-left p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <div className="font-semibold text-red-600 dark:text-red-400">
-                          {facturesEnRetard} facture(s) en retard de paiement
+                          {t('cadre.facturesEnRetardTitre', undefined, { count: facturesEnRetard })}
                         </div>
-                        <div className="text-slate-500">Cliquer pour relancer les clients</div>
+                        <div className="text-slate-500">{dict.cadre.facturesEnRetardSousTitre}</div>
                       </button>
                     )}
                     {txBancairesEnAttente > 0 && (
@@ -874,9 +924,9 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         className="w-full text-left p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <div className="font-semibold text-amber-700 dark:text-amber-400">
-                          {txBancairesEnAttente} transactions bancaires à catégoriser
+                          {t('cadre.txBancairesTitre', undefined, { count: txBancairesEnAttente })}
                         </div>
-                        <div className="text-slate-500">Ouvrir le flux bancaire</div>
+                        <div className="text-slate-500">{dict.cadre.txBancairesSousTitre}</div>
                       </button>
                     )}
                     {taxesEnAttente > 0 && (
@@ -889,9 +939,13 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         className="w-full text-left p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          Déclaration TCA prête à payer
+                          {t('cadre.declarationPreteTitre', undefined, {
+                            taxe: entreprise?.settings.indirectTaxLabel || dict.cadre.declarationFiscaleMot,
+                          })}
                         </div>
-                        <div className="text-slate-500">Consulter l'onglet Taxes &amp; TCA</div>
+                        <div className="text-slate-500">
+                          {t('cadre.consulterOnglet', undefined, { onglet: dict.navigation.taxes })}
+                        </div>
                       </button>
                     )}
                     {congesEnAttente > 0 && (
@@ -904,14 +958,16 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         className="w-full text-left p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {congesEnAttente} demande(s) de congé en attente
+                          {t('cadre.congesAttenteTitre', undefined, { count: congesEnAttente })}
                         </div>
-                        <div className="text-slate-500">Ouvrir Paie &amp; Employés</div>
+                        <div className="text-slate-500">
+                          {t('cadre.ouvrirPaie', undefined, { onglet: dict.navigation.paie })}
+                        </div>
                       </button>
                     )}
                     {nbNotifs === 0 && (
                       <div className="py-4 text-center text-slate-500 dark:text-slate-400">
-                        Aucune alerte ni invitation en attente.
+                        {dict.cadre.aucuneAlerte}
                       </div>
                     )}
                   </div>
@@ -923,8 +979,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={basculerModeSombre}
               className="p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              title={workspace.darkMode ? FR.barreSuperieure.modeClair : FR.barreSuperieure.modeSombre}
-              aria-label="Changer de thème"
+              title={workspace.darkMode ? dict.barreSuperieure.modeClair : dict.barreSuperieure.modeSombre}
+              aria-label={dict.cadre.changerThemeAria}
             >
               {workspace.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -939,8 +995,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   setNotifOuvertes(false);
                 }}
                 className="flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                title="Compte connecté et déconnexion"
-                aria-label="Compte connecté et déconnexion"
+                title={dict.cadre.compteConnecteAria}
+                aria-label={dict.cadre.compteConnecteAria}
               >
                 <AvatarUtilisateur
                   name={nomUtilisateurActif}
@@ -951,7 +1007,9 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   <div className="text-xs font-semibold truncate max-w-[130px]">
                     {nomUtilisateurActif}
                   </div>
-                  <div className="text-[10px] text-slate-500">{currentUserRole}</div>
+                  <div className="text-[10px] text-slate-500">
+                    {(dict.roles as Record<string, string>)[currentUserRole] || currentUserRole}
+                  </div>
                 </div>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:block" />
               </button>
@@ -968,7 +1026,9 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                         {nomUtilisateurActif}
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate">{currentUserRole}</div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {(dict.roles as Record<string, string>)[currentUserRole] || currentUserRole}
+                      </div>
                     </div>
                   </div>
                   <div className="pt-1 space-y-0.5">
@@ -983,7 +1043,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                           className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
                         >
                           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                          <span>Console plateforme</span>
+                          <span>{dict.cadre.consolePlateforme}</span>
                         </button>
                         <a
                           href="/admin/"
@@ -993,7 +1053,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                           className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
                         >
                           <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span>Admin Django (/admin/)</span>
+                          <span>{dict.cadre.adminDjangoCourt}</span>
                         </a>
                       </>
                     )}
@@ -1006,7 +1066,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
                     >
                       <User className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>Mon profil &amp; photo</span>
+                      <span>{dict.cadre.monProfilPhoto}</span>
                     </button>
                     {!estSuperuserSansDossier &&
                       peutAccederRoute(currentUserRole, 'utilisateurs', isSuperuser) && (
@@ -1019,7 +1079,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                         className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
                       >
                         <ShieldCheck className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                        <span>Utilisateurs &amp; audit</span>
+                        <span>{dict.navigation.utilisateurs}</span>
                       </button>
                     )}
                     <button
@@ -1031,7 +1091,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
                     >
                       <Globe className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                      <span>Page d'accueil publique</span>
+                      <span>{dict.cadre.accueilPublic}</span>
                     </button>
                     <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                     <button
@@ -1043,7 +1103,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                       className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-left cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span>Se déconnecter…</span>
+                      <span>{dict.cadre.seDeconnecterMenu}</span>
                     </button>
                   </div>
                 </div>
@@ -1059,8 +1119,8 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span className="truncate">
                 {infoQuota.isWarning
-                  ? `Stockage navigateur à ${infoQuota.percentUsed} % de la limite (~5 Mo). Sauvegardez vos données.`
-                  : 'Rappel hebdomadaire : exportez une sauvegarde JSON de vos données comptables locales.'}
+                  ? t('cadre.quotaAlerte', undefined, { pct: infoQuota.percentUsed })
+                  : dict.cadre.rappelHebdo}
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -1069,13 +1129,13 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 onClick={gererSauvegardeRapide}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" /> Sauvegarder JSON
+                <Download className="w-3.5 h-3.5" /> {dict.cadre.sauvegarderJson}
               </button>
               <button
                 type="button"
                 onClick={() => setBanniereSauvegardeMasquee(true)}
                 className="p-1 rounded text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
-                aria-label="Masquer le rappel"
+                aria-label={dict.cadre.masquerRappelAria}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1099,10 +1159,17 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span className="truncate">
                   {abonnementActif.status === 'expire'
-                    ? 'Période d’essai ou abonnement expiré — vos données comptables sont conservées.'
+                    ? dict.cadre.abonnementExpire
                     : abonnementActif.status === 'en_attente_paiement'
-                      ? 'Souscription en attente de confirmation de paiement.'
-                      : alerteEssai.message}
+                      ? dict.cadre.abonnementAttentePaiement
+                      : alerteEssai.daysRemaining !== null
+                        ? alerteEssai.daysRemaining <= 0
+                          ? dict.cadre.essaiExpireAujourdhui
+                          : t('cadre.essaiExpireDans', undefined, {
+                              jours: alerteEssai.daysRemaining,
+                              date: abonnementActif.trialEndAt?.slice(0, 10) || '',
+                            })
+                        : alerteEssai.message}
                 </span>
               </div>
               {activeRoute !== 'abonnement' && (
@@ -1111,7 +1178,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   onClick={() => definirRoute('abonnement')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-900 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <CreditCard className="w-3.5 h-3.5" /> Gérer l'abonnement
+                  <CreditCard className="w-3.5 h-3.5" /> {dict.cadre.gererAbonnement}
                 </button>
               )}
             </div>
@@ -1136,7 +1203,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             }`}
           >
             <ShieldCheck className="w-5 h-5" />
-            <span>Plateforme</span>
+            <span>{dict.cadre.mobilePlateforme}</span>
           </button>
           <button
             type="button"
@@ -1148,7 +1215,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             }`}
           >
             <CircleHelp className="w-5 h-5" />
-            <span>Aide</span>
+            <span>{dict.cadre.mobileAide}</span>
           </button>
           <button
             type="button"
@@ -1156,17 +1223,17 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
           >
             <Menu className="w-5 h-5" />
-            <span>{FR.navigation.plus}</span>
+            <span>{dict.navigation.plus}</span>
           </button>
         </nav>
       ) : (
         <nav className="no-print md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 grid grid-cols-5">
           {(
             [
-              ['tableau-de-bord', 'Accueil', LayoutDashboard],
-              ['ventes', 'Ventes', TrendingUp],
-              ['depenses', 'Dépenses', Receipt],
-              ['banque', 'Banque', Landmark],
+              ['tableau-de-bord', dict.cadre.mobileAccueil, LayoutDashboard],
+              ['ventes', dict.navigation.ventes, TrendingUp],
+              ['depenses', dict.navigation.depenses, Receipt],
+              ['banque', dict.navigation.banque, Landmark],
             ] as const
           ).map(([id, libelle, Icone]) => {
             const actif = activeRoute === id;
@@ -1190,7 +1257,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
           >
             <Menu className="w-5 h-5" />
-            <span>{FR.navigation.plus}</span>
+            <span>{dict.navigation.plus}</span>
           </button>
         </nav>
       )}
@@ -1228,7 +1295,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     definirModaleRapide('expense');
                   }}
                 >
-                  <Plus className="w-3.5 h-3.5" /> Dépense
+                  <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileDepense}
                 </BoutonPrincipal>
                 <BoutonSecondaire
                   onClick={() => {
@@ -1236,14 +1303,14 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     definirModaleRapide('invoice');
                   }}
                 >
-                  <Plus className="w-3.5 h-3.5" /> Facture
+                  <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileFacture}
                 </BoutonSecondaire>
               </div>
             )}
 
             {isSuperuser && (
               <div>
-                <div className="text-[11px] font-semibold text-slate-400 mb-1.5">Administration plateforme</div>
+                <div className="text-[11px] font-semibold text-slate-400 mb-1.5">{dict.cadre.adminPlateforme}</div>
                 <div className="space-y-1">
                   <button
                     type="button"
@@ -1258,7 +1325,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     }`}
                   >
                     <ShieldCheck className="w-4 h-4" />
-                    <span>Console plateforme</span>
+                    <span>{dict.cadre.consolePlateforme}</span>
                   </button>
                   <button
                     type="button"
@@ -1269,7 +1336,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-semibold text-emerald-700 dark:text-emerald-300"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>Créer mon entreprise</span>
+                    <span>{dict.cadre.creerMonEntreprise}</span>
                   </button>
                   <button
                     type="button"
@@ -1284,7 +1351,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     }`}
                   >
                     <User className="w-4 h-4" />
-                    <span>Mon profil &amp; photo</span>
+                    <span>{dict.cadre.monProfilPhoto}</span>
                   </button>
                   <a
                     href="/admin/"
@@ -1293,14 +1360,14 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    <span>Django Admin (/admin/)</span>
+                    <span>{dict.cadre.djangoAdmin}</span>
                   </a>
                 </div>
               </div>
             )}
 
             {!estSuperuserSansDossier &&
-              GROUPES_NAVIGATION.map((g) => {
+              groupesNavigation.map((g) => {
                 const itemsAutorises = g.items.filter((item) =>
                   peutAccederRoute(currentUserRole, item.id, isSuperuser)
                 );
@@ -1345,7 +1412,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <Globe className="w-4 h-4" />
-                <span>Page d'accueil publique</span>
+                <span>{dict.cadre.accueilPublic}</span>
               </button>
               <button
                 type="button"
@@ -1356,82 +1423,111 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30"
               >
                 <LogOut className="w-4 h-4" />
-                <span>Se déconnecter</span>
+                <span>{dict.cadre.seDeconnecter}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Modale de création d'entreprise par secteur */}
+      {/* Modale de création d'entreprise par profil pays & secteur */}
       <Modale
         open={newCompanyModalOpen}
         onClose={() => {
           if (!creationEntrepriseEnCours) definirModaleNouvelleEntrepriseOuverte(false);
         }}
-        title="Créer une nouvelle entreprise"
-        subtitle="Les données sont isolées par entreprise avec plan comptable pré-configuré."
+        title={dict.cadre.modaleEntTitre}
+        subtitle={dict.cadre.modaleEntSousTitre}
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={gererCreationEntreprise} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold mb-1">Raison sociale *</label>
+            <label className="block text-xs font-semibold mb-1">{dict.cadre.raisonSocialeLabel}</label>
             <input
               type="text"
               required
               value={nomNouvelleEnt}
               onChange={(e) => setNomNouvelleEnt(e.target.value)}
-              placeholder="Ex : École Nouvelle Horizon"
+              placeholder={dict.cadre.raisonSocialePlaceholder}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Secteur d'activité</label>
+              <label className="block text-xs font-semibold mb-1">{dict.cadre.profilPaysLabel}</label>
+              <select
+                value={packNouvelleEnt}
+                onChange={(e) => appliquerPackNouvelleEnt(e.target.value as CodePackPays)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {packsPays.map((pack) => (
+                  <option key={pack.code} value={pack.code}>
+                    {pack.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">{dict.cadre.secteurLabel}</label>
               <select
                 value={secteurNouvelleEnt}
                 onChange={(e) => setSecteurNouvelleEnt(e.target.value as ParametresEntreprise['sector'])}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="commerce">Commerce & distribution</option>
-                <option value="services">Prestations de services</option>
-                <option value="ong">ONG / Association</option>
-                <option value="ecole">École / Université</option>
-                <option value="construction">Construction / BTP</option>
-                <option value="restaurant">Restaurant / Hôtellerie</option>
+                <option value="commerce">{dict.cadre.secteurs.commerce}</option>
+                <option value="services">{dict.cadre.secteurs.services}</option>
+                <option value="ong">{dict.cadre.secteurs.ong}</option>
+                <option value="ecole">{dict.cadre.secteurs.ecole}</option>
+                <option value="construction">{dict.cadre.secteurs.construction}</option>
+                <option value="restaurant">{dict.cadre.secteurs.restaurant}</option>
               </select>
             </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Devise principale</label>
+              <label className="block text-xs font-semibold mb-1">{dict.cadre.paysLabel}</label>
+              <input
+                type="text"
+                value={paysNouvelleEnt}
+                onChange={(e) => setPaysNouvelleEnt(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">{dict.cadre.devisePrincipaleLabel}</label>
               <select
                 value={deviseNouvelleEnt}
                 onChange={(e) => setDeviseNouvelleEnt(e.target.value as CodeDevise)}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="HTG">Gourde (HTG)</option>
-                <option value="USD">Dollar US (USD)</option>
-                <option value="EUR">Euro (EUR)</option>
-                <option value="CAD">Dollar canadien (CAD)</option>
+                {listerDevises().map((d) => (
+                  <option key={d.code} value={d.code}>
+                    {d.code} — {langue === 'en' ? d.nameEn : langue === 'es' ? d.nameEs : langue === 'ht' ? d.nameHt : d.nameFr}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Ville</label>
+              <label className="block text-xs font-semibold mb-1">{dict.cadre.villeLabel}</label>
               <input
                 type="text"
                 value={villeNouvelleEnt}
                 onChange={(e) => setVilleNouvelleEnt(e.target.value)}
+                placeholder={obtenirPackPays(packNouvelleEnt).defaultCity}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">NIF / Matricule fiscal</label>
+              <label className="block text-xs font-semibold mb-1">
+                {t('cadre.idFiscalLabel', undefined, { label: obtenirPackPays(packNouvelleEnt).taxIdLabel })}
+              </label>
               <input
                 type="text"
                 value={nifNouvelleEnt}
                 onChange={(e) => setNifNouvelleEnt(e.target.value)}
-                placeholder="004-000-000-0"
+                placeholder={obtenirPackPays(packNouvelleEnt).taxIdPlaceholder}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
@@ -1441,10 +1537,10 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               onClick={() => definirModaleNouvelleEntrepriseOuverte(false)}
               disabled={creationEntrepriseEnCours}
             >
-              Annuler
+              {dict.actions.annuler}
             </BoutonSecondaire>
             <BoutonPrincipal type="submit" disabled={creationEntrepriseEnCours}>
-              {creationEntrepriseEnCours ? 'Création…' : "Créer l'entreprise"}
+              {creationEntrepriseEnCours ? dict.cadre.creationEnCours : dict.cadre.creerEntrepriseBtn}
             </BoutonPrincipal>
           </div>
         </form>

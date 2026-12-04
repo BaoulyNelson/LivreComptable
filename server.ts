@@ -120,6 +120,14 @@ interface SeedModule {
     systemInstruction: string;
     diagnostics: Record<string, unknown>;
   };
+  estDeviseValideIso: (code?: string) => boolean;
+  normaliserCodeDevise: (code?: string, repli?: string) => string;
+  obtenirDecimalesDevise: (code?: string) => number;
+  DEVISES_PAR_DEFAUT_PAR_PAYS: Record<string, string>;
+  FUSEAUX_PAR_DEFAUT_PAR_PAYS: Record<string, string>;
+  listerPacksPays: () => any[];
+  obtenirPackPays: (code?: string) => any;
+  resoudrePackPaysPourPays: (countryCodeOrName?: string) => any;
 }
 
 let viteInstance: ViteDevServer | null = null;
@@ -632,13 +640,151 @@ function enregistrerEvenementLimite(scope: string, rawKey: string, fenetreMs = 1
 class ErreurConfigSms extends Error {}
 class ErreurEnvoiSms extends Error {}
 
-async function envoyerSmsViaFournisseur(destinataireE164: string, message: string): Promise<void> {
+type LangueServeur = 'fr' | 'en' | 'ht' | 'es';
+
+function normaliserLangueServeur(raw?: unknown): LangueServeur {
+  const txt = String(raw || '').trim().toLowerCase().slice(0, 2);
+  if (txt === 'en' || txt === 'ht' || txt === 'es' || txt === 'fr') return txt;
+  return 'fr';
+}
+
+function resoudreLangueServeur(req?: Request, user?: any, comp?: any): LangueServeur {
+  const corps = (req?.body || {}) as Record<string, unknown>;
+  if (corps.language) return normaliserLangueServeur(corps.language);
+  if (corps.preferredLanguage) return normaliserLangueServeur(corps.preferredLanguage);
+  if (user?.preferredLanguage) return normaliserLangueServeur(user.preferredLanguage);
+  if (comp?.settings?.language) return normaliserLangueServeur(comp.settings.language);
+  const acceptLang = String(req?.headers?.['accept-language'] || '').trim().toLowerCase();
+  const base = acceptLang.split(',')[0]?.split('-')[0]?.trim();
+  if (base === 'en' || base === 'ht' || base === 'es' || base === 'fr') return base;
+  return 'fr';
+}
+
+function extrairePaysDepuisE164Serveur(phoneE164: string, seed?: SeedModule): string | undefined {
+  if (!phoneE164 || !seed) return undefined;
+  const res = seed.normaliserTelephoneE164(phoneE164);
+  return res.ok ? res.country : undefined;
+}
+
+function resoudreContexteGeoRequete(req: Request, seed: SeedModule) {
+  const headerPays = String(
+    req.headers['cf-ipcountry'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-country-code'] ||
+      req.headers['x-appengine-country'] ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+
+  let countryCode = /^[A-Z]{2}$/.test(headerPays) && headerPays !== 'XX' ? headerPays : '';
+  const acceptLang = String(req.headers['accept-language'] || '').trim();
+
+  if (!countryCode && acceptLang) {
+    for (const token of acceptLang.split(',')) {
+      const tag = token.split(';')[0].trim();
+      const parts = tag.split(/[-_]/);
+      if (parts.length >= 2 && /^[A-Za-z]{2}$/.test(parts[parts.length - 1])) {
+        countryCode = parts[parts.length - 1].toUpperCase();
+        break;
+      }
+      const lang = parts[0].toLowerCase();
+      if (lang === 'ht') {
+        countryCode = 'HT';
+        break;
+      }
+      if (lang === 'en') {
+        countryCode = 'US';
+        break;
+      }
+      if (lang === 'es') {
+        countryCode = 'DO';
+        break;
+      }
+      if (lang === 'fr') {
+        countryCode = 'FR';
+        break;
+      }
+    }
+  }
+
+  if (!countryCode) {
+    const envRegion = String(process.env.DEFAULT_PHONE_REGION || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(envRegion)) {
+      countryCode = envRegion;
+    }
+  }
+  if (!countryCode) {
+    countryCode = 'US';
+  }
+
+  const pack = seed.resoudrePackPaysPourPays(countryCode);
+  const devise =
+    seed.DEVISES_PAR_DEFAUT_PAR_PAYS[countryCode] ||
+    pack.primaryCurrency ||
+    'USD';
+  const fuseau =
+    seed.FUSEAUX_PAR_DEFAUT_PAR_PAYS[countryCode] ||
+    pack.defaultTimezone ||
+    'UTC';
+
+  let countryName = pack.countryCode === countryCode ? pack.countryName : countryCode;
+  try {
+    const display = new Intl.DisplayNames([pack.defaultLanguage || 'fr', 'en'], { type: 'region' });
+    countryName = display.of(countryCode) || countryName;
+  } catch {
+    // ignore
+  }
+
+  return {
+    ok: true,
+    countryCode,
+    countryName,
+    city: pack.countryCode === countryCode ? pack.defaultCity : '',
+    currency: devise,
+    primaryCurrency: devise,
+    timezone: fuseau,
+    locale: pack.defaultLocale || 'fr-FR',
+    language: (pack.defaultLanguage || 'fr') as LangueServeur,
+    dateFormat: pack.dateFormat || 'DD/MM/YYYY',
+    countryPackCode: pack.code || 'INTL_IFRS',
+    accountingStandard: pack.accountingStandard || 'IFRS_SME',
+    taxIdLabel: pack.taxIdLabel || 'Tax ID / NIF',
+    indirectTaxLabel: pack.indirectTaxName || 'TVA',
+    taxAuthorityName: pack.taxAuthorityName || 'Administration fiscale',
+    fiscalYearStartMonth: Number(pack.fiscalYearStartMonth || 1),
+  };
+}
+
+function extraireExpediteurSmsParPays(countryCode?: string): { twilioFrom?: string; vonageFrom?: string } {
+  const brut = (process.env.SMS_SENDER_ROUTING || '').trim();
+  if (!brut || !countryCode) return {};
+  try {
+    const carte = JSON.parse(brut) as Record<string, string | { twilioFrom?: string; vonageFrom?: string; from?: string }>;
+    const entry = carte[countryCode.toUpperCase()] || carte['*'];
+    if (!entry) return {};
+    if (typeof entry === 'string') return { twilioFrom: entry, vonageFrom: entry };
+    return {
+      twilioFrom: entry.twilioFrom || entry.from,
+      vonageFrom: entry.vonageFrom || entry.from,
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function envoyerSmsViaFournisseur(
+  destinataireE164: string,
+  message: string,
+  countryCode?: string
+): Promise<void> {
   const provider = (process.env.SMS_PROVIDER || (IS_PRODUCTION ? '' : 'console')).trim().toLowerCase();
+  const routage = extraireExpediteurSmsParPays(countryCode);
 
   if (provider === 'twilio') {
     const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
     const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
-    const from = (process.env.TWILIO_FROM_NUMBER || '').trim();
+    const from = (routage.twilioFrom || process.env.TWILIO_FROM_NUMBER || '').trim();
     if (!sid || !token || !from) {
       throw new ErreurConfigSms('Configuration Twilio incomplète.');
     }
@@ -661,7 +807,7 @@ async function envoyerSmsViaFournisseur(destinataireE164: string, message: strin
   if (provider === 'vonage') {
     const apiKey = (process.env.VONAGE_API_KEY || '').trim();
     const apiSecret = (process.env.VONAGE_API_SECRET || '').trim();
-    const fromName = (process.env.VONAGE_FROM_NAME || 'ClairLivre').trim();
+    const fromName = (routage.vonageFrom || process.env.VONAGE_FROM_NAME || 'ClairLivre').trim();
     if (!apiKey || !apiSecret) {
       throw new ErreurConfigSms('Configuration Vonage incomplète.');
     }
@@ -697,14 +843,19 @@ async function envoyerSmsViaFournisseur(destinataireE164: string, message: strin
     const resp = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ to: destinataireE164, message, app: 'ClairLivre' }),
+      body: JSON.stringify({
+        to: destinataireE164,
+        message,
+        countryCode: countryCode || undefined,
+        app: 'ClairLivre',
+      }),
     });
     if (!resp.ok) throw new ErreurEnvoiSms(`Échec passerelle SMS HTTP ${resp.status}`);
     return;
   }
 
   if (provider === 'console' && !IS_PRODUCTION) {
-    console.info(`[SMS-DEV ${destinataireE164}] ${message}`);
+    console.info(`[SMS-DEV ${destinataireE164}${countryCode ? ` (${countryCode})` : ''}] ${message}`);
     return;
   }
 
@@ -713,11 +864,39 @@ async function envoyerSmsViaFournisseur(destinataireE164: string, message: strin
   );
 }
 
+function formatterMessageSmsOtp(codeClair: string, ttlMin: number, langue: LangueServeur): string {
+  if (langue === 'en') {
+    return `ClairLivre: your verification code is ${codeClair}. Valid for ${ttlMin} min.`;
+  }
+  if (langue === 'ht') {
+    return `ClairLivre : kòd verifikasyon ou an se ${codeClair}. Li valab pou ${ttlMin} min.`;
+  }
+  if (langue === 'es') {
+    return `ClairLivre: su código de verificación es ${codeClair}. Válido por ${ttlMin} min.`;
+  }
+  return `ClairLivre : votre code de vérification est ${codeClair}. Valable ${ttlMin} min.`;
+}
+
+function formatterMessageSmsReset(codeClair: string, ttlMin: number, langue: LangueServeur): string {
+  if (langue === 'en') {
+    return `ClairLivre: your password reset code is ${codeClair}. Valid for ${ttlMin} min.`;
+  }
+  if (langue === 'ht') {
+    return `ClairLivre : kòd pou reyinisyalize modpas ou a se ${codeClair}. Li valab pou ${ttlMin} min.`;
+  }
+  if (langue === 'es') {
+    return `ClairLivre: su código de restablecimiento es ${codeClair}. Válido por ${ttlMin} min.`;
+  }
+  return `ClairLivre : votre code de réinitialisation est ${codeClair}. Valable ${ttlMin} min.`;
+}
+
 async function creerEtEnvoyerDefiOtpServeur(parametres: {
   userId: string;
   phoneE164: string;
   purpose: 'login' | 'verify_phone';
   requestIp: string;
+  language?: LangueServeur;
+  countryCode?: string;
 }): Promise<
   | { ok: true; challengeId: string; expiresInSeconds: number; resendCooldownSeconds: number }
   | { ok: false; status: number; error: string; retryAfterSeconds?: number }
@@ -769,9 +948,11 @@ async function creerEtEnvoyerDefiOtpServeur(parametres: {
   };
   sauvegarderDefisOtp(defis);
 
-  const message = `ClairLivre : votre code de vérification est ${codeClair}. Valable ${Math.floor(OTP_TTL_SECONDS / 60)} min.`;
+  const ttlMin = Math.max(1, Math.floor(OTP_TTL_SECONDS / 60));
+  const langue = parametres.language || 'fr';
+  const message = formatterMessageSmsOtp(codeClair, ttlMin, langue);
   try {
-    await envoyerSmsViaFournisseur(parametres.phoneE164, message);
+    await envoyerSmsViaFournisseur(parametres.phoneE164, message, parametres.countryCode);
   } catch (err) {
     const majDefis = chargerDefisOtp();
     if (majDefis[challengeId]) {
@@ -798,15 +979,40 @@ async function envoyerEmailReinitialisationServeur(
   destinataire: string,
   fullName: string,
   codeClair: string,
-  ttlMinutes: number
+  ttlMinutes: number,
+  langue: LangueServeur = 'fr'
 ): Promise<void> {
   const webhookUrl = (process.env.EMAIL_WEBHOOK_URL || '').trim();
-  const sujet = 'ClairLivre — Code de réinitialisation de votre mot de passe';
-  const corps =
-    `Bonjour ${fullName || destinataire},\n\n` +
+  const nomAffiche = fullName || destinataire;
+  let sujet = 'ClairLivre — Code de réinitialisation de votre mot de passe';
+  let corps =
+    `Bonjour ${nomAffiche},\n\n` +
     `Votre code de réinitialisation de mot de passe ClairLivre est : ${codeClair}\n` +
     `Ce code est valable pendant ${ttlMinutes} minute(s) et ne peut être utilisé qu'une seule fois.\n\n` +
     `Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.`;
+
+  if (langue === 'en') {
+    sujet = 'ClairLivre — Password Reset Code';
+    corps =
+      `Hello ${nomAffiche},\n\n` +
+      `Your ClairLivre password reset code is: ${codeClair}\n` +
+      `This code is valid for ${ttlMinutes} minute(s) and can only be used once.\n\n` +
+      `If you did not request this, please ignore this message.`;
+  } else if (langue === 'ht') {
+    sujet = 'ClairLivre — Kòd pou reyinisyalize modpas ou';
+    corps =
+      `Bonjou ${nomAffiche},\n\n` +
+      `Kòd pou reyinisyalize modpas ClairLivre ou a se : ${codeClair}\n` +
+      `Kòd sa a valab pandan ${ttlMinutes} minit epi ou ka itilize li yon sèl fwa sèlman.\n\n` +
+      `Si se pa ou menm ki fè demann lan, inyore mesaj sa a.`;
+  } else if (langue === 'es') {
+    sujet = 'ClairLivre — Código para restablecer su contraseña';
+    corps =
+      `Hola ${nomAffiche},\n\n` +
+      `Su código para restablecer la contraseña de ClairLivre es: ${codeClair}\n` +
+      `Este código es válido durante ${ttlMinutes} minuto(s) y solo se puede usar una vez.\n\n` +
+      `Si no solicitó esto, ignore este mensaje.`;
+  }
 
   if (webhookUrl) {
     const estLocalDev = !IS_PRODUCTION && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(webhookUrl);
@@ -819,7 +1025,14 @@ async function envoyerEmailReinitialisationServeur(
     const resp = await fetch(webhookUrl, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ to: destinataire, subject: sujet, text: corps, code: codeClair, app: 'ClairLivre' }),
+      body: JSON.stringify({
+        to: destinataire,
+        subject: sujet,
+        text: corps,
+        code: codeClair,
+        language: langue,
+        app: 'ClairLivre',
+      }),
     });
     if (!resp.ok) {
       throw new ErreurEnvoiSms(`Échec passerelle courriel HTTP ${resp.status}`);
@@ -828,7 +1041,7 @@ async function envoyerEmailReinitialisationServeur(
   }
 
   if (!IS_PRODUCTION) {
-    console.info(`[RESET-EMAIL-DEV ${destinataire}] Code=${codeClair} (valable ${ttlMinutes} min)`);
+    console.info(`[RESET-EMAIL-DEV ${destinataire} (${langue})] Code=${codeClair} (valable ${ttlMinutes} min)`);
     return;
   }
 
@@ -841,6 +1054,8 @@ async function creerEtEnvoyerDefiReinitialisationServeur(parametres: {
   utilisateur: any;
   channel: 'auto' | 'email' | 'sms';
   requestIp: string;
+  language?: LangueServeur;
+  countryCode?: string;
 }): Promise<
   | {
       ok: true;
@@ -906,18 +1121,21 @@ async function creerEtEnvoyerDefiReinitialisationServeur(parametres: {
   sauvegarderDefisOtp(defis);
 
   const ttlMin = Math.max(1, Math.floor(PASSWORD_RESET_TTL_SECONDS / 60));
+  const langue = parametres.language || 'fr';
   try {
     if (canalFinal === 'sms' && parametres.utilisateur.phoneE164) {
       await envoyerSmsViaFournisseur(
         parametres.utilisateur.phoneE164,
-        `ClairLivre : votre code de réinitialisation est ${codeClair}. Valable ${ttlMin} min.`
+        formatterMessageSmsReset(codeClair, ttlMin, langue),
+        parametres.countryCode
       );
     } else {
       await envoyerEmailReinitialisationServeur(
         String(parametres.utilisateur.email || ''),
         String(parametres.utilisateur.name || ''),
         codeClair,
-        ttlMin
+        ttlMin,
+        langue
       );
     }
   } catch (err) {
@@ -1299,7 +1517,7 @@ function rechercherUtilisateurParIdentifiantReinitialisation(
   );
   if (parUsername.length === 1) return parUsername[0].user;
 
-  const normTel = seed.normaliserTelephoneE164(ident, countryCode || 'HT');
+  const normTel = seed.normaliserTelephoneE164(ident, countryCode || undefined);
   if (normTel.ok) {
     const parTel = rechercherUtilisateursDansEspace(
       ws,
@@ -1324,9 +1542,13 @@ function construireResumeEntreprisePlateforme(comp: any, seed: SeedModule, plans
     id: comp.settings.id,
     name: comp.settings.name,
     sector: comp.settings.sector,
-    country: comp.settings.country || 'Haïti',
+    countryCode: comp.settings.countryCode || '',
+    country: comp.settings.country || '',
     city: comp.settings.city || '',
-    primaryCurrency: comp.settings.primaryCurrency || 'HTG',
+    primaryCurrency: comp.settings.primaryCurrency || 'USD',
+    countryPackCode: comp.settings.countryPackCode || 'INTL_IFRS',
+    timezone: comp.settings.timezone || 'UTC',
+    language: comp.settings.language || 'fr',
     nif: comp.settings.nif || '',
     createdAt: sub?.startedAt || null,
     membersCount: Array.isArray(comp.users) ? comp.users.filter((u: any) => u.isActive).length : 0,
@@ -1937,6 +2159,11 @@ async function demarrerServeur(): Promise<void> {
   if (DJANGO_API_TARGET) {
     app.use('/api/v1', proxyVersDjango);
   } else {
+    app.get('/api/v1/geo-defaults/', async (req: Request, res: Response) => {
+      const seed = await obtenirSeedModule();
+      res.json(resoudreContexteGeoRequete(req, seed));
+    });
+
     app.get('/api/v1/sante/', (_req: Request, res: Response) => {
       res.json({
         service: 'clairlivre-api',
@@ -2150,7 +2377,7 @@ async function demarrerServeur(): Promise<void> {
           previousCycle: ancienCycle,
           newCycle: sub.billingCycle,
           amountCents: sub.unitPriceCentsSnapshot || 0,
-          currency: sub.currencySnapshot || 'HTG',
+          currency: sub.currencySnapshot || String(ws.platform?.defaultCurrency || 'USD'),
           actorUserId: session.userId,
           actorName: session.userName,
           reason: raison,
@@ -2351,6 +2578,8 @@ async function demarrerServeur(): Promise<void> {
         res.status(401).json({ detail: 'Authentification requise pour créer une entreprise.' });
         return;
       }
+      const ws = await chargerEspaceServeur();
+      const seed = await obtenirSeedModule();
       const p = req.body || {};
       const name = String(p.name || '').trim();
       if (!name) {
@@ -2361,16 +2590,23 @@ async function demarrerServeur(): Promise<void> {
       const sector = secteursValides.has(String(p.sector || ''))
         ? String(p.sector)
         : 'commerce';
-      const devisesValides = new Set(['HTG', 'USD', 'EUR', 'CAD']);
-      const primaryCurrency = devisesValides.has(String(p.primaryCurrency || ''))
-        ? String(p.primaryCurrency)
-        : 'HTG';
-      const city = String(p.city || 'Port-au-Prince').trim() || 'Port-au-Prince';
-      const country = String(p.country || 'Haïti').trim() || 'Haïti';
+
+      const geo = resoudreContexteGeoRequete(req, seed);
+      const codePaysBrut = String(p.countryCode || p.country_code || '').trim().toUpperCase();
+      const codePackBrut = String(p.countryPackCode || p.country_pack_code || '').trim().toUpperCase();
+      const pack = codePackBrut
+        ? seed.obtenirPackPays(codePackBrut)
+        : seed.resoudrePackPaysPourPays(codePaysBrut || String(p.country || geo.countryCode));
+
+      const countryCode = codePaysBrut || pack.countryCode || geo.countryCode;
+      const country = String(p.country || '').trim() || (pack.countryCode === countryCode ? pack.countryName : geo.countryName);
+      const city = String(p.city || '').trim() || (pack.countryCode === countryCode ? pack.defaultCity : geo.city) || '';
+      const rawDevise = String(p.primaryCurrency || p.primary_currency || '').trim().toUpperCase();
+      const primaryCurrency = seed.estDeviseValideIso(rawDevise)
+        ? seed.normaliserCodeDevise(rawDevise)
+        : (seed.DEVISES_PAR_DEFAUT_PAR_PAYS[countryCode] || pack.primaryCurrency || geo.currency || 'USD');
       const nif = String(p.nif || '').trim() || 'À compléter';
 
-      const ws = await chargerEspaceServeur();
-      const seed = await obtenirSeedModule();
       const plans = seed.obtenirCataloguePlans(ws.plans);
 
       let ownerProfile: any = Array.isArray(ws.platformSuperusers)
@@ -2411,10 +2647,21 @@ async function demarrerServeur(): Promise<void> {
         id: compId,
         name,
         sector,
+        countryCode,
         country,
         city,
         primaryCurrency,
         nif,
+        taxIdLabel: String(p.taxIdLabel || p.tax_id_label || pack.taxIdLabel || '').trim() || undefined,
+        locale: String(p.locale || pack.defaultLocale || geo.locale || '').trim() || undefined,
+        language: normaliserLangueServeur(p.language || pack.defaultLanguage || geo.language),
+        timezone: String(p.timezone || seed.FUSEAUX_PAR_DEFAUT_PAR_PAYS[countryCode] || pack.defaultTimezone || geo.timezone || 'UTC').trim(),
+        dateFormat: p.dateFormat || p.date_format || pack.dateFormat || geo.dateFormat,
+        countryPackCode: pack.code,
+        accountingStandard: String(p.accountingStandard || p.accounting_standard || pack.accountingStandard || '').trim() || undefined,
+        indirectTaxLabel: String(p.indirectTaxLabel || p.indirect_tax_label || pack.indirectTaxName || '').trim() || undefined,
+        taxAuthorityName: String(p.taxAuthorityName || p.tax_authority_name || pack.taxAuthorityName || '').trim() || undefined,
+        fiscalYearStartMonth: Number(p.fiscalYearStartMonth || p.fiscal_year_start_month || pack.fiscalYearStartMonth || 1),
         subscription,
         payments: [],
         subscriptionHistory,
@@ -2422,7 +2669,7 @@ async function demarrerServeur(): Promise<void> {
           id: session.userId,
           name: ownerProfile?.name || session.userName,
           username: ownerProfile?.username,
-          email: ownerProfile?.email || 'admin@entreprise.ht',
+          email: ownerProfile?.email || 'owner@company.example',
           phone: ownerProfile?.phone,
           phoneE164: ownerProfile?.phoneE164,
           phoneVerified: Boolean(ownerProfile?.phoneVerified),
@@ -2436,6 +2683,7 @@ async function demarrerServeur(): Promise<void> {
           avatarDataUrl: ownerProfile?.avatarDataUrl,
           jobTitle: ownerProfile?.jobTitle,
           bio: ownerProfile?.bio,
+          preferredLanguage: ownerProfile?.preferredLanguage || normaliserLangueServeur(p.language || pack.defaultLanguage),
           isSuperuser: Boolean(session.isSuperuser),
           isStaff: Boolean(session.isStaff || session.isSuperuser),
         },
@@ -3051,10 +3299,15 @@ async function demarrerServeur(): Promise<void> {
       const ip = extraireIpCliente(req);
       const seed = await obtenirSeedModule();
       const phoneBrut = String(req.body?.phone || '');
-      const countryCode = String(req.body?.countryCode || req.body?.country_code || 'HT');
+      const geoConn = resoudreContexteGeoRequete(req, seed);
+      const countryCode = String(
+        req.body?.countryCode || req.body?.country_code || geoConn.countryCode || ''
+      )
+        .trim()
+        .toUpperCase();
       const password = String(req.body?.password || '');
 
-      const norm = seed.normaliserTelephoneE164(phoneBrut, countryCode);
+      const norm = seed.normaliserTelephoneE164(phoneBrut, countryCode || undefined);
       if (!norm.ok) {
         res.status(400).json({ ok: false, error: norm.error });
         return;
@@ -3121,6 +3374,8 @@ async function demarrerServeur(): Promise<void> {
         phoneE164: norm.e164,
         purpose: 'login',
         requestIp: ip,
+        language: resoudreLangueServeur(req, utilisateur, correspondances[0]?.comp),
+        countryCode: norm.country || extrairePaysDepuisE164Serveur(norm.e164, seed),
       });
       if (!envoi.ok) {
         res.status(envoi.status).json({
@@ -3287,6 +3542,8 @@ async function demarrerServeur(): Promise<void> {
         phoneE164: actuel.phoneE164,
         purpose: 'login',
         requestIp: ip,
+        language: resoudreLangueServeur(req, trouve.user, trouve.comp),
+        countryCode: extrairePaysDepuisE164Serveur(actuel.phoneE164, seed),
       });
       if (!envoi.ok) {
         res.status(envoi.status).json({
@@ -3316,8 +3573,13 @@ async function demarrerServeur(): Promise<void> {
       const ip = extraireIpCliente(req);
       const seed = await obtenirSeedModule();
       const phoneBrut = String(req.body?.phone || '');
-      const countryCode = String(req.body?.countryCode || req.body?.country_code || 'HT');
-      const norm = seed.normaliserTelephoneE164(phoneBrut, countryCode);
+      const geoProfil = resoudreContexteGeoRequete(req, seed);
+      const countryCode = String(
+        req.body?.countryCode || req.body?.country_code || geoProfil.countryCode || ''
+      )
+        .trim()
+        .toUpperCase();
+      const norm = seed.normaliserTelephoneE164(phoneBrut, countryCode || undefined);
       if (!norm.ok) {
         res.status(400).json({ ok: false, error: norm.error });
         return;
@@ -3362,6 +3624,8 @@ async function demarrerServeur(): Promise<void> {
         phoneE164: norm.e164,
         purpose: 'verify_phone',
         requestIp: ip,
+        language: resoudreLangueServeur(req, cible.user, cible.comp),
+        countryCode: norm.country || extrairePaysDepuisE164Serveur(norm.e164, seed),
       });
       if (!envoi.ok) {
         res.status(envoi.status).json({
@@ -3521,11 +3785,21 @@ async function demarrerServeur(): Promise<void> {
         usernamePropre = verifUser.username;
       }
 
+      const geoInsc = resoudreContexteGeoRequete(req, seed);
       let phoneE164: string | undefined;
       if (p.phone && String(p.phone).trim() !== '') {
         const normTel = seed.normaliserTelephoneE164(
           String(p.phone),
-          String(p.countryCode || p.country_code || 'HT')
+          String(
+            p.countryCode ||
+              p.country_code ||
+              p.companyCountryCode ||
+              p.company_country_code ||
+              geoInsc.countryCode ||
+              ''
+          )
+            .trim()
+            .toUpperCase() || undefined
         );
         if (!normTel.ok) {
           res.status(400).json({ ok: false, error: normTel.error });
@@ -3648,15 +3922,59 @@ async function demarrerServeur(): Promise<void> {
           ? 'essai_30j'
           : 'pro';
 
+      const codePaysInsc = String(
+        p.companyCountryCode ||
+          p.company_country_code ||
+          p.countryCode ||
+          p.country_code ||
+          ''
+      )
+        .trim()
+        .toUpperCase();
+      const packInsc = p.countryPackCode || p.country_pack_code
+        ? seed.obtenirPackPays(String(p.countryPackCode || p.country_pack_code))
+        : seed.resoudrePackPaysPourPays(codePaysInsc || String(p.country || geoInsc.countryCode));
+      const countryCodeFinal = codePaysInsc || packInsc.countryCode || geoInsc.countryCode;
+      const deviseDemandeeInsc = String(p.primaryCurrency || p.primary_currency || '').trim().toUpperCase();
+      const deviseFinaleInsc = seed.estDeviseValideIso(deviseDemandeeInsc)
+        ? seed.normaliserCodeDevise(deviseDemandeeInsc)
+        : (seed.DEVISES_PAR_DEFAUT_PAR_PAYS[countryCodeFinal] || packInsc.primaryCurrency || geoInsc.currency || 'USD');
+
       const jeuDonnees = seed.creerEntrepriseDepuisModele({
         id: compId,
         name: companyName,
         sector: p.sector || 'commerce',
-        country: String(p.country || 'Haïti').trim() || 'Haïti',
-        city: String(p.city || 'Port-au-Prince').trim() || 'Port-au-Prince',
-        primaryCurrency: p.primaryCurrency || 'HTG',
+        countryCode: countryCodeFinal,
+        country:
+          String(p.country || '').trim() ||
+          (packInsc.countryCode === countryCodeFinal ? packInsc.countryName : geoInsc.countryName),
+        city:
+          String(p.city || '').trim() ||
+          (packInsc.countryCode === countryCodeFinal ? packInsc.defaultCity : geoInsc.city) ||
+          '',
+        primaryCurrency: deviseFinaleInsc,
         nif: String(p.nif || '').trim() || 'À compléter',
-        fiscalYearStartMonth: Number(p.fiscalYearStartMonth) || 10,
+        taxIdLabel: String(p.taxIdLabel || p.tax_id_label || packInsc.taxIdLabel || '').trim() || undefined,
+        locale: String(p.locale || packInsc.defaultLocale || geoInsc.locale || '').trim() || undefined,
+        language: normaliserLangueServeur(p.language || packInsc.defaultLanguage || geoInsc.language),
+        timezone: String(
+          p.timezone ||
+            seed.FUSEAUX_PAR_DEFAUT_PAR_PAYS[countryCodeFinal] ||
+            packInsc.defaultTimezone ||
+            geoInsc.timezone ||
+            'UTC'
+        ).trim(),
+        dateFormat: p.dateFormat || p.date_format || packInsc.dateFormat || geoInsc.dateFormat,
+        countryPackCode: packInsc.code,
+        accountingStandard:
+          String(p.accountingStandard || p.accounting_standard || packInsc.accountingStandard || '').trim() || undefined,
+        indirectTaxLabel:
+          String(p.indirectTaxLabel || p.indirect_tax_label || packInsc.indirectTaxName || '').trim() || undefined,
+        taxAuthorityName:
+          String(p.taxAuthorityName || p.tax_authority_name || packInsc.taxAuthorityName || '').trim() || undefined,
+        fiscalYearStartMonth: Number(
+          p.fiscalYearStartMonth || p.fiscal_year_start_month || packInsc.fiscalYearStartMonth || 1
+        ),
         subscription,
         payments,
         subscriptionHistory: historyList,
@@ -3674,6 +3992,7 @@ async function demarrerServeur(): Promise<void> {
           passwordUpdatedAt: nowIso,
           planTier: planTierCompat,
           twoFactorEnabled: Boolean(p.twoFactorEnabled),
+          preferredLanguage: normaliserLangueServeur(p.language || packInsc.defaultLanguage || geoInsc.language),
         },
       });
       ws.activeCompanyId = compId;
@@ -4118,9 +4437,18 @@ async function demarrerServeur(): Promise<void> {
 
       let phoneE164: string | undefined;
       if (!existantGlobal && p.phone && String(p.phone).trim() !== '') {
+        const geoInv = resoudreContexteGeoRequete(req, seed);
         const normTel = seed.normaliserTelephoneE164(
           String(p.phone),
-          String(p.countryCode || p.country_code || 'HT')
+          String(
+            p.countryCode ||
+              p.country_code ||
+              entrepriseCible?.settings?.countryCode ||
+              geoInv.countryCode ||
+              ''
+          )
+            .trim()
+            .toUpperCase() || undefined
         );
         if (!normTel.ok) {
           res.status(400).json({ ok: false, error: normTel.error });
@@ -4418,11 +4746,21 @@ async function demarrerServeur(): Promise<void> {
           return;
         }
 
+        const geoGoogleReg = resoudreContexteGeoRequete(req, seed);
         let phoneE164Google: string | undefined;
         if (p.phone && String(p.phone).trim() !== '') {
           const normTel = seed.normaliserTelephoneE164(
             String(p.phone),
-            String(p.countryCode || p.country_code || 'HT')
+            String(
+              p.countryCode ||
+                p.country_code ||
+                p.companyCountryCode ||
+                p.company_country_code ||
+                geoGoogleReg.countryCode ||
+                ''
+            )
+              .trim()
+              .toUpperCase() || undefined
           );
           if (!normTel.ok) {
             res.status(400).json({ ok: false, error: normTel.error });
@@ -4527,15 +4865,64 @@ async function demarrerServeur(): Promise<void> {
             ? 'essai_30j'
             : 'pro';
 
+        const codePaysGoogle = String(
+          p.companyCountryCode ||
+            p.company_country_code ||
+            p.countryCode ||
+            p.country_code ||
+            ''
+        )
+          .trim()
+          .toUpperCase();
+        const packGoogle = p.countryPackCode || p.country_pack_code
+          ? seed.obtenirPackPays(String(p.countryPackCode || p.country_pack_code))
+          : seed.resoudrePackPaysPourPays(codePaysGoogle || String(p.country || geoGoogleReg.countryCode));
+        const countryCodeGoogleFinal = codePaysGoogle || packGoogle.countryCode || geoGoogleReg.countryCode;
+        const deviseGoogleRaw = String(p.primaryCurrency || p.primary_currency || '').trim().toUpperCase();
+        const deviseGoogleFinal = seed.estDeviseValideIso(deviseGoogleRaw)
+          ? seed.normaliserCodeDevise(deviseGoogleRaw)
+          : (seed.DEVISES_PAR_DEFAUT_PAR_PAYS[countryCodeGoogleFinal] ||
+              packGoogle.primaryCurrency ||
+              String(cfg.defaultCurrency || '') ||
+              geoGoogleReg.currency ||
+              'USD');
+
         const jeuDonnees = seed.creerEntrepriseDepuisModele({
           id: compId,
           name: societeNet,
           sector: p.sector || 'commerce',
-          country: String(p.country || 'Haïti').trim() || 'Haïti',
-          city: String(p.city || 'Port-au-Prince').trim() || 'Port-au-Prince',
-          primaryCurrency: p.primaryCurrency || cfg.defaultCurrency || 'HTG',
+          countryCode: countryCodeGoogleFinal,
+          country:
+            String(p.country || '').trim() ||
+            (packGoogle.countryCode === countryCodeGoogleFinal ? packGoogle.countryName : geoGoogleReg.countryName),
+          city:
+            String(p.city || '').trim() ||
+            (packGoogle.countryCode === countryCodeGoogleFinal ? packGoogle.defaultCity : geoGoogleReg.city) ||
+            '',
+          primaryCurrency: deviseGoogleFinal,
           nif: String(p.nif || '').trim() || 'À compléter',
-          fiscalYearStartMonth: Number(p.fiscalYearStartMonth) || 10,
+          taxIdLabel: String(p.taxIdLabel || p.tax_id_label || packGoogle.taxIdLabel || '').trim() || undefined,
+          locale: String(p.locale || packGoogle.defaultLocale || geoGoogleReg.locale || '').trim() || undefined,
+          language: normaliserLangueServeur(p.language || packGoogle.defaultLanguage || geoGoogleReg.language),
+          timezone: String(
+            p.timezone ||
+              seed.FUSEAUX_PAR_DEFAUT_PAR_PAYS[countryCodeGoogleFinal] ||
+              packGoogle.defaultTimezone ||
+              geoGoogleReg.timezone ||
+              'UTC'
+          ).trim(),
+          dateFormat: p.dateFormat || p.date_format || packGoogle.dateFormat || geoGoogleReg.dateFormat,
+          countryPackCode: packGoogle.code,
+          accountingStandard:
+            String(p.accountingStandard || p.accounting_standard || packGoogle.accountingStandard || '').trim() ||
+            undefined,
+          indirectTaxLabel:
+            String(p.indirectTaxLabel || p.indirect_tax_label || packGoogle.indirectTaxName || '').trim() || undefined,
+          taxAuthorityName:
+            String(p.taxAuthorityName || p.tax_authority_name || packGoogle.taxAuthorityName || '').trim() || undefined,
+          fiscalYearStartMonth: Number(
+            p.fiscalYearStartMonth || p.fiscal_year_start_month || packGoogle.fiscalYearStartMonth || 1
+          ),
           subscription,
           payments,
           subscriptionHistory: historyList,
@@ -4552,6 +4939,7 @@ async function demarrerServeur(): Promise<void> {
             googleSub,
             googleEmail: email,
             hasUsablePassword: false,
+            preferredLanguage: normaliserLangueServeur(p.language || packGoogle.defaultLanguage || geoGoogleReg.language),
           },
         });
         ws.activeCompanyId = compId;
@@ -4651,9 +5039,18 @@ async function demarrerServeur(): Promise<void> {
 
         let phoneE164Invite: string | undefined = existantGlobalGoogle?.user.phoneE164;
         if (!existantGlobalGoogle && p.phone && String(p.phone).trim() !== '') {
+          const geoGInv = resoudreContexteGeoRequete(req, seed);
           const normTel = seed.normaliserTelephoneE164(
             String(p.phone),
-            String(p.countryCode || p.country_code || 'HT')
+            String(
+              p.countryCode ||
+                p.country_code ||
+                compInv?.settings?.countryCode ||
+                geoGInv.countryCode ||
+                ''
+            )
+              .trim()
+              .toUpperCase() || undefined
           );
           if (!normTel.ok) {
             res.status(400).json({ ok: false, error: normTel.error });
@@ -4828,13 +5225,19 @@ async function demarrerServeur(): Promise<void> {
 
     app.post('/api/v1/auth/mot-de-passe/oublie/', async (req: Request, res: Response) => {
       const ip = extraireIpCliente(req);
+      const seed = await obtenirSeedModule();
+      const geoReset = resoudreContexteGeoRequete(req, seed);
       const identifiant = String(req.body?.identifier || req.body?.email || '').trim();
       const canalDemande = String(req.body?.channel || 'auto').trim().toLowerCase();
       const channel = (canalDemande === 'sms' ? 'sms' : canalDemande === 'email' ? 'email' : 'auto') as
         | 'auto'
         | 'email'
         | 'sms';
-      const countryCode = String(req.body?.countryCode || req.body?.country_code || 'HT').trim().toUpperCase();
+      const countryCode = String(
+        req.body?.countryCode || req.body?.country_code || geoReset.countryCode || ''
+      )
+        .trim()
+        .toUpperCase();
 
       if (!identifiant) {
         res.status(400).json({ ok: false, error: 'Veuillez saisir votre courriel, identifiant ou numéro.' });
@@ -4852,7 +5255,6 @@ async function demarrerServeur(): Promise<void> {
       }
 
       const ws = await chargerEspaceServeur();
-      const seed = await obtenirSeedModule();
       const utilisateur = rechercherUtilisateurParIdentifiantReinitialisation(ws, identifiant, countryCode, seed);
 
       if (!utilisateur || utilisateur.isActive === false) {
@@ -4871,7 +5273,7 @@ async function demarrerServeur(): Promise<void> {
 
       let canalResolu: 'auto' | 'email' | 'sms' = channel;
       if (channel === 'auto') {
-        const normTel = seed.normaliserTelephoneE164(identifiant, countryCode);
+        const normTel = seed.normaliserTelephoneE164(identifiant, countryCode || undefined);
         if (!identifiant.includes('@') && normTel.ok && utilisateur.phoneVerified && normTel.e164 === utilisateur.phoneE164) {
           canalResolu = 'sms';
         } else {
@@ -4883,6 +5285,8 @@ async function demarrerServeur(): Promise<void> {
         utilisateur,
         channel: canalResolu,
         requestIp: ip,
+        language: resoudreLangueServeur(req, utilisateur),
+        countryCode: extrairePaysDepuisE164Serveur(utilisateur.phoneE164 || '', seed) || countryCode,
       });
       if (!envoi.ok) {
         res.status(envoi.status).json({
@@ -4906,6 +5310,7 @@ async function demarrerServeur(): Promise<void> {
 
     app.post('/api/v1/auth/mot-de-passe/oublie/renvoyer/', async (req: Request, res: Response) => {
       const ip = extraireIpCliente(req);
+      const seed = await obtenirSeedModule();
       const challengeId = String(req.body?.challengeId || req.body?.challenge_id || '').trim();
       if (!challengeId) {
         res.status(400).json({ ok: false, error: 'Identifiant de réinitialisation manquant.' });
@@ -4944,6 +5349,8 @@ async function demarrerServeur(): Promise<void> {
         utilisateur,
         channel: actuel.channel || 'email',
         requestIp: ip,
+        language: resoudreLangueServeur(req, utilisateur),
+        countryCode: extrairePaysDepuisE164Serveur(utilisateur.phoneE164 || '', seed),
       });
       if (!envoi.ok) {
         res.status(envoi.status).json({
@@ -5275,6 +5682,8 @@ async function demarrerServeur(): Promise<void> {
           utilisateur: cible,
           channel,
           requestIp: extraireIpCliente(req),
+          language: resoudreLangueServeur(req, cible, comp),
+          countryCode: extrairePaysDepuisE164Serveur(cible.phoneE164 || '', seed),
         });
         if (!envoi.ok) {
           res.status(envoi.status).json({
@@ -5448,8 +5857,8 @@ async function demarrerServeur(): Promise<void> {
         ...(p.name !== undefined ? { name: String(p.name).trim() || actuel.name } : {}),
         ...(p.description !== undefined ? { description: String(p.description).trim() } : {}),
         ...(p.tagline !== undefined ? { tagline: String(p.tagline).trim() } : {}),
-        ...(p.currency !== undefined && ['HTG', 'USD', 'EUR', 'CAD'].includes(String(p.currency))
-          ? { currency: p.currency }
+        ...(p.currency !== undefined && seed.estDeviseValideIso(String(p.currency))
+          ? { currency: seed.normaliserCodeDevise(String(p.currency)) }
           : {}),
         monthlyPriceCents,
         annualPriceCents,

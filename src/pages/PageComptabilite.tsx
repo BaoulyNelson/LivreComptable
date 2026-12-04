@@ -23,6 +23,8 @@ import {
   OngletsSegmentes,
   TableauDonnees,
 } from '../composants/interface/ComposantsCommuns';
+import { obtenirDecimalesDevise } from '../configuration/devises';
+import { obtenirPackPays } from '../configuration/packsPays';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import {
   calculerBalanceGenerale,
@@ -30,7 +32,8 @@ import {
   identifiantSuivantMoteur,
 } from '../moteur/moteurComptable';
 import type { CompteComptable, NatureCompte, TypeCompte } from '../types/comptabilite';
-import { formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { utiliserTraduction } from '../traductions';
+import { dateDuJourDansFuseau, depuisCentimes, formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
 
 export function PageComptabilite() {
   const {
@@ -47,7 +50,14 @@ export function PageComptabilite() {
     ajusterStockProduit,
   } = utiliserMagasinApplication();
 
+  const { dict, t } = utiliserTraduction();
+  const cDict = dict.comptabilitePage;
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
+  const pack = obtenirPackPays(company.settings.countryPackCode || company.settings.countryCode);
+  const accountingStandard = company.settings.accountingStandard || pack.accountingStandard;
+  const baseStep = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : '0.01';
   const tab = activeSubTab || 'plan';
 
   const [journalFilter, setJournalFilter] = useState<string>('tous');
@@ -58,10 +68,10 @@ export function PageComptabilite() {
 
   const [stockAdjustTarget, setStockAdjustTarget] = useState<string | null>(null);
   const [stockDelta, setStockDelta] = useState('5');
-  const [stockReason, setStockReason] = useState('Inventaire physique');
+  const [stockReason, setStockReason] = useState(cDict.modaleStock.motifDefaut);
 
   const [disposeTargetId, setDisposeTargetId] = useState<string | null>(null);
-  const [disposalDate, setDisposalDate] = useState('2026-11-22');
+  const [disposalDate, setDisposalDate] = useState(todayIso);
   const [disposalAmount, setDisposalAmount] = useState('0');
   const [disposalBankId, setDisposalBankId] = useState(company.bankAccounts[0]?.id || '');
 
@@ -82,9 +92,22 @@ export function PageComptabilite() {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [company.journalEntries, journalFilter]);
 
+  const ytdRange = useMemo(() => {
+    const openPeriod = company.fiscalPeriods.find((p) => !p.isLocked) || company.fiscalPeriods[0];
+    if (openPeriod) {
+      return { start: openPeriod.startDate, end: openPeriod.endDate };
+    }
+    const year = Number(todayIso.slice(0, 4));
+    const month = Number(todayIso.slice(5, 7));
+    const startMonth = company.settings.fiscalYearStartMonth || 1;
+    const fyStartYear = month >= startMonth ? year : year - 1;
+    const start = `${fyStartYear}-${String(startMonth).padStart(2, '0')}-01`;
+    return { start, end: todayIso };
+  }, [company.fiscalPeriods, company.settings.fiscalYearStartMonth, todayIso]);
+
   const ytdPnl = useMemo(
-    () => calculerCompteResultat(company.accounts, company.journalEntries, '2026-10-01', '2026-11-30'),
-    [company.accounts, company.journalEntries]
+    () => calculerCompteResultat(company.accounts, company.journalEntries, ytdRange.start, ytdRange.end),
+    [company.accounts, company.journalEntries, ytdRange]
   );
 
   const ytdActualByAccount = useMemo(() => {
@@ -112,7 +135,7 @@ export function PageComptabilite() {
       type: typeMap[accNature],
       nature: accNature,
       normalBalance: accNature === 'actif' || accNature === 'charges' ? 'debit' : 'credit',
-      currency: 'HTG',
+      currency: baseCurrency,
       isActive: true,
     };
     enregistrerCompte(newAcc);
@@ -124,15 +147,15 @@ export function PageComptabilite() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Comptabilité générale"
-        subtitle="Plan comptable haïtien (PCGH), journal en partie double, clôture, immobilisations, budgets et stocks"
+        title={cDict.titre}
+        subtitle={t('comptabilitePage.sousTitre', '', { standard: accountingStandard })}
         actions={
           <>
             <BoutonSecondaire onClick={() => setNewAccModal(true)}>
-              <Plus className="w-4 h-4" /> Nouveau compte
+              <Plus className="w-4 h-4" /> {cDict.nouveauCompteBtn}
             </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('journal')}>
-              <Plus className="w-4 h-4" /> Écriture manuelle
+              <Plus className="w-4 h-4" /> {cDict.ecritureManuelleBtn}
             </BoutonPrincipal>
           </>
         }
@@ -142,16 +165,16 @@ export function PageComptabilite() {
         activeTab={tab}
         onChange={(id) => definirSousOnglet(id)}
         tabs={[
-          { id: 'plan', label: 'Plan comptable', count: company.accounts.length },
-          { id: 'journal', label: 'Journal & Grand livre', count: company.journalEntries.length },
-          { id: 'balance', label: 'Balance générale' },
-          { id: 'periodes', label: 'Clôture & périodes', count: company.fiscalPeriods.length },
-          { id: 'immo', label: 'Immobilisations', count: company.fixedAssets.length },
-          { id: 'budgets', label: 'Budgets & prévisionnel' },
-          { id: 'stocks', label: 'Stocks, kits & entrepôts' },
+          { id: 'plan', label: cDict.onglets.plan, count: company.accounts.length },
+          { id: 'journal', label: cDict.onglets.journal, count: company.journalEntries.length },
+          { id: 'balance', label: cDict.onglets.balance },
+          { id: 'periodes', label: cDict.onglets.periodes, count: company.fiscalPeriods.length },
+          { id: 'immo', label: cDict.onglets.immo, count: company.fixedAssets.length },
+          { id: 'budgets', label: cDict.onglets.budgets },
+          { id: 'stocks', label: cDict.onglets.stocks },
           {
             id: 'centres',
-            label: 'Classes & succursales',
+            label: cDict.onglets.centres,
             count: company.costCenters.length + (company.locations?.length || 0),
           },
         ]}
@@ -162,28 +185,28 @@ export function PageComptabilite() {
         <TableauDonnees
           data={company.accounts}
           onRowClick={(a) => definirCompteDetailId(a.id)}
-          searchPlaceholder="Rechercher par numéro de compte (ex: 4100) ou intitulé…"
+          searchPlaceholder={cDict.plan.recherchePlaceholder}
           searchFilter={(a, q) => a.code.includes(q) || a.name.toLowerCase().includes(q)}
           pageSize={20}
           columns={[
-            { key: 'code', header: 'Code', sortValue: (a) => a.code, render: (a) => <span className="font-mono font-bold text-xs text-emerald-700 dark:text-emerald-400">{a.code}</span> },
-            { key: 'name', header: 'Intitulé du compte', sortValue: (a) => a.name, render: (a) => <span className="text-xs font-medium">{a.name}</span> },
-            { key: 'nature', header: 'Classe / Nature', render: (a) => <span className="text-xs capitalize text-slate-500">{a.nature}</span> },
-            { key: 'curr', header: 'Devise', render: (a) => <span className="font-mono text-xs">{a.currency}</span> },
+            { key: 'code', header: cDict.plan.colCode, sortValue: (a) => a.code, render: (a) => <span className="font-mono font-bold text-xs text-emerald-700 dark:text-emerald-400">{a.code}</span> },
+            { key: 'name', header: cDict.plan.colIntitule, sortValue: (a) => a.name, render: (a) => <span className="text-xs font-medium">{a.name}</span> },
+            { key: 'nature', header: cDict.plan.colNature, render: (a) => <span className="text-xs text-slate-500">{dict.comptabilite[a.nature] || a.nature}</span> },
+            { key: 'curr', header: cDict.plan.colDevise, render: (a) => <span className="font-mono text-xs">{a.currency}</span> },
             {
               key: 'bal',
-              header: 'Solde comptable (HTG)',
+              header: t('comptabilitePage.plan.colSolde', '', { devise: baseCurrency }),
               align: 'right',
               sortValue: (a) => balanceMap.get(a.id) || 0,
               render: (a) => (
                 <span className="text-xs font-semibold">
-                  {formaterMontant(balanceMap.get(a.id) || 0, 'HTG')}
+                  {formaterMontant(balanceMap.get(a.id) || 0, baseCurrency)}
                 </span>
               ),
             },
             {
               key: 'act',
-              header: 'Registre',
+              header: cDict.plan.colRegistre,
               align: 'right',
               render: (a) => (
                 <button
@@ -194,7 +217,7 @@ export function PageComptabilite() {
                   }}
                   className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                 >
-                  Ouvrir
+                  {cDict.plan.ouvrir}
                 </button>
               ),
             },
@@ -217,62 +240,62 @@ export function PageComptabilite() {
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
                 }`}
               >
-                {j === 'tous' ? 'Tous journaux' : j}
+                {j === 'tous' ? cDict.journal.tousJournaux : j}
               </button>
             ))}
           </div>
 
           <TableauDonnees
             data={filteredEntries}
-            searchPlaceholder="Rechercher n° écriture, référence ou libellé…"
+            searchPlaceholder={cDict.journal.recherchePlaceholder}
             searchFilter={(e, q) =>
               e.entryNumber.toLowerCase().includes(q) ||
               e.reference.toLowerCase().includes(q) ||
               e.memo.toLowerCase().includes(q)
             }
             columns={[
-              { key: 'num', header: 'N° Écriture', render: (e) => <span className="font-mono font-semibold text-xs">{e.entryNumber}</span> },
-              { key: 'date', header: 'Date', sortValue: (e) => e.date, render: (e) => <span className="font-mono text-xs">{formaterDateFr(e.date)}</span> },
-              { key: 'j', header: 'Jnl', render: (e) => <span className="font-mono text-xs font-bold">{e.journal}</span> },
+              { key: 'num', header: cDict.journal.colNum, render: (e) => <span className="font-mono font-semibold text-xs">{e.entryNumber}</span> },
+              { key: 'date', header: cDict.journal.colDate, sortValue: (e) => e.date, render: (e) => <span className="font-mono text-xs">{formaterDateFr(e.date)}</span> },
+              { key: 'j', header: cDict.journal.colJnl, render: (e) => <span className="font-mono text-xs font-bold">{e.journal}</span> },
               {
                 key: 'memo',
-                header: 'Libellé & ventilation',
+                header: cDict.journal.colLibelle,
                 render: (e) => (
                   <div className="text-xs">
                     <div className="font-medium">{e.memo}</div>
                     <div className="text-[11px] text-slate-400">
-                      {e.lines.slice(0, 3).map((l) => `${l.accountCode} (${l.debitCents > 0 ? 'D' : 'C'})`).join(' · ')}
+                      {e.lines.slice(0, 3).map((l) => `${l.accountCode} (${l.debitCents > 0 ? cDict.journal.debitCourt : cDict.journal.creditCourt})`).join(' · ')}
                     </div>
                   </div>
                 ),
               },
               {
                 key: 'amt',
-                header: 'Total Débit = Crédit',
+                header: cDict.journal.colTotal,
                 align: 'right',
                 render: (e) => (
                   <span className="text-xs font-semibold">
-                    {formaterMontant(e.lines.reduce((s, l) => s + l.debitCents, 0), 'HTG')}
+                    {formaterMontant(e.lines.reduce((s, l) => s + l.debitCents, 0), baseCurrency)}
                   </span>
                 ),
               },
-              { key: 'st', header: 'Statut', render: (e) => <BadgeStatut status={e.status} /> },
+              { key: 'st', header: cDict.journal.colStatut, render: (e) => <BadgeStatut status={e.status} /> },
               {
                 key: 'act',
-                header: 'Action',
+                header: cDict.journal.colAction,
                 align: 'right',
                 render: (e) =>
                   e.status === 'validée' ? (
                     <button
                       type="button"
-                      onClick={() => extournerEcriture(e.id, 'Contre-passation demandée par le comptable')}
+                      onClick={() => extournerEcriture(e.id, cDict.journal.motifContrePassation)}
                       className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
-                      title="Annuler par écriture inverse"
+                      title={cDict.journal.extournerTitre}
                     >
-                      <RotateCcw className="w-3.5 h-3.5" /> Extourner
+                      <RotateCcw className="w-3.5 h-3.5" /> {cDict.journal.extournerBtn}
                     </button>
                   ) : (
-                    <span className="text-[11px] text-slate-400">Extournée</span>
+                    <span className="text-[11px] text-slate-400">{cDict.journal.extournee}</span>
                   ),
               },
             ]}
@@ -283,27 +306,27 @@ export function PageComptabilite() {
       {/* 3. BALANCE GÉNÉRALE */}
       {tab === 'balance' && (
         <Carte
-          title="Balance générale des comptes"
+          title={cDict.balance.titre}
           subtitle={
             trialBalance.isBalanced
-              ? 'Équilibre vérifié : Total Débits = Total Crédits'
-              : 'Déséquilibre détecté'
+              ? cDict.balance.equilibree
+              : cDict.balance.desequilibree
           }
         >
           {trialBalance.rows.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              Aucun mouvement comptable enregistré pour cette entreprise.
+              {cDict.balance.aucunMouvement}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2 text-left">Compte</th>
-                    <th className="py-2 text-right">Total Débits</th>
-                    <th className="py-2 text-right">Total Crédits</th>
-                    <th className="py-2 text-right">Solde Débiteur</th>
-                    <th className="py-2 text-right">Solde Créditeur</th>
+                    <th className="py-2 text-left">{cDict.balance.colCompte}</th>
+                    <th className="py-2 text-right">{cDict.balance.colTotalDebits}</th>
+                    <th className="py-2 text-right">{cDict.balance.colTotalCredits}</th>
+                    <th className="py-2 text-right">{cDict.balance.colSoldeDebiteur}</th>
+                    <th className="py-2 text-right">{cDict.balance.colSoldeCrediteur}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -317,20 +340,20 @@ export function PageComptabilite() {
                         <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400 mr-2">{r.code}</span>
                         <span>{r.name}</span>
                       </td>
-                      <td className="py-2 text-right font-mono tabular-nums">{formaterMontant(r.totalDebitCents, 'HTG', false)}</td>
-                      <td className="py-2 text-right font-mono tabular-nums">{formaterMontant(r.totalCreditCents, 'HTG', false)}</td>
-                      <td className="py-2 text-right font-mono tabular-nums">{r.debitBalanceCents > 0 ? formaterMontant(r.debitBalanceCents, 'HTG', false) : '—'}</td>
-                      <td className="py-2 text-right font-mono tabular-nums">{r.creditBalanceCents > 0 ? formaterMontant(r.creditBalanceCents, 'HTG', false) : '—'}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">{formaterMontant(r.totalDebitCents, baseCurrency, false)}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">{formaterMontant(r.totalCreditCents, baseCurrency, false)}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">{r.debitBalanceCents > 0 ? formaterMontant(r.debitBalanceCents, baseCurrency, false) : '—'}</td>
+                      <td className="py-2 text-right font-mono tabular-nums">{r.creditBalanceCents > 0 ? formaterMontant(r.creditBalanceCents, baseCurrency, false) : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-slate-300 dark:border-slate-700 font-bold">
-                    <td className="py-2.5">TOTAUX GÉNÉRAUX</td>
-                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalDebitCents, 'HTG')}</td>
-                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalCreditCents, 'HTG')}</td>
-                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalDebitBalanceCents, 'HTG')}</td>
-                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalCreditBalanceCents, 'HTG')}</td>
+                    <td className="py-2.5">{cDict.balance.totauxGeneraux}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalDebitCents, baseCurrency)}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalCreditCents, baseCurrency)}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalDebitBalanceCents, baseCurrency)}</td>
+                    <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(trialBalance.totalCreditBalanceCents, baseCurrency)}</td>
                   </tr>
                 </tfoot>
               </table>
@@ -359,10 +382,10 @@ export function PageComptabilite() {
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
                 <span className={fp.isLocked ? 'text-red-600 font-semibold' : 'text-emerald-600 font-semibold'}>
-                  {fp.isLocked ? 'Verrouillée (toute saisie bloquée)' : 'Période ouverte'}
+                  {fp.isLocked ? cDict.periodes.verrouilleeTexte : cDict.periodes.ouverteTexte}
                 </span>
                 <BoutonSecondaire onClick={() => basculerVerrouillagePeriode(fp.id)}>
-                  {fp.isLocked ? 'Déverrouiller' : 'Verrouiller'}
+                  {fp.isLocked ? cDict.periodes.deverrouiller : cDict.periodes.verrouiller}
                 </BoutonSecondaire>
               </div>
             </Carte>
@@ -374,48 +397,50 @@ export function PageComptabilite() {
       {tab === 'immo' && (
         <TableauDonnees
           data={company.fixedAssets}
-          emptyTitle="Aucune immobilisation enregistrée"
-          emptyDescription="Les actifs immobilisés et plans d'amortissement apparaîtront ici."
+          emptyTitle={cDict.immo.videTitre}
+          emptyDescription={cDict.immo.videDesc}
           columns={[
-            { key: 'code', header: 'Code', render: (a) => <span className="font-mono text-xs font-bold">{a.code}</span> },
+            { key: 'code', header: cDict.immo.colCode, render: (a) => <span className="font-mono text-xs font-bold">{a.code}</span> },
             {
               key: 'name',
-              header: 'Immobilisation',
+              header: cDict.immo.colImmo,
               render: (a) => (
                 <div>
                   <div className="text-xs font-semibold">{a.name}</div>
                   <div className="text-[11px] text-slate-400">
-                    {a.category} · Méthode {a.method} ({a.usefulLifeYears} ans)
+                    {a.category} · {t('comptabilitePage.immo.methodeDuree', '', { methode: a.method, ans: a.usefulLifeYears })}
                   </div>
                 </div>
               ),
             },
-            { key: 'acq', header: 'Valeur brute', align: 'right', render: (a) => <span className="text-xs tabular-nums">{formaterMontant(a.acquisitionCostCents, 'HTG')}</span> },
-            { key: 'acc', header: 'Amort. cumulés', align: 'right', render: (a) => <span className="text-xs text-slate-500 tabular-nums">{formaterMontant(a.accumulatedDepCents, 'HTG')}</span> },
-            { key: 'vnc', header: 'VNC', align: 'right', render: (a) => <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{formaterMontant(a.acquisitionCostCents - a.accumulatedDepCents, 'HTG')}</span> },
-            { key: 'st', header: 'Statut', render: (a) => <BadgeStatut status={a.status === 'cédée' ? 'annulée' : 'actif'} /> },
+            { key: 'acq', header: cDict.immo.colValeurBrute, align: 'right', render: (a) => <span className="text-xs tabular-nums">{formaterMontant(a.acquisitionCostCents, baseCurrency)}</span> },
+            { key: 'acc', header: cDict.immo.colAmortCumules, align: 'right', render: (a) => <span className="text-xs text-slate-500 tabular-nums">{formaterMontant(a.accumulatedDepCents, baseCurrency)}</span> },
+            { key: 'vnc', header: cDict.immo.colVnc, align: 'right', render: (a) => <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{formaterMontant(a.acquisitionCostCents - a.accumulatedDepCents, baseCurrency)}</span> },
+            { key: 'st', header: cDict.immo.colStatut, render: (a) => <BadgeStatut status={a.status === 'cédée' ? 'annulée' : 'actif'} /> },
             {
               key: 'act',
-              header: 'Opérations',
+              header: cDict.immo.colOperations,
               align: 'right',
               render: (a) =>
                 a.status === 'en_service' ? (
                   <div className="flex items-center justify-end gap-1.5">
-                    <BoutonSecondaire onClick={() => executerAmortissementImmobilisation(a.id, '2026-11-22')}>
-                      Amortir mois
+                    <BoutonSecondaire onClick={() => executerAmortissementImmobilisation(a.id, todayIso)}>
+                      {cDict.immo.amortirMois}
                     </BoutonSecondaire>
                     <BoutonSecondaire
                       onClick={() => {
                         setDisposeTargetId(a.id);
-                        setDisposalAmount(String(Math.round((a.acquisitionCostCents - a.accumulatedDepCents) / 100)));
+                        setDisposalAmount(String(depuisCentimes(a.acquisitionCostCents - a.accumulatedDepCents, baseCurrency)));
                         setDisposalBankId(company.bankAccounts[0]?.id || '');
                       }}
                     >
-                      Céder
+                      {cDict.immo.ceder}
                     </BoutonSecondaire>
                   </div>
                 ) : (
-                  <span className="text-[11px] text-slate-400">Cédée le {formaterDateFr(a.disposalDate || '')}</span>
+                  <span className="text-[11px] text-slate-400">
+                    {t('comptabilitePage.immo.cedeeLe', '', { date: formaterDateFr(a.disposalDate || '') })}
+                  </span>
                 ),
             },
           ]}
@@ -433,31 +458,31 @@ export function PageComptabilite() {
       {/* 8. CENTRES DE COÛTS & SUCCURSALES */}
       {tab === 'centres' && (
         <div className="space-y-4">
-          <Carte title="Classes & centres de coûts analytiques">
+          <Carte title={cDict.centres.titreCentres}>
             <TableauDonnees
               data={company.costCenters}
               columns={[
-                { key: 'code', header: 'Code', render: (c) => <span className="font-mono text-xs font-bold">{c.code}</span> },
-                { key: 'name', header: 'Nom du centre / département', render: (c) => <span className="text-xs font-semibold">{c.name}</span> },
-                { key: 'type', header: 'Type', render: (c) => <span className="text-xs capitalize">{c.type}</span> },
-                { key: 'st', header: 'Statut', render: (c) => <BadgeStatut status={c.isActive ? 'actif' : 'brouillon'} /> },
+                { key: 'code', header: cDict.centres.colCode, render: (c) => <span className="font-mono text-xs font-bold">{c.code}</span> },
+                { key: 'name', header: cDict.centres.colNomCentre, render: (c) => <span className="text-xs font-semibold">{c.name}</span> },
+                { key: 'type', header: cDict.centres.colType, render: (c) => <span className="text-xs">{cDict.centres.types[c.type] || c.type}</span> },
+                { key: 'st', header: cDict.centres.colStatut, render: (c) => <BadgeStatut status={c.isActive ? 'actif' : 'brouillon'} /> },
               ]}
             />
           </Carte>
 
-          <Carte title="Succursales & établissements (Multi-sites)">
+          <Carte title={cDict.centres.titreSuccursales}>
             {(company.locations || []).length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500">
-                Aucune succursale enregistrée. Gérez les sites depuis Automatisation & Pro.
+                {cDict.centres.aucuneSuccursale}
               </div>
             ) : (
               <TableauDonnees
                 data={company.locations || []}
                 columns={[
-                  { key: 'code', header: 'Code', render: (l) => <span className="font-mono text-xs font-bold">{l.code}</span> },
-                  { key: 'name', header: 'Succursale', render: (l) => <span className="text-xs font-semibold">{l.name}</span> },
-                  { key: 'city', header: 'Ville', render: (l) => <span className="text-xs">{l.city}</span> },
-                  { key: 'st', header: 'Statut', render: (l) => <BadgeStatut status={l.isActive ? 'actif' : 'brouillon'} /> },
+                  { key: 'code', header: cDict.centres.colCode, render: (l) => <span className="font-mono text-xs font-bold">{l.code}</span> },
+                  { key: 'name', header: cDict.centres.colSuccursale, render: (l) => <span className="text-xs font-semibold">{l.name}</span> },
+                  { key: 'city', header: cDict.centres.colVille, render: (l) => <span className="text-xs">{l.city}</span> },
+                  { key: 'st', header: cDict.centres.colStatut, render: (l) => <BadgeStatut status={l.isActive ? 'actif' : 'brouillon'} /> },
                 ]}
               />
             )}
@@ -466,55 +491,55 @@ export function PageComptabilite() {
       )}
 
       {/* Modale nouveau compte comptable */}
-      <Modale open={newAccModal} onClose={() => setNewAccModal(false)} title="Créer un compte au plan comptable" maxWidthClass="max-w-md">
+      <Modale open={newAccModal} onClose={() => setNewAccModal(false)} title={cDict.modaleCompte.titre} maxWidthClass="max-w-md">
         <form onSubmit={handleCreateAccount} className="space-y-3 text-xs">
           <div>
-            <label className="block font-semibold mb-1">Numéro de compte *</label>
-            <input required value={accCode} onChange={(e) => setAccCode(e.target.value)} placeholder="Ex : 6195" className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <label className="block font-semibold mb-1">{cDict.modaleCompte.numeroLabel}</label>
+            <input required value={accCode} onChange={(e) => setAccCode(e.target.value)} placeholder={cDict.modaleCompte.numeroPlaceholder} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Intitulé *</label>
-            <input required value={accName} onChange={(e) => setAccName(e.target.value)} placeholder="Ex : Frais de formation du personnel" className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <label className="block font-semibold mb-1">{cDict.modaleCompte.intituleLabel}</label>
+            <input required value={accName} onChange={(e) => setAccName(e.target.value)} placeholder={cDict.modaleCompte.intitulePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Nature comptable</label>
+            <label className="block font-semibold mb-1">{cDict.modaleCompte.natureLabel}</label>
             <select value={accNature} onChange={(e) => setAccNature(e.target.value as NatureCompte)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
-              <option value="actif">Actif (Classe 1-3)</option>
-              <option value="passif">Passif (Classe 4)</option>
-              <option value="capitaux">Capitaux propres</option>
-              <option value="produits">Produits (Classe 7)</option>
-              <option value="charges">Charges (Classe 6)</option>
+              <option value="actif">{cDict.modaleCompte.natActif}</option>
+              <option value="passif">{cDict.modaleCompte.natPassif}</option>
+              <option value="capitaux">{cDict.modaleCompte.natCapitaux}</option>
+              <option value="produits">{cDict.modaleCompte.natProduits}</option>
+              <option value="charges">{cDict.modaleCompte.natCharges}</option>
             </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <BoutonSecondaire onClick={() => setNewAccModal(false)}>Annuler</BoutonSecondaire>
-            <BoutonPrincipal type="submit">Créer le compte</BoutonPrincipal>
+            <BoutonSecondaire onClick={() => setNewAccModal(false)}>{cDict.modaleCompte.annuler}</BoutonSecondaire>
+            <BoutonPrincipal type="submit">{cDict.modaleCompte.creer}</BoutonPrincipal>
           </div>
         </form>
       </Modale>
 
       {/* Modale ajustement de stock */}
       {stockAdjustTarget && (
-        <Modale open={true} onClose={() => setStockAdjustTarget(null)} title="Ajustement d'inventaire (avec écriture comptable)" maxWidthClass="max-w-md">
+        <Modale open={true} onClose={() => setStockAdjustTarget(null)} title={cDict.modaleStock.titre} maxWidthClass="max-w-md">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              ajusterStockProduit(stockAdjustTarget, parseInt(stockDelta, 10) || 0, stockReason);
+              ajusterStockProduit(stockAdjustTarget, parseInt(stockDelta, 10) || 0, stockReason || cDict.modaleStock.motifDefaut);
               setStockAdjustTarget(null);
             }}
             className="space-y-3 text-xs"
           >
             <div>
-              <label className="block font-semibold mb-1">Variation de quantité (+ entrée / - sortie)</label>
+              <label className="block font-semibold mb-1">{cDict.modaleStock.variationLabel}</label>
               <input type="number" value={stockDelta} onChange={(e) => setStockDelta(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Motif</label>
+              <label className="block font-semibold mb-1">{cDict.modaleStock.motifLabel}</label>
               <input value={stockReason} onChange={(e) => setStockReason(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
             <div className="flex justify-end gap-2">
-              <BoutonSecondaire onClick={() => setStockAdjustTarget(null)}>Annuler</BoutonSecondaire>
-              <BoutonPrincipal type="submit">Valider l'ajustement</BoutonPrincipal>
+              <BoutonSecondaire onClick={() => setStockAdjustTarget(null)}>{cDict.modaleStock.annuler}</BoutonSecondaire>
+              <BoutonPrincipal type="submit">{cDict.modaleStock.valider}</BoutonPrincipal>
             </div>
           </form>
         </Modale>
@@ -525,8 +550,8 @@ export function PageComptabilite() {
         <Modale
           open={true}
           onClose={() => setDisposeTargetId(null)}
-          title="Cession / mise au rebut d'immobilisation"
-          subtitle="Sort le bien du bilan, solde les amortissements cumulés et constate la plus ou moins-value (4820 / 6820)."
+          title={cDict.modaleCession.titre}
+          subtitle={cDict.modaleCession.sousTitre}
           maxWidthClass="max-w-md"
         >
           <form
@@ -535,7 +560,7 @@ export function PageComptabilite() {
               const res = cederImmobilisation({
                 assetId: disposeTargetId,
                 disposalDate,
-                disposalAmountCents: versCentimes(parseFloat(disposalAmount) || 0),
+                disposalAmountCents: versCentimes(parseFloat(disposalAmount) || 0, baseCurrency),
                 bankAccountId: disposalBankId,
               });
               if (res.ok) setDisposeTargetId(null);
@@ -543,7 +568,7 @@ export function PageComptabilite() {
             className="space-y-3 text-xs"
           >
             <div>
-              <label className="block font-semibold mb-1">Date de cession</label>
+              <label className="block font-semibold mb-1">{cDict.modaleCession.dateLabel}</label>
               <input
                 type="date"
                 required
@@ -553,18 +578,18 @@ export function PageComptabilite() {
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Prix de cession (HTG — 0 si mise au rebut)</label>
+              <label className="block font-semibold mb-1">{t('comptabilitePage.modaleCession.prixLabel', '', { devise: baseCurrency })}</label>
               <input
                 type="number"
                 min="0"
-                step="0.01"
+                step={baseStep}
                 value={disposalAmount}
                 onChange={(e) => setDisposalAmount(e.target.value)}
                 className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Compte d'encaissement</label>
+              <label className="block font-semibold mb-1">{cDict.modaleCession.compteLabel}</label>
               <select
                 value={disposalBankId}
                 onChange={(e) => setDisposalBankId(e.target.value)}
@@ -576,8 +601,8 @@ export function PageComptabilite() {
               </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <BoutonSecondaire onClick={() => setDisposeTargetId(null)}>Annuler</BoutonSecondaire>
-              <BoutonPrincipal type="submit">Comptabiliser la cession</BoutonPrincipal>
+              <BoutonSecondaire onClick={() => setDisposeTargetId(null)}>{cDict.modaleCession.annuler}</BoutonSecondaire>
+              <BoutonPrincipal type="submit">{cDict.modaleCession.comptabiliser}</BoutonPrincipal>
             </div>
           </form>
         </Modale>

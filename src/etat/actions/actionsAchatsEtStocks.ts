@@ -28,6 +28,7 @@ import {
   pourcentageDeCentimes,
   versCentimes,
 } from '../../utilitaires/monnaie';
+import { obtenirDictionnaire, traduire } from '../../traductions';
 import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
 
 type ActionsAchatsEtStocks = Pick<
@@ -63,14 +64,17 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           ),
         };
       });
-      ctx.lireEtat().afficherNotification({ title: `Fournisseur ${fournisseur.name} enregistré`, variant: 'succes' });
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.fournisseurEnregistre', { nom: fournisseur.name }),
+        variant: 'succes',
+      });
     },
 
     enregistrerDocumentAchat: (doc, comptabiliserMaintenant) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const fournisseur = entreprise.vendors.find((v) => v.id === doc.vendorId);
-      if (!fournisseur) return { ok: false, error: 'Fournisseur introuvable.' };
+      if (!fournisseur) return { ok: false, error: obtenirDictionnaire().notifications.fournisseurIntrouvable };
       const compteBanque = doc.bankAccountId
         ? entreprise.bankAccounts.find((b) => b.id === doc.bankAccountId)
         : undefined;
@@ -153,15 +157,20 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
 
         etat.afficherNotification({
           title: approbationRequise
-            ? `${docAEnregistrer.number} soumis pour approbation`
-            : `${docAEnregistrer.number} comptabilisé`,
+            ? traduire('notifications.docSoumisApprobation', { num: docAEnregistrer.number })
+            : traduire('notifications.docComptabilise', { num: docAEnregistrer.number }),
           variant: approbationRequise ? 'info' : 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur comptable';
-        etat.afficherNotification({ title: 'Enregistrement refusé', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurComptable;
+        etat.afficherNotification({
+          title: notifDict.enregistrementRefuse,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -169,7 +178,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
     approuverDocumentAchat: (docId) => {
       const etat = ctx.lireEtat();
       const doc = etat.obtenirEntrepriseActive().purchaseDocuments.find((d) => d.id === docId);
-      if (!doc) return { ok: false, error: 'Document introuvable.' };
+      if (!doc) return { ok: false, error: obtenirDictionnaire().notifications.documentIntrouvable };
       return etat.enregistrerDocumentAchat(
         { ...doc, status: doc.type === 'depense' ? 'payée' : 'approuvée' },
         true
@@ -181,7 +190,9 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const entreprise = etat.obtenirEntrepriseActive();
       const fournisseur = entreprise.vendors.find((v) => v.id === paiement.vendorId);
       const banque = entreprise.bankAccounts.find((b) => b.id === paiement.bankAccountId);
-      if (!fournisseur || !banque) return { ok: false, error: 'Fournisseur ou banque introuvable.' };
+      if (!fournisseur || !banque) {
+        return { ok: false, error: obtenirDictionnaire().notifications.fournisseurOuBanqueIntrouvable };
+      }
 
       try {
         const je = comptabiliserPaiementFournisseur({
@@ -234,14 +245,19 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         }), true);
 
         etat.afficherNotification({
-          title: `Paiement ${paiement.number} comptabilisé`,
+          title: traduire('notifications.paiementComptabilise', { num: paiement.number }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Paiement refusé', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.paiementRefuse,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -260,16 +276,19 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           ),
         };
       });
-      ctx.lireEtat().afficherNotification({ title: `Bon de commande ${bc.number} enregistré`, variant: 'succes' });
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.bcEnregistre', { num: bc.number }),
+        variant: 'succes',
+      });
     },
 
     receptionnerBonCommande: ({ poId, date, warehouseId, receivedByLine }) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const bc = (entreprise.purchaseOrders || []).find((p) => p.id === poId);
-      if (!bc) return { ok: false, error: 'Bon de commande introuvable.' };
+      if (!bc) return { ok: false, error: obtenirDictionnaire().notifications.bcIntrouvable };
       if (bc.status === 'annulé' || bc.status === 'facturé') {
-        return { ok: false, error: 'Ce bon de commande ne peut plus être réceptionné.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.bcNonReceptionnable };
       }
 
       const fournisseur = entreprise.vendors.find((v) => v.id === bc.vendorId);
@@ -281,7 +300,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         .filter((x) => x.qtyReceived > 0);
 
       if (articlesARecevoir.length === 0) {
-        return { ok: false, error: 'Saisissez au moins une quantité réceptionnée > 0.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.saisirQteRecue };
       }
 
       const taux = bc.exchangeRate || 1;
@@ -373,14 +392,19 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         }, true);
 
         etat.afficherNotification({
-          title: `Réception ${reception.number} comptabilisée en stock`,
+          title: traduire('notifications.receptionComptabilisee', { num: reception.number }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Réception refusée', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.receptionRefusee,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -389,8 +413,10 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const bc = (entreprise.purchaseOrders || []).find((p) => p.id === poId);
-      if (!bc) return { ok: false, error: 'Bon de commande introuvable.' };
-      if (bc.status === 'facturé') return { ok: false, error: 'Ce bon de commande est déjà facturé.' };
+      if (!bc) return { ok: false, error: obtenirDictionnaire().notifications.bcIntrouvable };
+      if (bc.status === 'facturé') {
+        return { ok: false, error: obtenirDictionnaire().notifications.bcDejaFacture };
+      }
       const fournisseur = entreprise.vendors.find((v) => v.id === bc.vendorId);
 
       const lignesDoc = bc.lines.map((l) => {
@@ -465,14 +491,22 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
             ),
           }), true);
           etat.afficherNotification({
-            title: `Facture ${numFacture} créée (BC ${bc.number} apuré)`,
+            title: traduire('notifications.factureCreeeDepuisBc', {
+              facture: numFacture,
+              bc: bc.number,
+            }),
             variant: 'succes',
             canUndo: true,
           });
           return { ok: true, billNumber: numFacture };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Erreur';
-          etat.afficherNotification({ title: 'Conversion impossible', description: msg, variant: 'erreur' });
+          const notifDict = obtenirDictionnaire().notifications;
+          const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+          etat.afficherNotification({
+            title: notifDict.conversionImpossible,
+            description: msg,
+            variant: 'erreur',
+          });
           return { ok: false, error: msg };
         }
       } else {
@@ -495,11 +529,18 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         (p) => p.trackInventory && p.stockQty <= p.reorderPoint
       );
       if (articlesBas.length === 0) {
-        etat.afficherNotification({ title: "Aucun article sous le seuil d'alerte", variant: 'info' });
-        return { ok: false, poCount: 0, error: "Aucun article sous le seuil d'alerte." };
+        const msg = obtenirDictionnaire().notifications.aucunArticleSeuilAlerte;
+        etat.afficherNotification({ title: msg, variant: 'info' });
+        return { ok: false, poCount: 0, error: msg };
       }
       const fournisseur = entreprise.vendors[0];
-      if (!fournisseur) return { ok: false, poCount: 0, error: 'Aucun fournisseur configuré.' };
+      if (!fournisseur) {
+        return {
+          ok: false,
+          poCount: 0,
+          error: obtenirDictionnaire().notifications.aucunFournisseurConfigure,
+        };
+      }
 
       const lignesBc = articlesBas.map((p) => ({
         id: identifiantSuivantMoteur('pol'),
@@ -521,7 +562,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         locationId: entreprise.locations?.[0]?.id,
         date: '2026-11-22',
         expectedDate: '2026-12-02',
-        currency: 'HTG',
+        currency: entreprise.settings.primaryCurrency,
         exchangeRate: 1,
         lines: lignesBc,
         subtotalCents: sub,
@@ -539,9 +580,9 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const prod = entreprise.products.find((p) => p.id === produitId);
-      if (!prod) return { ok: false, error: 'Produit introuvable.' };
+      if (!prod) return { ok: false, error: obtenirDictionnaire().notifications.produitIntrouvable };
       if (prod.stockQty + deltaQuantite < 0) {
-        return { ok: false, error: 'Quantité résultante négative refusée.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.qteResultanteNegative };
       }
       const montantCentimes = Math.abs(deltaQuantite) * prod.purchaseCostCents;
       const compteStock = entreprise.accounts.find((a) => a.id === prod.inventoryAccountId) || entreprise.accounts[0];
@@ -565,7 +606,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
                 description: motif,
                 debitCents: montantCentimes,
                 creditCents: 0,
-                currency: 'HTG',
+                currency: entreprise.settings.primaryCurrency,
               },
               {
                 id: identifiantSuivantMoteur('jl'),
@@ -575,7 +616,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
                 description: motif,
                 debitCents: 0,
                 creditCents: montantCentimes,
-                currency: 'HTG',
+                currency: entreprise.settings.primaryCurrency,
               },
             ],
             sourceType: 'ajustement_stock',
@@ -617,13 +658,17 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           ),
         }), true);
         etat.afficherNotification({
-          title: 'Stock ajusté et comptabilisé',
+          title: obtenirDictionnaire().notifications.stockAjusteComptabilise,
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
 
@@ -633,7 +678,9 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const mappes = items
         .map((it) => ({ product: entreprise.products.find((p) => p.id === it.productId), qtyDelta: it.qtyDelta }))
         .filter((x): x is { product: Produit; qtyDelta: number } => Boolean(x.product && x.qtyDelta !== 0));
-      if (mappes.length === 0) return { ok: false, error: "Aucune ligne d'ajustement non nulle." };
+      if (mappes.length === 0) {
+        return { ok: false, error: obtenirDictionnaire().notifications.aucuneLigneAjustement };
+      }
 
       try {
         const ref = `INV-ADJ-${String(entreprise.inventoryMovements.length + 1).padStart(4, '0')}`;
@@ -675,14 +722,19 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           ),
         }), true);
         etat.afficherNotification({
-          title: `Ajustement multi-lignes (${mappes.length} articles) comptabilisé`,
+          title: traduire('notifications.ajustementMultiComptabilise', { count: mappes.length }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Ajustement refusé', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.ajustementRefuse,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -691,7 +743,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const kit = entreprise.products.find((p) => p.id === kitId);
-      if (!kit) return { ok: false, error: 'Kit introuvable.' };
+      if (!kit) return { ok: false, error: obtenirDictionnaire().notifications.kitIntrouvable };
       try {
         const ref = `KIT-${String(entreprise.inventoryMovements.length + 1).padStart(4, '0')}`;
         const { entry, updatedProducts, unitKitCostCents } = comptabiliserAssemblageKit({
@@ -730,14 +782,19 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           ),
         }), true);
         etat.afficherNotification({
-          title: `${qty} × ${kit.name} assemblé(s) en stock`,
+          title: traduire('notifications.kitAssemble', { qty, nom: kit.name }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Assemblage impossible', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.assemblageImpossible,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -746,7 +803,13 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const valides = lignes.filter((r) => r.vendorId && r.amountCents > 0);
-      if (valides.length === 0) return { ok: false, created: 0, error: 'Aucune dépense valide saisie.' };
+      if (valides.length === 0) {
+        return {
+          ok: false,
+          created: 0,
+          error: obtenirDictionnaire().notifications.aucuneDepenseValide,
+        };
+      }
 
       let creees = 0;
       for (const r of valides) {
@@ -760,7 +823,7 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
           vendorId: r.vendorId,
           date: r.date,
           dueDate: r.date,
-          currency: 'HTG',
+          currency: entreprise.settings.primaryCurrency,
           exchangeRate: 1,
           paymentMethod: 'virement',
           bankAccountId: r.bankAccountId || entreprise.bankAccounts[0]?.id,
@@ -807,12 +870,12 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
       );
       const banque = entreprise.bankAccounts.find((b) => b.id === bankAccountId);
       if (!avoir || !banque) {
-        return { ok: false, error: 'Avoir fournisseur ou compte bancaire introuvable.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.avoirOuBanqueFournIntrouvable };
       }
       const fournisseur = entreprise.vendors.find((v) => v.id === avoir.vendorId);
       const dispo = Math.max(0, avoir.totalCents - (avoir.withholdingCents || 0) - avoir.paidCents);
       if (amountCents <= 0 || amountCents > dispo) {
-        return { ok: false, error: "Montant invalide par rapport au solde de l'avoir." };
+        return { ok: false, error: obtenirDictionnaire().notifications.montantInvalideSoldeAvoir };
       }
 
       const taux =
@@ -902,15 +965,16 @@ export function creerActionsAchatsEtStocks(ctx: ContexteActionsMagasin): Actions
         }), true);
 
         etat.afficherNotification({
-          title: `Remboursement fournisseur ${avoir.number} encaissé`,
+          title: traduire('notifications.rembFournisseurEncaisse', { num: avoir.number }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurComptable;
         etat.afficherNotification({
-          title: 'Encaissement refusé',
+          title: notifDict.encaissementRefuse,
           description: msg,
           variant: 'erreur',
         });

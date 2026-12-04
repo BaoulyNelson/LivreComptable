@@ -4,6 +4,7 @@
 
 import React, { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { utiliserTraduction } from '../../traductions';
 
 export interface ProprietesChampMotDePasse
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {
@@ -16,6 +17,8 @@ export function ChampMotDePasse({
   ...props
 }: ProprietesChampMotDePasse) {
   const [visible, setVisible] = useState(false);
+  const { dict } = utiliserTraduction();
+  const libelle = visible ? dict.motDePasse.masquer : dict.motDePasse.afficher;
 
   return (
     <div className={`relative ${wrapperClassName}`}>
@@ -27,9 +30,9 @@ export function ChampMotDePasse({
       <button
         type="button"
         onClick={() => setVisible((v) => !v)}
-        aria-label={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+        aria-label={libelle}
         aria-pressed={visible}
-        title={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+        title={libelle}
         className="absolute inset-y-0 right-0 px-2.5 flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-r-lg cursor-pointer"
       >
         {visible ? <EyeOff className="w-4 h-4 shrink-0" /> : <Eye className="w-4 h-4 shrink-0" />}

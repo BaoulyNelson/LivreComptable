@@ -8,6 +8,7 @@ from .views import (
     EntrepriseViewSet,
     EspaceSnapshotView,
     EtablissementViewSet,
+    GeoDefaultsView,
     IntegrationExterneViewSet,
     JournalAuditViewSet,
     PeriodeFiscaleViewSet,
@@ -40,6 +41,7 @@ router.register("integrations", IntegrationExterneViewSet, basename="integration
 router.register("regles-automatisation", RegleAutomatisationViewSet, basename="regle-automatisation")
 
 urlpatterns = [
+    path("geo-defaults/", GeoDefaultsView.as_view(), name="noyau-geo-defaults"),
     path("plateforme/", PlateformeConfigView.as_view(), name="plateforme-config"),
     path("plateforme-admin/apercu/", PlateformeAdminApercuView.as_view(), name="plateforme-admin-apercu"),
     path(

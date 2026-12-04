@@ -9,7 +9,6 @@ from django.utils import timezone
 
 from .models import (
     AbonnementEntreprise,
-    CodeDevise,
     Entreprise,
     HistoriqueAbonnement,
     JournalAudit,
@@ -33,6 +32,7 @@ def assurer_forfaits_par_defaut() -> list[PlanAbonnement]:
     """Crée les forfaits initiaux si absents sans jamais écraser les tarifs modifiés en Admin."""
     pro_mensuel = max(0, int(getattr(settings, "CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS", 0) or 0))
     pro_annuel = max(0, int(getattr(settings, "CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS", 0) or 0))
+    devise_defaut = (getattr(settings, "DEFAULT_PLATFORM_CURRENCY", "USD") or "USD").strip().upper()
 
     if not PlanAbonnement.objects.filter(code="gratuit_limite").exists():
         PlanAbonnement.objects.create(
@@ -40,7 +40,7 @@ def assurer_forfaits_par_defaut() -> list[PlanAbonnement]:
             name="Gratuit limité",
             tagline="Démarrage simplifié sans facturation",
             description="Démarrage comptable essentiel en partie double pour un utilisateur unique.",
-            currency=CodeDevise.HTG,
+            currency=devise_defaut,
             monthly_price_cents=0,
             annual_price_cents=0,
             allows_monthly=False,
@@ -78,7 +78,7 @@ def assurer_forfaits_par_defaut() -> list[PlanAbonnement]:
                 "Gestion comptable complète : multi-devises, rapprochement bancaire, "
                 "paie, projets, stocks avancés et portail comptable."
             ),
-            currency=CodeDevise.HTG,
+            currency=devise_defaut,
             monthly_price_cents=pro_mensuel,
             annual_price_cents=pro_annuel,
             allows_monthly=True,
@@ -90,7 +90,7 @@ def assurer_forfaits_par_defaut() -> list[PlanAbonnement]:
             display_order=2,
             features=[
                 "Tout le forfait Gratuit limité",
-                "Multi-devises (HTG, USD, EUR, CAD) et réévaluation",
+                "Multi-devises ISO 4217 et réévaluation",
                 "Rapprochement bancaire, règles et chèques",
                 "Stocks avancés (CMUP/FIFO), bons de commande et réceptions",
                 "Paie mensuelle, employés et notes de frais",

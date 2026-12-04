@@ -5,6 +5,7 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
+from apps.noyau.views import GeoDefaultsView
 
 
 admin.site.site_header = "ClairLivre — Administration"
@@ -19,6 +20,7 @@ def sante_api(_request):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/v1/sante/", sante_api, name="sante-api"),
+    path("api/v1/geo-defaults/", GeoDefaultsView.as_view(), name="geo-defaults"),
     path("api/v1/schema/", SpectacularAPIView.as_view(), name="schema-openapi"),
     path("api/v1/docs/", SpectacularSwaggerView.as_view(url_name="schema-openapi"), name="swagger-ui"),
     path("api/v1/noyau/", include("apps.noyau.urls")),

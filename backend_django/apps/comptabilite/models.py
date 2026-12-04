@@ -4,7 +4,8 @@ import json
 import uuid
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from apps.noyau.models import CodeDevise, Entreprise, ModeleEntreprise, PeriodeFiscale
+from apps.noyau.devises import valider_code_devise_iso
+from apps.noyau.models import Entreprise, ModeleEntreprise, PeriodeFiscale
 
 
 class CompteComptable(ModeleEntreprise):
@@ -21,7 +22,7 @@ class CompteComptable(ModeleEntreprise):
     nature = models.CharField(max_length=16, choices=Nature.choices)
     normal_balance = models.CharField(max_length=8, default="debit")
     parent_code = models.CharField(max_length=20, blank=True, default="")
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     is_active = models.BooleanField(default=True)
     is_system = models.BooleanField(default=False)
     description = models.TextField(blank=True, default="")
@@ -135,7 +136,7 @@ class LigneEcriture(models.Model):
     description = models.CharField(max_length=255, blank=True, default="")
     debit_cents = models.BigIntegerField(default=0)
     credit_cents = models.BigIntegerField(default=0)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     foreign_amount_cents = models.BigIntegerField(null=True, blank=True)
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, null=True, blank=True)
     contact_id = models.CharField(max_length=64, blank=True, default="")

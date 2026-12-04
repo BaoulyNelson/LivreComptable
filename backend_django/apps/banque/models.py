@@ -2,7 +2,8 @@
 from django.db import models
 from django.utils import timezone
 
-from apps.noyau.models import CodeDevise, ModeleEntreprise
+from apps.noyau.devises import valider_code_devise_iso
+from apps.noyau.models import ModeleEntreprise
 
 
 class CompteBancaire(ModeleEntreprise):
@@ -10,13 +11,13 @@ class CompteBancaire(ModeleEntreprise):
         COURANT = "courant", "Compte courant"
         EPARGNE = "epargne", "Compte épargne"
         CAISSE = "caisse", "Caisse / Coffre"
-        MOBILE_MONEY = "mobile_money", "Mobile Money (MonCash / Natcash)"
+        MOBILE_MONEY = "mobile_money", "Mobile Money / Portefeuille électronique"
 
     name = models.CharField(max_length=140)
     bank_name = models.CharField(max_length=140)
     account_number_masked = models.CharField(max_length=64)
     type = models.CharField(max_length=20, choices=TypeCompte.choices, default=TypeCompte.COURANT)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     gl_account_id = models.UUIDField()
     opening_balance_cents = models.BigIntegerField(default=0)
     last_synced_at = models.DateTimeField(default=timezone.now)
@@ -41,7 +42,7 @@ class TransactionBancaire(ModeleEntreprise):
     description = models.CharField(max_length=255)
     payee_name = models.CharField(max_length=180, blank=True, default="")
     amount_cents = models.BigIntegerField()  # positif = entrée, négatif = sortie
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     status = models.CharField(max_length=20, choices=Statut.choices, default=Statut.A_CATEGORISER)
     suggested_account_id = models.UUIDField(null=True, blank=True)
     suggested_contact_id = models.UUIDField(null=True, blank=True)

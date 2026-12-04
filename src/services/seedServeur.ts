@@ -51,5 +51,15 @@ export {
   type HistoriqueMessageAssistant,
   type PorteeAssistantRole,
 } from './assistantComptableServeur';
-
-
+export {
+  estDeviseValideIso,
+  normaliserCodeDevise,
+  obtenirDecimalesDevise,
+} from '../configuration/devises';
+export {
+  DEVISES_PAR_DEFAUT_PAR_PAYS,
+  FUSEAUX_PAR_DEFAUT_PAR_PAYS,
+  listerPacksPays,
+  obtenirPackPays,
+  resoudrePackPaysPourPays,
+} from '../configuration/packsPays';

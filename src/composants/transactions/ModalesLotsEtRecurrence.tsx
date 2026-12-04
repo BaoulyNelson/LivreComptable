@@ -5,8 +5,15 @@
 
 import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import {
+  libelleDeviseSelonLangue,
+  listerDevises,
+  obtenirDecimalesDevise,
+} from '../../configuration/devises';
+import { obtenirPackPays } from '../../configuration/packsPays';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
 import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
+import { utiliserTraduction } from '../../traductions';
 import type {
   BonCommandeAchat,
   CodeDevise,
@@ -17,6 +24,7 @@ import type {
 } from '../../types/comptabilite';
 import {
   calculerLigneDocument,
+  dateDuJourDansFuseau,
   depuisCentimes,
   formaterMontant,
   pourcentageDeCentimes,
@@ -24,22 +32,39 @@ import {
 } from '../../utilitaires/monnaie';
 import { BoutonPrincipal, BoutonSecondaire, Modale } from '../interface/ComposantsCommuns';
 
+function ajouterJoursIso(dateIso: string, jours: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + jours));
+  return dt.toISOString().slice(0, 10);
+}
+
 // ----------------------------------------------------------------------------
 // 1. REÇU DE VENTE COMPTOIR IMMÉDIAT (VENTE + ENCAISSEMENT EN 1 ÉTAPE)
 // ----------------------------------------------------------------------------
 export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, enregistrerRecuVenteImmediat } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
+  const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
+  const baseStep = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : '0.01';
+  const defaultTaxId = entreprise.taxRates.find((tx) => !tx.isWithholding)?.id || 'tax_exonere';
 
   const [clientId, setClientId] = useState(entreprise.customers[0]?.id || '');
-  const [date, setDate] = useState('2026-11-22');
+  const [date, setDate] = useState(todayIso);
   const [produitId, setProduitId] = useState(entreprise.products[0]?.id || '');
-  const [description, setDescription] = useState(entreprise.products[0]?.name || 'Vente au comptoir');
+  const [description, setDescription] = useState(
+    entreprise.products[0]?.name || dict.modalesTx.recuComptoir.venteDefaut
+  );
   const [qte, setQte] = useState('1');
   const [prixUnitaire, setPrixUnitaire] = useState(
-    entreprise.products[0] ? String(depuisCentimes(entreprise.products[0].salePriceCents)) : '5000'
+    entreprise.products[0]
+      ? String(depuisCentimes(entreprise.products[0].salePriceCents, baseCurrency))
+      : '5000'
   );
-  const [tauxTaxeId, setTauxTaxeId] = useState(entreprise.products[0]?.taxRateId || 'tax_tca10');
+  const [tauxTaxeId, setTauxTaxeId] = useState(entreprise.products[0]?.taxRateId || defaultTaxId);
   const [compteBancaireId, setCompteBancaireId] = useState(
     entreprise.bankAccounts.find((b) => b.type === 'caisse')?.id || entreprise.bankAccounts[0]?.id || ''
   );
@@ -50,7 +75,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
   const tr = entreprise.taxRates.find((t) => t.id === tauxTaxeId);
   const calc = calculerLigneDocument({
     quantity: parseFloat(qte) || 1,
-    unitPriceCents: versCentimes(parseFloat(prixUnitaire) || 0),
+    unitPriceCents: versCentimes(parseFloat(prixUnitaire) || 0, baseCurrency),
     discountPercent: 0,
     taxRatePercent: tr?.ratePercent || 0,
   });
@@ -68,15 +93,15 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
       locationId: etablissementId || undefined,
       date,
       dueDate: date,
-      currency: 'HTG',
+      currency: baseCurrency,
       exchangeRate: 1,
       lines: [
         {
           id: identifiantSuivantMoteur('sl'),
           productId: produitId || undefined,
-          description: description || 'Vente au comptoir',
+          description: description || dict.modalesTx.recuComptoir.venteDefaut,
           quantity: parseFloat(qte) || 1,
-          unitPriceCents: versCentimes(parseFloat(prixUnitaire) || 0),
+          unitPriceCents: versCentimes(parseFloat(prixUnitaire) || 0, baseCurrency),
           discountPercent: 0,
           taxRateId: tauxTaxeId,
           accountId: prod?.salesAccountId || 'acc_4100',
@@ -107,14 +132,14 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Reçu de vente comptoir (encaissement immédiat)"
-      subtitle="Comptabilise simultanément la vente (70xx / TCA) et l’encaissement sur la caisse ou banque."
+      title={dict.modalesTx.recuComptoir.titre}
+      subtitle={t('modalesTx.recuComptoir.sousTitre', { taxLabel })}
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={gererSoumission} className="space-y-3 text-xs">
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Client</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.clientLabel}</label>
             <select
               value={clientId}
               onChange={(e) => setClientId(e.target.value)}
@@ -126,7 +151,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Date</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.dateLabel}</label>
             <input
               type="date"
               value={date}
@@ -137,7 +162,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <label className="block font-semibold mb-1">Article / Service</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.articleLabel}</label>
           <select
             value={produitId}
             onChange={(e) => {
@@ -146,13 +171,13 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
               const p = entreprise.products.find((x) => x.id === id);
               if (p) {
                 setDescription(p.name);
-                setPrixUnitaire(String(depuisCentimes(p.salePriceCents)));
+                setPrixUnitaire(String(depuisCentimes(p.salePriceCents, baseCurrency)));
                 setTauxTaxeId(p.taxRateId);
               }
             }}
             className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           >
-            <option value="">— Saisie libre —</option>
+            <option value="">{dict.modalesTx.recuComptoir.saisieLibre}</option>
             {entreprise.products.map((p) => (
               <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>
             ))}
@@ -160,7 +185,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
         </div>
 
         <div>
-          <label className="block font-semibold mb-1">Description</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.descriptionLabel}</label>
           <input
             required
             value={description}
@@ -171,7 +196,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="block font-semibold mb-1">Quantité</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.quantiteLabel}</label>
             <input
               type="number"
               min="0.01"
@@ -182,24 +207,26 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
             />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Prix unitaire HT</label>
+            <label className="block font-semibold mb-1">
+              {t('modalesTx.recuComptoir.prixUnitaireHt', { devise: baseCurrency })}
+            </label>
             <input
               type="number"
-              step="0.01"
+              step={baseStep}
               value={prixUnitaire}
               onChange={(e) => setPrixUnitaire(e.target.value)}
               className="w-full px-2.5 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Taxe</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.taxeLabel}</label>
             <select
               value={tauxTaxeId}
               onChange={(e) => setTauxTaxeId(e.target.value)}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              {entreprise.taxRates.filter((t) => !t.isWithholding).map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+              {entreprise.taxRates.filter((tx) => !tx.isWithholding).map((tx) => (
+                <option key={tx.id} value={tx.id}>{tx.name}</option>
               ))}
             </select>
           </div>
@@ -207,7 +234,7 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div>
-            <label className="block font-semibold mb-1">Compte d’encaissement</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.compteEncaissement}</label>
             <select
               value={compteBancaireId}
               onChange={(e) => setCompteBancaireId(e.target.value)}
@@ -219,26 +246,28 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Mode</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.modeLabel}</label>
             <select
               value={methode}
               onChange={(e) => setMethode(e.target.value as EncaissementClient['method'])}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="especes">Espèces</option>
-              <option value="carte">Carte bancaire</option>
-              <option value="mobile_money">MonCash / Natcash</option>
-              <option value="virement">Virement</option>
+              <option value="especes">{dict.modalesTx.recuComptoir.modeEspeces}</option>
+              <option value="carte">{dict.modalesTx.recuComptoir.modeCarte}</option>
+              <option value="mobile_money">
+                {pack.mobileMoneyLabel || dict.modalesTx.recuComptoir.modeMobileDefaut}
+              </option>
+              <option value="virement">{dict.modalesTx.recuComptoir.modeVirement}</option>
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Succursale</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recuComptoir.succursaleLabel}</label>
             <select
               value={etablissementId}
               onChange={(e) => setEtablissementId(e.target.value)}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="">Siège / Défaut</option>
+              <option value="">{dict.modalesTx.recuComptoir.siegeDefaut}</option>
               {(entreprise.locations || []).map((l) => (
                 <option key={l.id} value={l.id}>{l.name}</option>
               ))}
@@ -247,15 +276,15 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between font-bold">
-          <span>Total encaissé TTC</span>
+          <span>{dict.modalesTx.recuComptoir.totalEncaisseTtc}</span>
           <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 text-sm">
-            {formaterMontant(calc.totalCents, 'HTG')}
+            {formaterMontant(calc.totalCents, baseCurrency)}
           </span>
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonPrincipal type="submit">Encaisser & comptabiliser</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.recuComptoir.annuler}</BoutonSecondaire>
+          <BoutonPrincipal type="submit">{dict.modalesTx.recuComptoir.valider}</BoutonPrincipal>
         </div>
       </form>
     </Modale>
@@ -267,14 +296,18 @@ export function ModaleRecuVenteComptoir({ onClose }: { onClose: () => void }) {
 // ----------------------------------------------------------------------------
 export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, enregistrerBonCommande } = utiliserMagasinApplication();
+  const { dict, langue, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const defaultTaxId = entreprise.taxRates.find((tx) => !tx.isWithholding)?.id || 'tax_exonere';
 
   const [fournisseurId, setFournisseurId] = useState(entreprise.vendors[0]?.id || '');
   const [entrepotId, setEntrepotId] = useState(entreprise.warehouses?.[0]?.id || '');
   const [etablissementId, setEtablissementId] = useState(entreprise.locations?.[0]?.id || '');
-  const [date, setDate] = useState('2026-11-22');
-  const [dateAttendue, setDateAttendue] = useState('2026-12-05');
-  const [devise, setDevise] = useState<CodeDevise>('HTG');
+  const [date, setDate] = useState(todayIso);
+  const [dateAttendue, setDateAttendue] = useState(ajouterJoursIso(todayIso, 14));
+  const [devise, setDevise] = useState<CodeDevise>(baseCurrency);
   const [notes, setNotes] = useState('');
 
   const prodDefaut = entreprise.products.find((p) => p.trackInventory) || entreprise.products[0];
@@ -284,24 +317,25 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
     {
       id: identifiantSuivantMoteur('pol'),
       productId: prodDefaut?.id || '',
-      description: prodDefaut?.name || 'Approvisionnement',
+      description: prodDefaut?.name || dict.modalesTx.bonCommande.approDefaut,
       qtyOrdered: 5,
-      unitCost: prodDefaut ? String(depuisCentimes(prodDefaut.purchaseCostCents)) : '2000',
-      taxRateId: prodDefaut?.taxRateId || 'tax_tca10',
+      unitCost: prodDefaut ? String(depuisCentimes(prodDefaut.purchaseCostCents, baseCurrency)) : '2000',
+      taxRateId: prodDefaut?.taxRateId || defaultTaxId,
     },
   ]);
 
   const taux = entreprise.exchangeRates.find((r) => r.currency === devise)?.rateToBase || 1;
+  const stepDevise = obtenirDecimalesDevise(devise) === 0 ? '1' : '0.01';
 
   const lignesCalculees: LigneBonCommande[] = lignes.map((l) => {
     const p = entreprise.products.find((x) => x.id === l.productId);
     return {
       id: l.id,
       productId: l.productId || undefined,
-      description: l.description || 'Article commandé',
+      description: l.description || dict.modalesTx.bonCommande.articleCommandeDefaut,
       qtyOrdered: Number(l.qtyOrdered) || 1,
       qtyReceived: 0,
-      unitCostCents: versCentimes(parseFloat(l.unitCost) || 0),
+      unitCostCents: versCentimes(parseFloat(l.unitCost) || 0, devise),
       taxRateId: l.taxRateId,
       accountId: p?.inventoryAccountId || 'acc_1300',
     };
@@ -318,7 +352,7 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
     if (!fournisseurId || totalCentimes <= 0) return;
     const bc: BonCommandeAchat = {
       id: identifiantSuivantMoteur('po'),
-      number: `BC-2026-${String((entreprise.purchaseOrders || []).length + 19).padStart(4, '0')}`,
+      number: `BC-${date.slice(0, 4)}-${String((entreprise.purchaseOrders || []).length + 19).padStart(4, '0')}`,
       vendorId: fournisseurId,
       warehouseId: entrepotId || undefined,
       locationId: etablissementId || undefined,
@@ -342,14 +376,14 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Nouveau bon de commande fournisseur (PO)"
-      subtitle="Non comptabilisé jusqu’à la réception de marchandise (rapprochement à 3 voies : BC → Réception → Facture)."
+      title={dict.modalesTx.bonCommande.titre}
+      subtitle={dict.modalesTx.bonCommande.sousTitre}
       maxWidthClass="max-w-3xl"
     >
       <div className="space-y-4 text-xs">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="sm:col-span-2">
-            <label className="block font-semibold mb-1">Fournisseur *</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.fournisseurReq}</label>
             <select
               value={fournisseurId}
               onChange={(e) => setFournisseurId(e.target.value)}
@@ -361,7 +395,7 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Entrepôt cible</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.entrepotCible}</label>
             <select
               value={entrepotId}
               onChange={(e) => setEntrepotId(e.target.value)}
@@ -373,30 +407,32 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Devise</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.deviseLabel}</label>
             <select
               value={devise}
               onChange={(e) => setDevise(e.target.value as CodeDevise)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="HTG">HTG</option>
-              <option value="USD">USD</option>
-              <option value="EUR">EUR</option>
+              {listerDevises().map((d) => (
+                <option key={d.code} value={d.code}>
+                  {libelleDeviseSelonLangue(d.code, langue)}
+                </option>
+              ))}
             </select>
           </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Date commande</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.dateCommande}</label>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Livraison souhaitée</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.livraisonSouhaitee}</label>
             <input type="date" value={dateAttendue} onChange={(e) => setDateAttendue(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Succursale</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.bonCommande.succursaleLabel}</label>
             <select value={etablissementId} onChange={(e) => setEtablissementId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
               {(entreprise.locations || []).map((l) => (
                 <option key={l.id} value={l.id}>{l.name}</option>
@@ -409,10 +445,10 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
           <table className="w-full text-xs">
             <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 border-b border-slate-200 dark:border-slate-800">
               <tr>
-                <th className="px-2 py-2 text-left">Article</th>
-                <th className="px-2 py-2 text-right w-20">Qté</th>
-                <th className="px-2 py-2 text-right w-28">Coût unit.</th>
-                <th className="px-2 py-2 text-left w-28">Taxe</th>
+                <th className="px-2 py-2 text-left">{dict.modalesTx.bonCommande.colArticle}</th>
+                <th className="px-2 py-2 text-right w-20">{dict.modalesTx.bonCommande.colQte}</th>
+                <th className="px-2 py-2 text-right w-28">{dict.modalesTx.bonCommande.colCoutUnit}</th>
+                <th className="px-2 py-2 text-left w-28">{dict.modalesTx.bonCommande.colTaxe}</th>
                 <th className="px-2 py-2 w-8" />
               </tr>
             </thead>
@@ -432,7 +468,7 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
                                   ...x,
                                   productId: pid,
                                   description: p ? p.name : x.description,
-                                  unitCost: p ? String(depuisCentimes(p.purchaseCostCents)) : x.unitCost,
+                                  unitCost: p ? String(depuisCentimes(p.purchaseCostCents, devise)) : x.unitCost,
                                 }
                               : x
                           )
@@ -440,7 +476,7 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
                       }}
                       className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     >
-                      <option value="">— Article libre —</option>
+                      <option value="">{dict.modalesTx.bonCommande.articleLibre}</option>
                       {entreprise.products.map((p) => (
                         <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>
                       ))}
@@ -469,7 +505,7 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
                   <td className="p-1.5 align-top">
                     <input
                       type="number"
-                      step="0.01"
+                      step={stepDevise}
                       value={l.unitCost}
                       onChange={(e) =>
                         setLignes((prev) => prev.map((x) => (x.id === l.id ? { ...x, unitCost: e.target.value } : x)))
@@ -513,18 +549,20 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
                   {
                     id: identifiantSuivantMoteur('pol'),
                     productId: '',
-                    description: 'Nouvelle ligne',
+                    description: dict.modalesTx.bonCommande.nouvelleLigneDefaut,
                     qtyOrdered: 1,
                     unitCost: '1000',
-                    taxRateId: 'tax_tca10',
+                    taxRateId: defaultTaxId,
                   },
                 ])
               }
             >
-              <Plus className="w-3.5 h-3.5" /> Ajouter ligne
+              <Plus className="w-3.5 h-3.5" /> {dict.modalesTx.bonCommande.ajouterLigne}
             </BoutonSecondaire>
             <div className="font-mono font-bold">
-              Total commande : {formaterMontant(totalCentimes, devise)}
+              {t('modalesTx.bonCommande.totalCommande', {
+                montant: formaterMontant(totalCentimes, devise),
+              })}
             </div>
           </div>
         </div>
@@ -532,14 +570,18 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
         <input
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Instructions de livraison / notes internes…"
+          placeholder={dict.modalesTx.bonCommande.notesPlaceholder}
           className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
         />
 
         <div className="flex justify-end gap-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonSecondaire onClick={() => soumettreBc('brouillon')}>Enregistrer brouillon</BoutonSecondaire>
-          <BoutonPrincipal onClick={() => soumettreBc('envoyé')}>Émettre le bon de commande</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.bonCommande.annuler}</BoutonSecondaire>
+          <BoutonSecondaire onClick={() => soumettreBc('brouillon')}>
+            {dict.modalesTx.bonCommande.enregistrerBrouillon}
+          </BoutonSecondaire>
+          <BoutonPrincipal onClick={() => soumettreBc('envoyé')}>
+            {dict.modalesTx.bonCommande.emettre}
+          </BoutonPrincipal>
         </div>
       </div>
     </Modale>
@@ -551,25 +593,30 @@ export function ModaleBonCommande({ onClose }: { onClose: () => void }) {
 // ----------------------------------------------------------------------------
 export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, comptabiliserLotFacturesVente, comptabiliserLotDepenses } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const baseStep = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : '0.01';
+  const defaultTaxId = entreprise.taxRates.find((tx) => !tx.isWithholding)?.id || 'tax_exonere';
 
   const [mode, setMode] = useState<'factures' | 'depenses'>('factures');
   const [lignesVentes, setLignesVentes] = useState([
     {
       id: identifiantSuivantMoteur('bs'),
       customerId: entreprise.customers[0]?.id || '',
-      description: 'Prestation mensuelle',
+      description: dict.modalesTx.lots.defautPrestation,
       amount: '15000',
-      taxRateId: 'tax_tca10',
-      date: '2026-11-22',
+      taxRateId: defaultTaxId,
+      date: todayIso,
     },
     {
       id: identifiantSuivantMoteur('bs'),
       customerId: entreprise.customers[1]?.id || entreprise.customers[0]?.id || '',
-      description: 'Support technique',
+      description: dict.modalesTx.lots.defautSupport,
       amount: '10000',
-      taxRateId: 'tax_tca10',
-      date: '2026-11-22',
+      taxRateId: defaultTaxId,
+      date: todayIso,
     },
   ]);
 
@@ -579,10 +626,10 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
       vendorId: entreprise.vendors[0]?.id || '',
       accountId: 'acc_6140',
       bankAccountId: entreprise.bankAccounts[0]?.id || '',
-      description: 'Fournitures de bureau',
+      description: dict.modalesTx.lots.defautFournitures,
       amount: '4500',
-      taxRateId: 'tax_tca10',
-      date: '2026-11-22',
+      taxRateId: defaultTaxId,
+      date: todayIso,
     },
   ]);
 
@@ -593,7 +640,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
         lignesVentes.map((r) => ({
           customerId: r.customerId,
           description: r.description,
-          amountCents: versCentimes(parseFloat(r.amount) || 0),
+          amountCents: versCentimes(parseFloat(r.amount) || 0, baseCurrency),
           taxRateId: r.taxRateId,
           date: r.date,
         }))
@@ -606,7 +653,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
           accountId: r.accountId,
           bankAccountId: r.bankAccountId,
           description: r.description,
-          amountCents: versCentimes(parseFloat(r.amount) || 0),
+          amountCents: versCentimes(parseFloat(r.amount) || 0, baseCurrency),
           taxRateId: r.taxRateId,
           date: r.date,
         }))
@@ -619,8 +666,8 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Saisie par lots (Édition en masse)"
-      subtitle="Créez et comptabilisez plusieurs factures clients ou dépenses en une seule validation."
+      title={dict.modalesTx.lots.titre}
+      subtitle={dict.modalesTx.lots.sousTitre}
       maxWidthClass="max-w-4xl"
     >
       <form onSubmit={gererSoumission} className="space-y-4 text-xs">
@@ -634,7 +681,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                 : 'border-slate-200 dark:border-slate-700'
             }`}
           >
-            Factures clients par lot ({lignesVentes.length})
+            {t('modalesTx.lots.ongletFactures', { count: lignesVentes.length })}
           </button>
           <button
             type="button"
@@ -645,7 +692,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                 : 'border-slate-200 dark:border-slate-700'
             }`}
           >
-            Dépenses par lot ({lignesDepenses.length})
+            {t('modalesTx.lots.ongletDepenses', { count: lignesDepenses.length })}
           </button>
         </div>
 
@@ -654,11 +701,11 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
             <table className="w-full">
               <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
                 <tr>
-                  <th className="px-2 py-2 text-left">Client</th>
-                  <th className="px-2 py-2 text-left">Date</th>
-                  <th className="px-2 py-2 text-left">Description</th>
-                  <th className="px-2 py-2 text-right">Montant HT</th>
-                  <th className="px-2 py-2 text-left">Taxe</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colClient}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colDate}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colDescription}</th>
+                  <th className="px-2 py-2 text-right">{dict.modalesTx.lots.colMontantHt}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colTaxe}</th>
                   <th className="px-2 py-2 w-8" />
                 </tr>
               </thead>
@@ -700,7 +747,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                     <td className="p-1.5">
                       <input
                         type="number"
-                        step="0.01"
+                        step={baseStep}
                         value={r.amount}
                         onChange={(e) =>
                           setLignesVentes((prev) => prev.map((x) => (x.id === r.id ? { ...x, amount: e.target.value } : x)))
@@ -716,8 +763,8 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                         }
                         className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                       >
-                        {entreprise.taxRates.filter((t) => !t.isWithholding).map((t) => (
-                          <option key={t.id} value={t.id}>{t.name}</option>
+                        {entreprise.taxRates.filter((tx) => !tx.isWithholding).map((tx) => (
+                          <option key={tx.id} value={tx.id}>{tx.name}</option>
                         ))}
                       </select>
                     </td>
@@ -740,11 +787,11 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
             <table className="w-full">
               <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
                 <tr>
-                  <th className="px-2 py-2 text-left">Fournisseur</th>
-                  <th className="px-2 py-2 text-left">Compte charge</th>
-                  <th className="px-2 py-2 text-left">Libellé</th>
-                  <th className="px-2 py-2 text-right">Montant HT</th>
-                  <th className="px-2 py-2 text-left">Payé par</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colFournisseur}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colCompteCharge}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colLibelle}</th>
+                  <th className="px-2 py-2 text-right">{dict.modalesTx.lots.colMontantHt}</th>
+                  <th className="px-2 py-2 text-left">{dict.modalesTx.lots.colPayePar}</th>
                   <th className="px-2 py-2 w-8" />
                 </tr>
               </thead>
@@ -789,7 +836,7 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                     <td className="p-1.5">
                       <input
                         type="number"
-                        step="0.01"
+                        step={baseStep}
                         value={r.amount}
                         onChange={(e) =>
                           setLignesDepenses((prev) => prev.map((x) => (x.id === r.id ? { ...x, amount: e.target.value } : x)))
@@ -837,10 +884,10 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                   {
                     id: identifiantSuivantMoteur('bs'),
                     customerId: entreprise.customers[0]?.id || '',
-                    description: 'Prestation complémentaire',
+                    description: dict.modalesTx.lots.defautComplementaire,
                     amount: '5000',
-                    taxRateId: 'tax_tca10',
-                    date: '2026-11-22',
+                    taxRateId: defaultTaxId,
+                    date: todayIso,
                   },
                 ]);
               } else {
@@ -851,22 +898,24 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
                     vendorId: entreprise.vendors[0]?.id || '',
                     accountId: 'acc_6140',
                     bankAccountId: entreprise.bankAccounts[0]?.id || '',
-                    description: 'Dépense courante',
+                    description: dict.modalesTx.lots.defautDepenseCourante,
                     amount: '2500',
-                    taxRateId: 'tax_tca10',
-                    date: '2026-11-22',
+                    taxRateId: defaultTaxId,
+                    date: todayIso,
                   },
                 ]);
               }
             }}
           >
-            <Plus className="w-3.5 h-3.5" /> Ajouter une ligne
+            <Plus className="w-3.5 h-3.5" /> {dict.modalesTx.lots.ajouterLigne}
           </BoutonSecondaire>
 
           <div className="flex items-center gap-2">
-            <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
+            <BoutonSecondaire onClick={onClose}>{dict.modalesTx.lots.annuler}</BoutonSecondaire>
             <BoutonPrincipal type="submit">
-              Comptabiliser le lot ({mode === 'factures' ? lignesVentes.length : lignesDepenses.length})
+              {t('modalesTx.lots.validerLot', {
+                count: mode === 'factures' ? lignesVentes.length : lignesDepenses.length,
+              })}
             </BoutonPrincipal>
           </div>
         </div>
@@ -880,16 +929,21 @@ export function ModaleSaisieParLots({ onClose }: { onClose: () => void }) {
 // ----------------------------------------------------------------------------
 export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, enregistrerModeleRecurrent } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const baseStep = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : '0.01';
+  const defaultTaxId = entreprise.taxRates.find((tx) => !tx.isWithholding)?.id || 'tax_exonere';
 
   const [nom, setNom] = useState('');
   const [categorieDoc, setCategorieDoc] = useState<ModeleRecurrent['docCategory']>('facture');
   const [frequence, setFrequence] = useState<ModeleRecurrent['frequency']>('mensuel');
-  const [prochaineDate, setProchaineDate] = useState('2026-11-22');
+  const [prochaineDate, setProchaineDate] = useState(todayIso);
   const [contactId, setContactId] = useState(entreprise.customers[0]?.id || '');
-  const [description, setDescription] = useState('Abonnement mensuel');
+  const [description, setDescription] = useState(dict.modalesTx.recurrent.abonnementDefaut);
   const [montant, setMontant] = useState('25000');
-  const [tauxTaxeId, setTauxTaxeId] = useState('tax_tca10');
+  const [tauxTaxeId, setTauxTaxeId] = useState(defaultTaxId);
   const [compteId, setCompteId] = useState('acc_4120');
 
   const estVente = categorieDoc === 'facture';
@@ -897,10 +951,10 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    const sousTotalCentimes = versCentimes(parseFloat(montant) || 0);
+    const sousTotalCentimes = versCentimes(parseFloat(montant) || 0, baseCurrency);
     if (!nom.trim() || sousTotalCentimes <= 0) return;
 
-    const tr = entreprise.taxRates.find((t) => t.id === tauxTaxeId);
+    const tr = entreprise.taxRates.find((tx) => tx.id === tauxTaxeId);
     const taxeCentimes = categorieDoc === 'ecriture' ? 0 : pourcentageDeCentimes(sousTotalCentimes, tr?.ratePercent || 0);
     const contact = contacts.find((c) => c.id === contactId) || contacts[0];
 
@@ -913,8 +967,8 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
       autoPost: true,
       status: 'actif',
       contactId: categorieDoc === 'ecriture' ? undefined : contact?.id,
-      contactName: categorieDoc === 'ecriture' ? 'Écriture récurrente' : contact?.name,
-      currency: 'HTG',
+      contactName: categorieDoc === 'ecriture' ? dict.modalesTx.recurrent.ecritureRecurrenteLabel : contact?.name,
+      currency: baseCurrency,
       exchangeRate: 1,
       bankAccountId: categorieDoc === 'depense' ? entreprise.bankAccounts[0]?.id : undefined,
       lines:
@@ -953,25 +1007,25 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Nouveau modèle de transaction récurrente"
-      subtitle="Automatisez la génération périodique de factures, dépenses ou dotations comptables."
+      title={dict.modalesTx.recurrent.titre}
+      subtitle={dict.modalesTx.recurrent.sousTitre}
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={gererSoumission} className="space-y-3 text-xs">
         <div>
-          <label className="block font-semibold mb-1">Nom du modèle *</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.nomModeleReq}</label>
           <input
             required
             value={nom}
             onChange={(e) => setNom(e.target.value)}
-            placeholder="Ex : Contrat support mensuel Pétion-Ville"
+            placeholder={dict.modalesTx.recurrent.nomPlaceholder}
             className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
         </div>
 
         <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="block font-semibold mb-1">Type</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.typeLabel}</label>
             <select
               value={categorieDoc}
               onChange={(e) => {
@@ -987,27 +1041,27 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
               }}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="facture">Facture client</option>
-              <option value="depense">Dépense directe</option>
-              <option value="facture_fournisseur">Facture fournisseur</option>
-              <option value="ecriture">Écriture OD</option>
+              <option value="facture">{dict.modalesTx.recurrent.types.facture}</option>
+              <option value="depense">{dict.modalesTx.recurrent.types.depense}</option>
+              <option value="facture_fournisseur">{dict.modalesTx.recurrent.types.facture_fournisseur}</option>
+              <option value="ecriture">{dict.modalesTx.recurrent.types.ecriture}</option>
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Fréquence</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.frequenceLabel}</label>
             <select
               value={frequence}
               onChange={(e) => setFrequence(e.target.value as ModeleRecurrent['frequency'])}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="hebdomadaire">Hebdomadaire</option>
-              <option value="mensuel">Mensuel</option>
-              <option value="trimestriel">Trimestriel</option>
-              <option value="annuel">Annuel</option>
+              <option value="hebdomadaire">{dict.modalesTx.recurrent.frequences.hebdomadaire}</option>
+              <option value="mensuel">{dict.modalesTx.recurrent.frequences.mensuel}</option>
+              <option value="trimestriel">{dict.modalesTx.recurrent.frequences.trimestriel}</option>
+              <option value="annuel">{dict.modalesTx.recurrent.frequences.annuel}</option>
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Prochaine date</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.prochaineDate}</label>
             <input
               type="date"
               value={prochaineDate}
@@ -1019,7 +1073,9 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
 
         {categorieDoc !== 'ecriture' && (
           <div>
-            <label className="block font-semibold mb-1">{estVente ? 'Client' : 'Fournisseur'}</label>
+            <label className="block font-semibold mb-1">
+              {estVente ? dict.modalesTx.recurrent.clientLabel : dict.modalesTx.recurrent.fournisseurLabel}
+            </label>
             <select
               value={contactId}
               onChange={(e) => setContactId(e.target.value)}
@@ -1033,7 +1089,7 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
         )}
 
         <div>
-          <label className="block font-semibold mb-1">Libellé de ligne</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.libelleLigne}</label>
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -1043,10 +1099,12 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
 
         <div className="grid grid-cols-3 gap-2">
           <div>
-            <label className="block font-semibold mb-1">Montant HT (HTG)</label>
+            <label className="block font-semibold mb-1">
+              {t('modalesTx.recurrent.montantHt', { devise: baseCurrency })}
+            </label>
             <input
               type="number"
-              step="0.01"
+              step={baseStep}
               required
               value={montant}
               onChange={(e) => setMontant(e.target.value)}
@@ -1054,7 +1112,7 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
             />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Compte</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.compteLabel}</label>
             <select
               value={compteId}
               onChange={(e) => setCompteId(e.target.value)}
@@ -1068,22 +1126,22 @@ export function ModaleModeleRecurrent({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Taxe</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.recurrent.taxeLabel}</label>
             <select
               value={tauxTaxeId}
               onChange={(e) => setTauxTaxeId(e.target.value)}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              {entreprise.taxRates.filter((t) => !t.isWithholding).map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+              {entreprise.taxRates.filter((tx) => !tx.isWithholding).map((tx) => (
+                <option key={tx.id} value={tx.id}>{tx.name}</option>
               ))}
             </select>
           </div>
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonPrincipal type="submit">Créer le modèle récurrent</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.recurrent.annuler}</BoutonSecondaire>
+          <BoutonPrincipal type="submit">{dict.modalesTx.recurrent.creer}</BoutonPrincipal>
         </div>
       </form>
     </Modale>

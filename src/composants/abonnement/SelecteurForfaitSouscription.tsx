@@ -11,8 +11,10 @@ import {
   formaterMontantAbonnement,
   obtenirCataloguePlans,
 } from '../../services/serviceAbonnement';
+import { utiliserTraduction } from '../../traductions';
 import type {
   AbonnementEntreprise,
+  CodeLangue,
   DevisSouscription,
   FrequenceFacturation,
   ModaliteSouscription,
@@ -32,15 +34,23 @@ export interface PropsSelecteurForfait {
   onQuoteChange?: (quote: DevisSouscription | null) => void;
 }
 
-function formaterDateCourte(iso: string | null | undefined): string {
-  if (!iso) return 'Sans échéance';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+function formaterDateCourte(
+  iso: string | null | undefined,
+  langue: CodeLangue,
+  sansEcheance: string
+): string {
+  if (!iso) return sansEcheance;
+  try {
+    const loc = langue === 'en' ? 'en-US' : langue === 'es' ? 'es-ES' : 'fr-FR';
+    return new Intl.DateTimeFormat(loc, {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
 }
 
 export function SelecteurForfaitSouscription({
@@ -55,6 +65,9 @@ export function SelecteurForfaitSouscription({
   onChangeCycle,
   onQuoteChange,
 }: PropsSelecteurForfait) {
+  const { dict, langue, t } = utiliserTraduction();
+  const s = dict.abonnementSelecteur;
+
   const catalogue = useMemo(
     () => obtenirCataloguePlans(plans).filter((p) => p.isActive),
     [plans]
@@ -137,6 +150,62 @@ export function SelecteurForfaitSouscription({
 
   const devisAffiche = devisServeur || devisLocal;
 
+  const traduirePlan = (plan: PlanAbonnement) => {
+    if (plan.code === 'gratuit_limite') {
+      return {
+        name:
+          plan.name === 'Gratuit limité'
+            ? s.plansDefaults.gratuitName
+            : plan.name,
+        tagline:
+          plan.tagline === 'Démarrage simplifié sans facturation'
+            ? s.plansDefaults.gratuitTagline
+            : plan.tagline,
+        description:
+          plan.description === 'Démarrage comptable essentiel en partie double pour un utilisateur unique.'
+            ? s.plansDefaults.gratuitDescription
+            : plan.description,
+        features:
+          plan.features[0]?.startsWith('Comptabilité en partie double')
+            ? [
+                s.plansDefaults.gratuitF1,
+                s.plansDefaults.gratuitF2,
+                s.plansDefaults.gratuitF3,
+                s.plansDefaults.gratuitF4,
+              ]
+            : plan.features,
+      };
+    }
+    if (plan.code === 'pro') {
+      return {
+        name: plan.name === 'Formule Pro PME' ? s.plansDefaults.proName : plan.name,
+        tagline:
+          plan.tagline === 'Multi-devises, paie, projets, stocks & collaboration équipe'
+            ? s.plansDefaults.proTagline
+            : plan.tagline,
+        description:
+          plan.description.startsWith('Gestion comptable complète')
+            ? s.plansDefaults.proDescription
+            : plan.description,
+        features:
+          plan.features[0] === 'Tout le forfait Gratuit limité'
+            ? [
+                s.plansDefaults.proF1,
+                s.plansDefaults.proF2,
+                s.plansDefaults.proF3,
+                s.plansDefaults.proF4,
+              ]
+            : plan.features,
+      };
+    }
+    return {
+      name: plan.name,
+      tagline: plan.tagline,
+      description: plan.description,
+      features: plan.features,
+    };
+  };
+
   const selectionnerForfait = (plan: PlanAbonnement) => {
     onChangePlan(plan.code);
     if (plan.isFree) {
@@ -157,14 +226,17 @@ export function SelecteurForfaitSouscription({
     return null;
   }
 
+  const planChoisiTraduit = traduirePlan(planChoisi);
+  const essaiJours = planChoisi.trialDurationDays || 30;
+
   return (
     <div className="space-y-4">
       {/* ÉTAPE 1 : CHOIX DU FORFAIT */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-          <span>{mode === 'inscription' ? '3. Choisissez votre forfait' : '1. Choisissez votre forfait'}</span>
+          <span>{mode === 'inscription' ? s.etapeInscription : s.etapeGestion}</span>
           <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-            Données comptables conservées à tout moment
+            {s.donneesConservees}
           </span>
         </div>
 
@@ -173,6 +245,7 @@ export function SelecteurForfaitSouscription({
             const choisi = plan.code === planChoisi.code;
             const estActuel = mode === 'gestion' && currentSubscription?.planCode === plan.code;
             const aTarifConfigure = plan.monthlyPriceCents > 0 || plan.annualPriceCents > 0;
+            const planTr = traduirePlan(plan);
 
             return (
               <button
@@ -188,9 +261,9 @@ export function SelecteurForfaitSouscription({
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{plan.name}</div>
-                      {plan.tagline && (
-                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{plan.tagline}</div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{planTr.name}</div>
+                      {planTr.tagline && (
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{planTr.tagline}</div>
                       )}
                     </div>
                     <span
@@ -202,47 +275,54 @@ export function SelecteurForfaitSouscription({
                             : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                       }`}
                     >
-                      {estActuel ? 'Forfait actuel' : choisi ? 'Sélectionné' : 'Choisir'}
+                      {estActuel ? s.forfaitActuel : choisi ? s.selectionne : s.choisir}
                     </span>
                   </div>
 
-                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{plan.description}</p>
+                  <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{planTr.description}</p>
 
                   <div className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800 text-xs">
                     {plan.isFree ? (
                       <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
-                        0 {plan.currency} <span className="font-sans font-normal text-slate-500">/ sans facturation</span>
+                        0 {plan.currency}{' '}
+                        <span className="font-sans font-normal text-slate-500">{s.sansFacturation}</span>
                       </div>
                     ) : aTarifConfigure ? (
                       <div className="space-y-0.5 font-mono tabular-nums">
                         {plan.monthlyPriceCents > 0 && (
                           <div className="font-bold text-slate-900 dark:text-slate-100">
                             {formaterMontantAbonnement(plan.monthlyPriceCents, plan.currency)}
-                            <span className="font-sans font-normal text-slate-500"> / mois</span>
+                            <span className="font-sans font-normal text-slate-500"> {s.parMois}</span>
                           </div>
                         )}
                         {plan.annualPriceCents > 0 && (
                           <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                            ou {formaterMontantAbonnement(plan.annualPriceCents, plan.currency)} / an
+                            {t('abonnementSelecteur.ouParAn', undefined, {
+                              montant: formaterMontantAbonnement(plan.annualPriceCents, plan.currency),
+                            })}
                           </div>
                         )}
                       </div>
                     ) : (
                       <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                        Tarif payant à configurer par l'administrateur
+                        {s.tarifAConfigurer}
                       </div>
                     )}
 
                     {plan.trialEligible && !plan.isFree && !essaiDejaUtilise && (
                       <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         <Sparkles className="w-3 h-3 shrink-0" />
-                        <span>Essai gratuit {plan.trialDurationDays || 30} jours disponible</span>
+                        <span>
+                          {t('abonnementSelecteur.essaiDisponible', undefined, {
+                            jours: plan.trialDurationDays || 30,
+                          })}
+                        </span>
                       </div>
                     )}
                   </div>
 
                   <ul className="mt-3 space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
-                    {plan.features.slice(0, 4).map((feat) => (
+                    {planTr.features.slice(0, 4).map((feat) => (
                       <li key={feat} className="flex items-start gap-1.5">
                         <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                         <span>{feat}</span>
@@ -253,8 +333,14 @@ export function SelecteurForfaitSouscription({
 
                 <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400">
                   {plan.limits.maxUsers !== null
-                    ? `Limite : ${plan.limits.maxUsers} utilisateur actif`
-                    : 'Utilisateurs illimités · 9 rôles RBAC'}
+                    ? t(
+                        plan.limits.maxUsers > 1
+                          ? 'abonnementSelecteur.limitePluriel'
+                          : 'abonnementSelecteur.limiteSingulier',
+                        undefined,
+                        { n: plan.limits.maxUsers }
+                      )
+                    : s.utilisateursIllimites}
                 </div>
               </button>
             );
@@ -266,7 +352,7 @@ export function SelecteurForfaitSouscription({
       {!planChoisi.isFree && (
         <div className="space-y-2">
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-            {mode === 'inscription' ? '4. Comment souhaitez-vous démarrer ?' : '2. Modalité de souscription'}
+            {mode === 'inscription' ? s.modaliteInscription : s.modaliteGestion}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -285,7 +371,7 @@ export function SelecteurForfaitSouscription({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    Essai gratuit {planChoisi.trialDurationDays || 30} jours
+                    {t('abonnementSelecteur.essaiTitre', undefined, { jours: essaiJours })}
                   </span>
                   <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
                     0 {planChoisi.currency}
@@ -293,8 +379,8 @@ export function SelecteurForfaitSouscription({
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                   {essaiDejaUtilise
-                    ? "Période d'essai déjà utilisée sur ce dossier."
-                    : 'Accès Pro complet pendant 30 jours sans paiement immédiat.'}
+                    ? s.essaiDejaUtilise
+                    : t('abonnementSelecteur.essaiDesc', undefined, { jours: essaiJours })}
                 </p>
               </button>
             )}
@@ -311,11 +397,11 @@ export function SelecteurForfaitSouscription({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                   <CreditCard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  Souscrire immédiatement
+                  {s.souscrireImmediat}
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                Activation du forfait payant dès confirmation du paiement par la passerelle.
+                {s.souscrireDesc}
               </p>
             </button>
           </div>
@@ -326,7 +412,7 @@ export function SelecteurForfaitSouscription({
       {!planChoisi.isFree && (
         <div className="space-y-2">
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-            {mode === 'inscription' ? '5. Fréquence de facturation' : '3. Fréquence de facturation'}
+            {mode === 'inscription' ? s.frequenceInscription : s.frequenceGestion}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -341,15 +427,15 @@ export function SelecteurForfaitSouscription({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">Facturation mensuelle</span>
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">{s.factMensuelle}</span>
                   <span className="text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                     {planChoisi.monthlyPriceCents > 0
-                      ? `${formaterMontantAbonnement(planChoisi.monthlyPriceCents, planChoisi.currency)} / mois`
-                      : 'Tarif à configurer'}
+                      ? `${formaterMontantAbonnement(planChoisi.monthlyPriceCents, planChoisi.currency)} ${s.parMois}`
+                      : s.tarifNonDefini}
                   </span>
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  Renouvellement tous les mois, résiliable à tout moment.
+                  {s.factMensuelleDesc}
                 </div>
               </button>
             )}
@@ -365,19 +451,23 @@ export function SelecteurForfaitSouscription({
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">Facturation annuelle</span>
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">{s.factAnnuelle}</span>
                   <span className="text-xs font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                     {planChoisi.annualPriceCents > 0
-                      ? `${formaterMontantAbonnement(planChoisi.annualPriceCents, planChoisi.currency)} / an`
-                      : 'Tarif à configurer'}
+                      ? `${formaterMontantAbonnement(planChoisi.annualPriceCents, planChoisi.currency)}`
+                      : s.tarifNonDefini}
                   </span>
                 </div>
                 <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   {devisAffiche && devisAffiche.annualSavingsCents > 0
-                    ? `Économie calculée : ${formaterMontantAbonnement(devisAffiche.annualSavingsCents, devisAffiche.currency)}${
-                        devisAffiche.annualSavingsPercent !== null ? ` (-${devisAffiche.annualSavingsPercent} %)` : ''
-                      } vs 12 mensualités.`
-                    : 'Facturation annuelle en une échéance sur 12 mois.'}
+                    ? t('abonnementSelecteur.economieAnnuelle', undefined, {
+                        montant: formaterMontantAbonnement(devisAffiche.annualSavingsCents, devisAffiche.currency),
+                        pct:
+                          devisAffiche.annualSavingsPercent !== null
+                            ? ` (-${devisAffiche.annualSavingsPercent} %)`
+                            : '',
+                      })
+                    : s.factAnnuelleDesc}
                 </div>
               </button>
             )}
@@ -391,44 +481,44 @@ export function SelecteurForfaitSouscription({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
               <CalendarClock className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Récapitulatif avant confirmation</span>
+              <span>{s.recapTitre}</span>
             </div>
             {devisChargement && (
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">Calcul serveur…</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">{s.calculServeur}</span>
             )}
           </div>
 
           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Forfait</dt>
-              <dd className="font-semibold text-slate-900 dark:text-slate-100">{devisAffiche.planName}</dd>
+              <dt className="text-slate-500 dark:text-slate-400">{s.forfaitLabel}</dt>
+              <dd className="font-semibold text-slate-900 dark:text-slate-100">{planChoisiTraduit.name}</dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Modalité</dt>
+              <dt className="text-slate-500 dark:text-slate-400">{s.modaliteLabel}</dt>
               <dd className="font-semibold text-slate-900 dark:text-slate-100">
                 {devisAffiche.modality === 'gratuit'
-                  ? 'Gratuit sans facturation'
+                  ? s.gratuitSansFact
                   : devisAffiche.modality === 'essai'
-                    ? `Essai gratuit ${devisAffiche.trialDays} jours`
-                    : 'Souscription immédiate'}
+                    ? t('abonnementSelecteur.essaiTitre', undefined, { jours: devisAffiche.trialDays })
+                    : s.souscrireImmediat}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-slate-500 dark:text-slate-400">Fréquence</dt>
+              <dt className="text-slate-500 dark:text-slate-400">{s.frequenceLabel}</dt>
               <dd className="font-semibold text-slate-900 dark:text-slate-100">
                 {devisAffiche.billingCycle === 'annuel'
-                  ? 'Annuelle'
+                  ? s.annuelle
                   : devisAffiche.billingCycle === 'mensuel'
-                    ? 'Mensuelle'
-                    : 'Aucune'}
+                    ? s.mensuelle
+                    : s.aucune}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500 dark:text-slate-400">
-                {devisAffiche.modality === 'essai' ? "Fin d'essai" : 'Prochaine échéance'}
+                {devisAffiche.modality === 'essai' ? s.finEssai : s.prochaineEcheance}
               </dt>
               <dd className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {formaterDateCourte(devisAffiche.endOrRenewalDate)}
+                {formaterDateCourte(devisAffiche.endOrRenewalDate, langue, s.sansEcheance)}
               </dd>
             </div>
           </dl>
@@ -436,33 +526,32 @@ export function SelecteurForfaitSouscription({
           <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-              Total à payer aujourd'hui
+              {s.totalAujourdhui}
             </span>
             <span className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               {devisAffiche.modality === 'achat' && !devisAffiche.pricingConfigured
-                ? 'Tarif non configuré'
+                ? s.tarifNonConfig
                 : formaterMontantAbonnement(devisAffiche.immediateAmountCents, devisAffiche.currency)}
             </span>
           </div>
 
           {devisAffiche.modality === 'essai' && devisAffiche.unitPriceCents > 0 && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              À l'issue de votre essai de {devisAffiche.trialDays} jours, la souscription passe au tarif configuré de{' '}
-              <span className="font-mono font-semibold">
-                {formaterMontantAbonnement(devisAffiche.unitPriceCents, devisAffiche.currency)}
-              </span>{' '}
-              ({devisAffiche.billingCycle}) si vous confirmez le paiement.
+              {t('abonnementSelecteur.noteFinEssai', undefined, {
+                jours: devisAffiche.trialDays,
+                montant: formaterMontantAbonnement(devisAffiche.unitPriceCents, devisAffiche.currency),
+                cycle:
+                  devisAffiche.billingCycle === 'annuel'
+                    ? s.annuelle.toLowerCase()
+                    : s.mensuelle.toLowerCase(),
+              })}
             </p>
           )}
 
           {devisAffiche.modality === 'achat' && !devisAffiche.pricingConfigured && (
             <div className="p-2.5 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                La souscription payante immédiate requiert qu'un tarif strictement positif soit configuré par
-                l'administrateur. En attendant, vous pouvez démarrer avec l'essai gratuit 30 jours ou le forfait Gratuit
-                limité.
-              </span>
+              <span>{s.alerteTarifNonConfig}</span>
             </div>
           )}
         </div>

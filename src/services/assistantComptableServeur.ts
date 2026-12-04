@@ -14,12 +14,17 @@ import {
   calculerSyntheseTaxes,
   verifierReconciliationCroisee,
 } from '../moteur/moteurComptable';
+import { obtenirPackPays } from '../configuration/packsPays';
 import type {
   CompteUtilisateur,
   DossierEntreprise,
   TypeRole,
 } from '../types/comptabilite';
-import { convertirCentimesVersBase, formaterMontant } from '../utilitaires/monnaie';
+import {
+  convertirCentimesVersBase,
+  formaterMontant,
+  obtenirContexteFormatageActif,
+} from '../utilitaires/monnaie';
 
 export type PorteeAssistantRole = 'complet' | 'comptabilite_sans_paie' | 'ventes' | 'achats';
 
@@ -49,7 +54,10 @@ export interface ContexteAssistantServeur {
   diagnostics: DiagnosticsEquilibreAssistant;
 }
 
-function fmt(centimes: number, devise: DossierEntreprise['settings']['primaryCurrency'] = 'HTG'): string {
+function fmt(
+  centimes: number,
+  devise: DossierEntreprise['settings']['primaryCurrency'] = obtenirContexteFormatageActif().primaryCurrency
+): string {
   return formaterMontant(centimes, devise).replace(/[\u202F\u00A0\u2009\u2007]/g, ' ');
 }
 
@@ -144,7 +152,9 @@ export function construireContexteAssistantEntreprise(parametres: {
 }): ContexteAssistantServeur {
   const { comp, member, question } = parametres;
   const history = parametres.history || [];
-  const deviseBase = comp.settings.primaryCurrency || 'HTG';
+  const deviseBase = comp.settings.primaryCurrency || 'USD';
+  const packPays = obtenirPackPays(comp.settings.countryPackCode, comp.settings.countryCode);
+  const langueDossier = comp.settings.language || 'fr';
   const periodes = calculerPeriodesDynamiques(
     comp.settings.fiscalYearStartMonth,
     parametres.referenceDateIso || new Date().toISOString().slice(0, 10)
@@ -183,17 +193,29 @@ export function construireContexteAssistantEntreprise(parametres: {
   };
 
   // Données communes autorisées à l'entreprise active
-  const tauxTcaPrincipal =
-    comp.taxRates.find((t) => t.isActive && !t.isWithholding)?.ratePercent ?? 10;
+  const tauxTaxePrincipal =
+    comp.taxRates.find((t) => t.isActive && !t.isWithholding)?.ratePercent ??
+    packPays.defaultTaxRates.find((t) => !t.isWithholding)?.ratePercent ??
+    0;
+  const libelleTaxeIndirecte = comp.settings.indirectTaxLabel || packPays.indirectTaxName;
+  const autoriteFiscale = comp.settings.taxAuthorityName || packPays.taxAuthorityName;
+  const normeComptable = comp.settings.accountingStandard || packPays.accountingStandard;
   const identiteEntreprise = {
     nom: comp.settings.name,
     secteur: comp.settings.sector,
     pays: comp.settings.country,
+    codePays: comp.settings.countryCode || packPays.countryCode,
     ville: comp.settings.city,
+    fuseauHoraire: comp.settings.timezone || 'UTC',
+    langue: langueDossier,
     devisePrincipale: deviseBase,
+    packPays: packPays.code,
+    normeComptable,
+    taxeIndirecte: libelleTaxeIndirecte,
+    autoriteFiscale,
     exerciceFiscalLibelle: comp.settings.fiscalYearLabel,
     moisDebutExercice: comp.settings.fiscalYearStartMonth,
-    tauxTcaDefautPourcent: tauxTcaPrincipal,
+    tauxTaxeDefautPourcent: tauxTaxePrincipal,
     abonnementStatut: comp.subscription?.status || 'inconnu',
     abonnementForfait: comp.subscription?.planNameSnapshot || comp.subscription?.planCode || 'inconnu',
   };
@@ -597,9 +619,18 @@ export function construireContexteAssistantEntreprise(parametres: {
     };
   }
 
+  const consigneLangue =
+    langueDossier === 'en'
+      ? 'Respond in clear, structured professional English (unless the user writes in another language).'
+      : langueDossier === 'es'
+        ? 'Responde en español claro, estructurado y profesional (salvo que el usuario escriba en otro idioma).'
+        : langueDossier === 'ht'
+          ? 'Reponn an kreyòl ayisyen klè epi pwofesyonèl (oswa nan lang itilizatè a mande a).'
+          : 'Tu réponds en français clair, structuré, précis et professionnel (ou dans la langue de la question).';
+
   const systemInstruction = [
     `Tu es l'assistant financier et comptable officiel de ClairLivre pour l'entreprise "${comp.settings.name}".`,
-    `Tu réponds en français clair, structuré, précis et professionnel, adapté au contexte comptable haïtien (HTG/USD/EUR/CAD, TCA 10 %, retenues, ONA/OFATMA) ou à la devise de l'entreprise (${deviseBase}).`,
+    `${consigneLangue} Adapte ton analyse au pays (${comp.settings.country}), au référentiel comptable (${normeComptable}), à la fiscalité locale (${libelleTaxeIndirecte} / ${autoriteFiscale}) et à la devise principale du dossier (${deviseBase}).`,
     ``,
     `RÈGLES STRICTES DE FIABILITÉ ET SÉCURITÉ :`,
     `1. Utilise EXCLUSIVEMENT les chiffres vérifiés fournis dans <DONNEES_ENTREPRISE_VERIFIEES> ci-dessous. N'invente jamais un montant, une facture, un client ou une période.`,

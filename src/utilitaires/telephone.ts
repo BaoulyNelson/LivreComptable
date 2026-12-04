@@ -1,13 +1,18 @@
 // ============================================================================
-// UTILITAIRES TÉLÉPHONE INTERNATIONAL (E.164) & NOM D'UTILISATEUR — CLAIRLIVRE
-// Partagé entre le frontend React et le serveur Express.
+// UTILITAIRES TÉLÉPHONE INTERNATIONAL (E.164) & DÉTECTION PAYS — CLAIRLIVRE
+// Catalogue complet de tous les pays ISO reconnus par libphonenumber-js.
 // ============================================================================
 
 import {
   AsYouType,
+  getCountries,
+  getCountryCallingCode,
+  getExampleNumber,
+  isSupportedCountry,
   parsePhoneNumberFromString,
   type CountryCode,
 } from 'libphonenumber-js';
+import examples from 'libphonenumber-js/mobile/examples';
 
 export interface PaysTelephone {
   code: CountryCode;
@@ -15,42 +20,136 @@ export interface PaysTelephone {
   indicatif: string;
   drapeau: string;
   exempleLocal: string;
-  longueurMin: number;
-  longueurMax: number;
 }
 
-export const PAYS_TELEPHONE: PaysTelephone[] = [
-  { code: 'HT', nom: 'Haïti', indicatif: '+509', drapeau: '🇭🇹', exempleLocal: '3456 7890', longueurMin: 8, longueurMax: 8 },
-  { code: 'US', nom: 'États-Unis', indicatif: '+1', drapeau: '🇺🇸', exempleLocal: '305 555 0199', longueurMin: 10, longueurMax: 10 },
-  { code: 'CA', nom: 'Canada', indicatif: '+1', drapeau: '🇨🇦', exempleLocal: '514 555 0142', longueurMin: 10, longueurMax: 10 },
-  { code: 'DO', nom: 'Rép. Dominicaine', indicatif: '+1', drapeau: '🇩🇴', exempleLocal: '809 555 0123', longueurMin: 10, longueurMax: 10 },
-  { code: 'FR', nom: 'France', indicatif: '+33', drapeau: '🇫🇷', exempleLocal: '6 12 34 56 78', longueurMin: 9, longueurMax: 9 },
-  { code: 'GP', nom: 'Guadeloupe', indicatif: '+590', drapeau: '🇬🇵', exempleLocal: '690 12 34 56', longueurMin: 9, longueurMax: 9 },
-  { code: 'MQ', nom: 'Martinique', indicatif: '+596', drapeau: '🇲🇶', exempleLocal: '696 12 34 56', longueurMin: 9, longueurMax: 9 },
-  { code: 'GF', nom: 'Guyane française', indicatif: '+594', drapeau: '🇬🇫', exempleLocal: '694 12 34 56', longueurMin: 9, longueurMax: 9 },
-  { code: 'BR', nom: 'Brésil', indicatif: '+55', drapeau: '🇧🇷', exempleLocal: '11 91234 5678', longueurMin: 10, longueurMax: 11 },
-  { code: 'CL', nom: 'Chili', indicatif: '+56', drapeau: '🇨🇱', exempleLocal: '9 1234 5678', longueurMin: 9, longueurMax: 9 },
-  { code: 'MX', nom: 'Mexique', indicatif: '+52', drapeau: '🇲🇽', exempleLocal: '55 1234 5678', longueurMin: 10, longueurMax: 10 },
-  { code: 'GB', nom: 'Royaume-Uni', indicatif: '+44', drapeau: '🇬🇧', exempleLocal: '7700 900123', longueurMin: 10, longueurMax: 10 },
-  { code: 'BE', nom: 'Belgique', indicatif: '+32', drapeau: '🇧🇪', exempleLocal: '470 12 34 56', longueurMin: 9, longueurMax: 9 },
-  { code: 'CH', nom: 'Suisse', indicatif: '+41', drapeau: '🇨🇭', exempleLocal: '79 123 45 67', longueurMin: 9, longueurMax: 9 },
-  { code: 'DE', nom: 'Allemagne', indicatif: '+49', drapeau: '🇩🇪', exempleLocal: '151 23456789', longueurMin: 10, longueurMax: 11 },
-  { code: 'ES', nom: 'Espagne', indicatif: '+34', drapeau: '🇪🇸', exempleLocal: '612 34 56 78', longueurMin: 9, longueurMax: 9 },
-];
+const FUSEAU_VERS_PAYS: Record<string, CountryCode> = {
+  'America/Port-au-Prince': 'HT',
+  'America/New_York': 'US',
+  'America/Chicago': 'US',
+  'America/Denver': 'US',
+  'America/Los_Angeles': 'US',
+  'America/Toronto': 'CA',
+  'America/Montreal': 'CA',
+  'America/Vancouver': 'CA',
+  'America/Santo_Domingo': 'DO',
+  'Europe/Paris': 'FR',
+  'Europe/Brussels': 'BE',
+  'Europe/Zurich': 'CH',
+  'Europe/London': 'GB',
+  'Europe/Berlin': 'DE',
+  'Europe/Madrid': 'ES',
+  'Africa/Dakar': 'SN',
+  'Africa/Abidjan': 'CI',
+  'Africa/Douala': 'CM',
+  'Africa/Casablanca': 'MA',
+  'Africa/Tunis': 'TN',
+  'America/Sao_Paulo': 'BR',
+  'America/Mexico_City': 'MX',
+  'America/Santiago': 'CL',
+};
 
-export function obtenirPaysParCode(code?: string): PaysTelephone {
-  const norm = (code || 'HT').trim().toUpperCase();
-  return PAYS_TELEPHONE.find((p) => p.code === norm) || PAYS_TELEPHONE[0];
+const PAYS_FAVORIS_TRI: CountryCode[] = ['HT', 'FR', 'US', 'CA', 'DO', 'SN', 'CI', 'BE', 'CH', 'GB', 'ES', 'DE'];
+
+function drapeauEmojiDepuisIso(code: string): string {
+  const upper = code.toUpperCase();
+  if (upper.length !== 2) return '';
+  return String.fromCodePoint(...[...upper].map((c) => 127397 + c.charCodeAt(0)));
+}
+
+function obtenirNomPaysLocalise(code: string, langue = 'fr'): string {
+  try {
+    const display = new Intl.DisplayNames([langue, 'en'], { type: 'region' });
+    return display.of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+function obtenirExempleLocal(code: CountryCode): string {
+  try {
+    const ex = getExampleNumber(code, examples);
+    if (ex) return ex.formatNational();
+  } catch {
+    // ignore
+  }
+  return '000 000 000';
+}
+
+export function construireCataloguePaysTelephone(langue = 'fr'): PaysTelephone[] {
+  const liste = getCountries().map((code) => ({
+    code,
+    nom: obtenirNomPaysLocalise(code, langue),
+    indicatif: `+${getCountryCallingCode(code)}`,
+    drapeau: drapeauEmojiDepuisIso(code),
+    exempleLocal: obtenirExempleLocal(code),
+  }));
+
+  const indexFavoris = new Map<string, number>(PAYS_FAVORIS_TRI.map((c, idx) => [c, idx]));
+  return liste.sort((a, b) => {
+    const fa = indexFavoris.get(a.code);
+    const fb = indexFavoris.get(b.code);
+    if (fa !== undefined && fb !== undefined) return fa - fb;
+    if (fa !== undefined) return -1;
+    if (fb !== undefined) return 1;
+    return a.nom.localeCompare(b.nom, langue);
+  });
+}
+
+export const PAYS_TELEPHONE: PaysTelephone[] = construireCataloguePaysTelephone('fr');
+
+export function detecterPaysParDefautNavigateur(): CountryCode {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && FUSEAU_VERS_PAYS[tz] && isSupportedCountry(FUSEAU_VERS_PAYS[tz])) {
+      return FUSEAU_VERS_PAYS[tz];
+    }
+  } catch {
+    // ignore
+  }
+  if (typeof navigator !== 'undefined') {
+    const langues = navigator.languages && navigator.languages.length > 0 ? navigator.languages : [navigator.language];
+    for (const loc of langues) {
+      if (!loc) continue;
+      const parties = loc.split(/[-_]/);
+      if (parties.length >= 2) {
+        const region = parties[parties.length - 1].toUpperCase();
+        if (isSupportedCountry(region)) return region;
+      }
+      const l = parties[0].toLowerCase();
+      if (l === 'en') return 'US';
+      if (l === 'es') return 'ES';
+      if (l === 'fr') return 'FR';
+      if (l === 'ht') return 'HT';
+    }
+  }
+  return 'US';
+}
+
+export function obtenirPaysParCode(code?: string, langue = 'fr'): PaysTelephone {
+  const norm = (code || '').trim().toUpperCase();
+  const cible = isSupportedCountry(norm) ? (norm as CountryCode) : detecterPaysParDefautNavigateur();
+  const catalogue = langue === 'fr' ? PAYS_TELEPHONE : construireCataloguePaysTelephone(langue);
+  return (
+    catalogue.find((p) => p.code === cible) ||
+    catalogue[0] || {
+      code: 'US',
+      nom: 'United States',
+      indicatif: '+1',
+      drapeau: '🇺🇸',
+      exempleLocal: '201 555 0123',
+    }
+  );
 }
 
 export function extraireChiffresTelephone(brut: string): string {
   return (brut || '').replace(/\D+/g, '');
 }
 
-export function formaterSaisieLocale(chiffres: string, countryCode: CountryCode = 'HT'): string {
+export function formaterSaisieLocale(chiffres: string, countryCode?: CountryCode): string {
   const propre = extraireChiffresTelephone(chiffres);
   if (!propre) return '';
-  const formateur = new AsYouType(countryCode);
+  const pays = countryCode && isSupportedCountry(countryCode) ? countryCode : detecterPaysParDefautNavigateur();
+  const formateur = new AsYouType(pays);
   return formateur.input(propre);
 }
 
@@ -58,7 +157,7 @@ const MOTIF_CARACTERES_AUTORISES = /^[\d\s+\-().]+$/;
 
 export function normaliserTelephoneE164(
   numeroBrut: string,
-  regionParDefaut: CountryCode | string = 'HT'
+  regionParDefaut?: CountryCode | string
 ): { ok: true; e164: string; country: CountryCode } | { ok: false; error: string } {
   let texte = (numeroBrut || '').trim();
   if (!texte) {
@@ -74,7 +173,8 @@ export function normaliserTelephoneE164(
     texte = `+${texte.slice(2)}`;
   }
 
-  const region = ((regionParDefaut || 'HT').trim().toUpperCase() || 'HT') as CountryCode;
+  const brutRegion = (regionParDefaut || '').trim().toUpperCase();
+  const region = (isSupportedCountry(brutRegion) ? brutRegion : detecterPaysParDefautNavigateur()) as CountryCode;
   const parsed = parsePhoneNumberFromString(texte, texte.startsWith('+') ? undefined : region);
   if (!parsed || !parsed.isPossible() || !parsed.isValid()) {
     const pays = obtenirPaysParCode(region);

@@ -31,9 +31,11 @@ import { PageTableauDeBord } from './pages/PageTableauDeBord';
 import { PageTaxes } from './pages/PageTaxes';
 import { PageUtilisateurs } from './pages/PageUtilisateurs';
 import { PageVentes } from './pages/PageVentes';
+import { utiliserTraduction } from './traductions';
 import { analyserNavigationUrl, peutAccederRoute } from './utilitaires/permissionsRoutes';
 
 export default function Application() {
+  const { t } = utiliserTraduction();
   const workspace = utiliserMagasinApplication((s) => s.workspace);
   const activeRoute = utiliserMagasinApplication((s) => s.activeRoute);
   const definirRoute = utiliserMagasinApplication((s) => s.definirRoute);
@@ -164,7 +166,7 @@ export default function Application() {
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300">
         <div className="text-center space-y-2">
           <div className="w-8 h-8 mx-auto rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-          <p className="text-sm font-medium">Connexion à l'API {plateforme.platformName}…</p>
+          <p className="text-sm font-medium">{t('application.connexionApi', undefined, { plateforme: plateforme.platformName })}</p>
         </div>
       </div>
     );

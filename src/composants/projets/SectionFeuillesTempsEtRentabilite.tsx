@@ -8,7 +8,8 @@ import { Calendar, CheckCircle2, FileText, Plus } from 'lucide-react';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
 import { calculerRentabiliteProjet } from '../../moteur/moteurAvance';
 import type { Projet } from '../../types/comptabilite';
-import { formaterDateFr, formaterMontant } from '../../utilitaires/monnaie';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, formaterMontantCompact } from '../../utilitaires/monnaie';
+import { utiliserTraduction } from '../../traductions';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -17,11 +18,18 @@ import {
   Modale,
 } from '../interface/ComposantsCommuns';
 
-const JOURS_SEMAINE = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
-
 function ajouterJoursIso(dateIso: string, jours: number): string {
   const [a, m, j] = dateIso.slice(0, 10).split('-').map(Number);
   const dt = new Date(Date.UTC(a, (m || 1) - 1, (j || 1) + jours));
+  return dt.toISOString().slice(0, 10);
+}
+
+function obtenirLundiSemaine(dateIso: string): string {
+  const [a, m, j] = dateIso.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(a, (m || 1) - 1, j || 1));
+  const jour = dt.getUTCDay(); // 0 = dim, 1 = lun
+  const diff = jour === 0 ? -6 : 1 - jour;
+  dt.setUTCDate(dt.getUTCDate() + diff);
   return dt.toISOString().slice(0, 10);
 }
 
@@ -29,23 +37,27 @@ function ajouterJoursIso(dateIso: string, jours: number): string {
 // 1. FEUILLE DE TEMPS HEBDOMADAIRE (GRILLE LUNDI → DIMANCHE)
 // ----------------------------------------------------------------------------
 export function CarteFeuilleTempsHebdo() {
+  const { dict } = utiliserTraduction();
+  const fDict = dict.feuillesTempsEtRentabilite;
   const { obtenirEntrepriseActive, enregistrerFeuilleTempsHebdo } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
 
   const [employeId, setEmployeId] = useState(entreprise.employees[0]?.id || '');
-  const [debutSemaine, setDebutSemaine] = useState('2026-11-16');
+  const [debutSemaine, setDebutSemaine] = useState(() =>
+    obtenirLundiSemaine(dateDuJourDansFuseau(entreprise.settings.timezone))
+  );
   const [lignes, setLignes] = useState([
     {
       projectId: entreprise.projects[0]?.id || '',
-      description: 'Développement & coordination chantier',
+      description: fDict.descriptionLigneDefaut,
       isBillable: true,
       hours: ['4', '4', '4', '4', '2', '0', '0'],
     },
   ]);
 
   const datesSemaine = useMemo(
-    () => JOURS_SEMAINE.map((label, idx) => ({ label, iso: ajouterJoursIso(debutSemaine, idx) })),
-    [debutSemaine]
+    () => fDict.joursSemaine.map((label, idx) => ({ label, iso: ajouterJoursIso(debutSemaine, idx) })),
+    [debutSemaine, fDict.joursSemaine]
   );
 
   const gererEnregistrement = (e: React.FormEvent) => {
@@ -56,7 +68,7 @@ export function CarteFeuilleTempsHebdo() {
       const entries = datesSemaine.map((d, idx) => ({
         date: d.iso,
         hours: parseFloat(ligne.hours[idx]) || 0,
-        description: ligne.description || 'Feuille hebdomadaire',
+        description: ligne.description || fDict.feuilleHebdoFallback,
         isBillable: ligne.isBillable,
       }));
       enregistrerFeuilleTempsHebdo({ projectId: ligne.projectId, employeeId: employeId, entries });
@@ -65,13 +77,13 @@ export function CarteFeuilleTempsHebdo() {
 
   return (
     <Carte
-      title="Feuille de temps hebdomadaire (Lundi → Dimanche)"
-      subtitle="Saisissez les heures par collaborateur et projet pour alimenter le coût réel et la facturation"
+      title={fDict.feuilleTitre}
+      subtitle={fDict.feuilleSousTitre}
     >
       <form onSubmit={gererEnregistrement} className="space-y-3 text-xs">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label className="block font-semibold mb-1">Collaborateur</label>
+            <label className="block font-semibold mb-1">{fDict.collaborateurLabel}</label>
             <select
               value={employeId}
               onChange={(e) => setEmployeId(e.target.value)}
@@ -85,7 +97,7 @@ export function CarteFeuilleTempsHebdo() {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Semaine du (Lundi)</label>
+            <label className="block font-semibold mb-1">{fDict.semaineDuLabel}</label>
             <input
               type="date"
               value={debutSemaine}
@@ -99,16 +111,16 @@ export function CarteFeuilleTempsHebdo() {
           <table className="w-full">
             <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
               <tr>
-                <th className="px-2 py-2 text-left min-w-[160px]">Projet</th>
-                <th className="px-2 py-2 text-left min-w-[150px]">Tâche / Motif</th>
+                <th className="px-2 py-2 text-left min-w-[160px]">{fDict.colProjet}</th>
+                <th className="px-2 py-2 text-left min-w-[150px]">{fDict.colTacheMotif}</th>
                 {datesSemaine.map((d) => (
                   <th key={d.iso} className="px-1.5 py-2 text-center w-14">
                     <div>{d.label}</div>
                     <div className="text-[10px] font-mono font-normal">{d.iso.slice(8)}/{d.iso.slice(5, 7)}</div>
                   </th>
                 ))}
-                <th className="px-2 py-2 text-center">Fact.</th>
-                <th className="px-2 py-2 text-right">Total</th>
+                <th className="px-2 py-2 text-center">{fDict.colFact}</th>
+                <th className="px-2 py-2 text-right">{fDict.colTotal}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -183,17 +195,17 @@ export function CarteFeuilleTempsHebdo() {
                 ...prev,
                 {
                   projectId: entreprise.projects[0]?.id || '',
-                  description: 'Suivi opérationnel',
+                  description: fDict.descriptionAjoutDefaut,
                   isBillable: true,
                   hours: ['0', '0', '0', '0', '0', '0', '0'],
                 },
               ])
             }
           >
-            <Plus className="w-3.5 h-3.5" /> Ajouter ligne projet
+            <Plus className="w-3.5 h-3.5" /> {fDict.ajouterLigneProjet}
           </BoutonSecondaire>
           <BoutonPrincipal type="submit">
-            <Calendar className="w-3.5 h-3.5" /> Enregistrer la semaine
+            <Calendar className="w-3.5 h-3.5" /> {fDict.enregistrerSemaine}
           </BoutonPrincipal>
         </div>
       </form>
@@ -205,12 +217,15 @@ export function CarteFeuilleTempsHebdo() {
 // 2. RENTABILITÉ RÉELLE PAR PROJET + GESTION DES TÂCHES
 // ----------------------------------------------------------------------------
 export function SectionRentabiliteProjets() {
+  const { dict, t } = utiliserTraduction();
+  const fDict = dict.feuillesTempsEtRentabilite;
   const { obtenirEntrepriseActive, facturerTempsEnFacture, ajouterTacheProjet, definirRoute } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
 
   const [modaleTacheProj, setModaleTacheProj] = useState<Projet | null>(null);
   const [titreTache, setTitreTache] = useState('');
-  const [responsableTache, setResponsableTache] = useState(entreprise.employees[0]?.firstName || 'Équipe');
+  const [responsableTache, setResponsableTache] = useState(entreprise.employees[0]?.firstName || fDict.equipeDefaut);
   const [heuresTache, setHeuresTache] = useState('16');
 
   const gererAjoutTache = (e: React.FormEvent) => {
@@ -218,7 +233,7 @@ export function SectionRentabiliteProjets() {
     if (!modaleTacheProj || !titreTache.trim()) return;
     ajouterTacheProjet(modaleTacheProj.id, {
       title: titreTache.trim(),
-      assigneeName: responsableTache.trim() || 'Collaborateur',
+      assigneeName: responsableTache.trim() || dict.paie.employes.roleDefaut,
       estimatedHours: parseFloat(heuresTache) || 8,
       loggedHours: 0,
       status: 'à_faire',
@@ -258,7 +273,9 @@ export function SectionRentabiliteProjets() {
 
             <div className="mt-3">
               <div className="flex justify-between text-xs mb-1">
-                <span className="text-slate-500">Avancement ({rentabilite.totalLoggedHours.toFixed(1)} h pointées)</span>
+                <span className="text-slate-500">
+                  {t('feuillesTempsEtRentabilite.avancementLabel', '', { h: rentabilite.totalLoggedHours.toFixed(1) })}
+                </span>
                 <span className="font-mono font-semibold">{proj.progressPercent} %</span>
               </div>
               <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
@@ -268,32 +285,42 @@ export function SectionRentabiliteProjets() {
 
             {/* Rentabilité réelle */}
             <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-              <div>
-                <div className="text-slate-500">Facturé (CA)</div>
-                <div className="font-mono tabular-nums font-semibold">
-                  {formaterMontant(rentabilite.billedRevenueCents, 'HTG')}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Main-d’œuvre</div>
-                <div className="font-mono tabular-nums">
-                  {formaterMontant(rentabilite.laborCostCents, 'HTG')}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Achats & frais</div>
-                <div className="font-mono tabular-nums">
-                  {formaterMontant(rentabilite.directPurchaseCostCents, 'HTG')}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Marge nette réelle</div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{fDict.factureCa}</div>
                 <div
-                  className={`font-mono tabular-nums font-bold ${
+                  title={formaterMontant(rentabilite.billedRevenueCents, baseCurrency)}
+                  className="font-mono tabular-nums font-semibold truncate"
+                >
+                  {formaterMontantCompact(rentabilite.billedRevenueCents, baseCurrency)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{fDict.mainOeuvre}</div>
+                <div
+                  title={formaterMontant(rentabilite.laborCostCents, baseCurrency)}
+                  className="font-mono tabular-nums truncate"
+                >
+                  {formaterMontantCompact(rentabilite.laborCostCents, baseCurrency)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{fDict.achatsFrais}</div>
+                <div
+                  title={formaterMontant(rentabilite.directPurchaseCostCents, baseCurrency)}
+                  className="font-mono tabular-nums truncate"
+                >
+                  {formaterMontantCompact(rentabilite.directPurchaseCostCents, baseCurrency)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{fDict.margeNette}</div>
+                <div
+                  title={`${formaterMontant(rentabilite.actualMarginCents, baseCurrency)} (${rentabilite.marginPercent} %)`}
+                  className={`font-mono tabular-nums font-bold truncate ${
                     rentabilite.actualMarginCents >= 0 ? 'text-emerald-600' : 'text-red-600'
                   }`}
                 >
-                  {formaterMontant(rentabilite.actualMarginCents, 'HTG')} ({rentabilite.marginPercent} %)
+                  {formaterMontantCompact(rentabilite.actualMarginCents, baseCurrency)} ({rentabilite.marginPercent} %)
                 </div>
               </div>
             </div>
@@ -302,30 +329,32 @@ export function SectionRentabiliteProjets() {
             <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-600 dark:text-slate-300">
-                  Tâches ({proj.tasks.length})
+                  {t('feuillesTempsEtRentabilite.tachesLabel', '', { n: proj.tasks.length })}
                 </span>
                 <button
                   type="button"
                   onClick={() => setModaleTacheProj(proj)}
                   className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
                 >
-                  + Ajouter tâche
+                  {fDict.ajouterTacheBtn}
                 </button>
               </div>
-              {proj.tasks.slice(0, 4).map((t) => (
-                <div key={t.id} className="flex items-center justify-between text-[11px] text-slate-500">
+              {proj.tasks.slice(0, 4).map((tk) => (
+                <div key={tk.id} className="flex items-center justify-between text-[11px] text-slate-500">
                   <span className="flex items-center gap-1.5 truncate">
-                    <CheckCircle2 className={`w-3 h-3 shrink-0 ${t.status === 'terminée' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                    <span className="truncate">{t.title}</span>
+                    <CheckCircle2 className={`w-3 h-3 shrink-0 ${tk.status === 'terminée' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                    <span className="truncate">{tk.title}</span>
                   </span>
-                  <span className="font-mono shrink-0 ml-2">{t.loggedHours}/{t.estimatedHours} h</span>
+                  <span className="font-mono shrink-0 ml-2">{tk.loggedHours}/{tk.estimatedHours} h</span>
                 </div>
               ))}
             </div>
 
             <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-amber-700 dark:text-amber-400 font-mono">
-                Non facturé : {formaterMontant(rentabilite.unbilledBillableValueCents, 'HTG')}
+                {t('feuillesTempsEtRentabilite.nonFacture', '', {
+                  montant: formaterMontant(rentabilite.unbilledBillableValueCents, baseCurrency),
+                })}
               </div>
               {saisiesNonFacturees.length > 0 && (
                 <BoutonPrincipal
@@ -337,7 +366,7 @@ export function SectionRentabiliteProjets() {
                     if (res.ok) definirRoute('ventes', 'factures');
                   }}
                 >
-                  <FileText className="w-3.5 h-3.5" /> Facturer {saisiesNonFacturees.length} saisie(s)
+                  <FileText className="w-3.5 h-3.5" /> {t('feuillesTempsEtRentabilite.facturerSaisiesBtn', '', { n: saisiesNonFacturees.length })}
                 </BoutonPrincipal>
               )}
             </div>
@@ -349,23 +378,23 @@ export function SectionRentabiliteProjets() {
         <Modale
           open={true}
           onClose={() => setModaleTacheProj(null)}
-          title={`Nouvelle tâche — ${modaleTacheProj.name}`}
+          title={t('feuillesTempsEtRentabilite.modaleTacheTitre', '', { nom: modaleTacheProj.name })}
           maxWidthClass="max-w-md"
         >
           <form onSubmit={gererAjoutTache} className="space-y-3 text-xs">
             <div>
-              <label className="block font-semibold mb-1">Titre de la tâche *</label>
+              <label className="block font-semibold mb-1">{fDict.titreTacheLabel}</label>
               <input
                 required
                 value={titreTache}
                 onChange={(e) => setTitreTache(e.target.value)}
-                placeholder="Ex : Recette finale & formation"
+                placeholder={fDict.titreTachePlaceholder}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-semibold mb-1">Responsable</label>
+                <label className="block font-semibold mb-1">{fDict.responsableLabel}</label>
                 <input
                   value={responsableTache}
                   onChange={(e) => setResponsableTache(e.target.value)}
@@ -373,7 +402,7 @@ export function SectionRentabiliteProjets() {
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Heures estimées</label>
+                <label className="block font-semibold mb-1">{fDict.heuresEstimeesLabel}</label>
                 <input
                   type="number"
                   min="1"
@@ -384,8 +413,8 @@ export function SectionRentabiliteProjets() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <BoutonSecondaire onClick={() => setModaleTacheProj(null)}>Annuler</BoutonSecondaire>
-              <BoutonPrincipal type="submit">Ajouter au projet</BoutonPrincipal>
+              <BoutonSecondaire onClick={() => setModaleTacheProj(null)}>{fDict.annuler}</BoutonSecondaire>
+              <BoutonPrincipal type="submit">{fDict.ajouterAuProjet}</BoutonPrincipal>
             </div>
           </form>
         </Modale>

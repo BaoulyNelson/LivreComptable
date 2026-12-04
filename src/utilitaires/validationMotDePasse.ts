@@ -3,10 +3,12 @@
 // Aligné sur les règles serveur (8+ caractères, non numérique, non trivial)
 // ============================================================================
 
+import { obtenirDictionnaire } from '../traductions';
+
 export interface EvaluationMotDePasse {
   valide: boolean;
   score: 0 | 1 | 2 | 3 | 4;
-  libelle: 'Très faible' | 'Faible' | 'Moyen' | 'Bon' | 'Robuste';
+  libelle: string;
   erreurs: string[];
   criteres: {
     longueurMin: boolean;
@@ -49,6 +51,7 @@ export function evaluerRobustesseMotDePasse(
 ): EvaluationMotDePasse {
   const mdp = motDePasse || '';
   const mdpMin = mdp.toLowerCase();
+  const dictMdp = obtenirDictionnaire().motDePasse;
 
   const longueurMin = mdp.length >= 8;
   const minuscule = /[a-zà-öø-ÿ]/.test(mdp);
@@ -77,16 +80,16 @@ export function evaluerRobustesseMotDePasse(
 
   const erreurs: string[] = [];
   if (!longueurMin) {
-    erreurs.push('Le mot de passe doit contenir au moins 8 caractères.');
+    erreurs.push(dictMdp.errLongueur);
   }
   if (mdp.length > 0 && !nonNumerique) {
-    erreurs.push('Le mot de passe ne peut pas être composé uniquement de chiffres.');
+    erreurs.push(dictMdp.errNumerique);
   }
   if (mdp.length > 0 && !nonCommun) {
-    erreurs.push('Ce mot de passe est trop courant ou facile à deviner.');
+    erreurs.push(dictMdp.errCommun);
   }
   if (mdp.length > 0 && !distinctIdentifiant) {
-    erreurs.push('Évitez d’inclure votre courriel, nom ou identifiant dans le mot de passe.');
+    erreurs.push(dictMdp.errIdentifiant);
   }
 
   let points = 0;
@@ -101,12 +104,12 @@ export function evaluerRobustesseMotDePasse(
   }
 
   const score = Math.max(0, Math.min(4, Math.floor(points))) as 0 | 1 | 2 | 3 | 4;
-  const libelles: Record<0 | 1 | 2 | 3 | 4, EvaluationMotDePasse['libelle']> = {
-    0: 'Très faible',
-    1: 'Faible',
-    2: 'Moyen',
-    3: 'Bon',
-    4: 'Robuste',
+  const libelles: Record<0 | 1 | 2 | 3 | 4, string> = {
+    0: dictMdp.niveau0,
+    1: dictMdp.niveau1,
+    2: dictMdp.niveau2,
+    3: dictMdp.niveau3,
+    4: dictMdp.niveau4,
   };
 
   return {

@@ -1,7 +1,14 @@
 // ============================================================================
-// CRÉATION D'ENTREPRISE À PARTIR D'UN MODÈLE SECTORIEL
+// CRÉATION D'ENTREPRISE À PARTIR D'UN MODÈLE SECTORIEL MULTI-PAYS
 // ============================================================================
 
+import {
+  construireTauxChangeParDefaut,
+  obtenirPackPays,
+  resoudrePackPaysPourPays,
+  type CodeLangue,
+  type FormatDatePreference,
+} from '../configuration/packsPays';
 import {
   construireEcritureValidee,
   scellerChaineAudit,
@@ -25,17 +32,29 @@ import {
   construirePlansAbonnementParDefaut,
   trouverPlanParCode,
 } from '../services/serviceAbonnement';
+import { obtenirPaysParCode } from '../utilitaires/telephone';
 import { versCentimes } from '../utilitaires/monnaie';
 import { construirePlanComptableParDefaut, construireTaxesParDefaut } from './planComptableEtTaxes';
 
-/** Crée une nouvelle entreprise (vide ou pré-structurée) à partir d'un modèle sectoriel. */
+/** Crée une nouvelle entreprise (vide ou pré-structurée) adaptée au pays, à la devise et au pack fiscal choisi. */
 export function creerEntrepriseDepuisModele(parametres: {
   id: string;
   name: string;
   sector: ParametresEntreprise['sector'];
+  countryCode?: string;
   country?: string;
   city: string;
   primaryCurrency: CodeDevise;
+  secondaryCurrencies?: CodeDevise[];
+  locale?: string;
+  language?: CodeLangue;
+  timezone?: string;
+  dateFormat?: FormatDatePreference;
+  countryPackCode?: string;
+  accountingStandard?: string;
+  taxIdLabel?: string;
+  indirectTaxLabel?: string;
+  taxAuthorityName?: string;
   nif: string;
   fiscalYearStartMonth?: number;
   subscription?: AbonnementEntreprise;
@@ -59,17 +78,34 @@ export function creerEntrepriseDepuisModele(parametres: {
     avatarDataUrl?: string;
     jobTitle?: string;
     bio?: string;
+    preferredLanguage?: CodeLangue;
     isSuperuser?: boolean;
     isStaff?: boolean;
   };
 }): DossierEntreprise {
-  const pays = parametres.country || 'Haïti';
-  const moisDebut = parametres.fiscalYearStartMonth || 10;
+  const pack = parametres.countryPackCode
+    ? obtenirPackPays(parametres.countryPackCode)
+    : resoudrePackPaysPourPays(parametres.countryCode || parametres.country);
+
+  const countryCode = (parametres.countryCode || pack.countryCode || 'US').toUpperCase();
+  const pays = parametres.country?.trim() || pack.countryName;
+  const ville = parametres.city?.trim() || pack.defaultCity || '';
+  const devise = (parametres.primaryCurrency || pack.primaryCurrency || 'USD').toUpperCase();
+  const devisesSecondaires =
+    parametres.secondaryCurrencies && parametres.secondaryCurrencies.length > 0
+      ? parametres.secondaryCurrencies
+      : pack.secondaryCurrencies.filter((d) => d !== devise);
+  const moisDebut = parametres.fiscalYearStartMonth ?? pack.fiscalYearStartMonth ?? 1;
+  const locale = parametres.locale || pack.defaultLocale;
+  const language = parametres.language || pack.defaultLanguage;
+  const timezone = parametres.timezone || pack.defaultTimezone;
+  const dateFormat = parametres.dateFormat || pack.dateFormat;
+
   const proprietaire: CompteUtilisateur = {
     id: parametres.owner?.id || `usr_owner_${parametres.id}`,
     name: parametres.owner?.name || 'Administrateur',
     username: parametres.owner?.username,
-    email: parametres.owner?.email || 'admin@entreprise.ht',
+    email: parametres.owner?.email || 'admin@company.com',
     phone: parametres.owner?.phone,
     phoneE164: parametres.owner?.phoneE164,
     phoneVerified: parametres.owner?.phoneVerified ?? false,
@@ -87,31 +123,58 @@ export function creerEntrepriseDepuisModele(parametres: {
     avatarDataUrl: parametres.owner?.avatarDataUrl,
     jobTitle: parametres.owner?.jobTitle,
     bio: parametres.owner?.bio,
+    preferredLanguage: parametres.owner?.preferredLanguage || language,
     ...(parametres.owner?.isSuperuser ? { isSuperuser: true } : {}),
     ...(parametres.owner?.isStaff ? { isStaff: true } : {}),
   };
-  const accounts = construirePlanComptableParDefaut();
-  const taxRates = construireTaxesParDefaut();
+
+  const accounts = construirePlanComptableParDefaut({
+    primaryCurrency: devise,
+    secondaryCurrency: devisesSecondaires[0],
+    packCode: pack.code,
+  });
+  const taxRates = construireTaxesParDefaut(pack.code);
+  const defaultTaxId =
+    parametres.sector === 'ong' || parametres.sector === 'ecole'
+      ? taxRates.find((t) => t.category === 'exonere')?.id || 'tax_exo'
+      : taxRates.find((t) => !t.isWithholding && t.ratePercent > 0)?.id || taxRates[0]?.id || 'tax_exo';
+
+  const anneeCourante = new Date().getUTCFullYear();
+  const debutExerciceIso = `${anneeCourante}-${String(moisDebut).padStart(2, '0')}-01`;
+  const finAnnee = moisDebut === 1 ? anneeCourante : anneeCourante + 1;
+  const moisFin = moisDebut === 1 ? 12 : moisDebut - 1;
+  const dernierJourFin = new Date(Date.UTC(finAnnee, moisFin, 0)).getUTCDate();
+  const finExerciceIso = `${finAnnee}-${String(moisFin).padStart(2, '0')}-${String(dernierJourFin).padStart(2, '0')}`;
+
   const fiscalPeriods: PeriodeFiscale[] = [
     {
       id: `fp_${parametres.id}_1`,
-      name: moisDebut === 1 ? 'Exercice 2026 (En cours)' : 'Exercice 2026-2027 (En cours)',
-      startDate: moisDebut === 1 ? '2026-01-01' : '2026-10-01',
-      endDate: moisDebut === 1 ? '2026-12-31' : '2027-09-30',
+      name:
+        moisDebut === 1
+          ? `Exercice ${anneeCourante} (En cours)`
+          : `Exercice ${anneeCourante}-${finAnnee} (En cours)`,
+      startDate: debutExerciceIso,
+      endDate: finExerciceIso,
       isLocked: false,
     },
   ];
 
+  // Montant initial proportionnel à la devise (0 ou 2 décimales)
+  const apportBanqueUnite = devise === 'HTG' ? 500_000 : devise === 'XOF' || devise === 'XAF' ? 2_500_000 : 10_000;
+  const apportCaisseUnite = devise === 'HTG' ? 50_000 : devise === 'XOF' || devise === 'XAF' ? 250_000 : 1_000;
+  const stockCoutUnitaire = devise === 'HTG' ? 14_000 : devise === 'XOF' || devise === 'XAF' ? 50_000 : 250;
+  const prixVenteUnitaire = devise === 'HTG' ? 25_000 : devise === 'XOF' || devise === 'XAF' ? 85_000 : 450;
+
   const bankAccounts: CompteBancaire[] = [
     {
       id: `ba_${parametres.id}_1`,
-      name: `Compte Principal (${parametres.primaryCurrency})`,
-      bankName: 'Unibank S.A.',
+      name: `Compte Principal (${devise})`,
+      bankName: pack.defaultBankName,
       accountNumberMasked: '•••• 1001',
       type: 'courant',
-      currency: parametres.primaryCurrency,
+      currency: devise,
       glAccountId: 'acc_1110',
-      openingBalanceCents: versCentimes(500_000),
+      openingBalanceCents: versCentimes(apportBanqueUnite, devise),
       lastSyncedAt: new Date().toISOString(),
       isSimulatedConnected: true,
     },
@@ -121,15 +184,16 @@ export function creerEntrepriseDepuisModele(parametres: {
       bankName: 'Caisse interne',
       accountNumberMasked: 'Caisse #01',
       type: 'caisse',
-      currency: parametres.primaryCurrency,
+      currency: devise,
       glAccountId: 'acc_1130',
-      openingBalanceCents: versCentimes(50_000),
+      openingBalanceCents: versCentimes(apportCaisseUnite, devise),
       lastSyncedAt: new Date().toISOString(),
       isSimulatedConnected: false,
     },
   ];
 
-  const stockInitialCentimes = parametres.sector === 'commerce' ? 25 * versCentimes(14_000) : 0;
+  const stockInitialCentimes =
+    parametres.sector === 'commerce' ? 25 * versCentimes(stockCoutUnitaire, devise) : 0;
   const lignesOuverture = [
     {
       id: 'new_1',
@@ -137,9 +201,9 @@ export function creerEntrepriseDepuisModele(parametres: {
       accountCode: '1110',
       accountName: 'Compte Principal',
       description: 'Apport banque',
-      debitCents: versCentimes(500_000),
+      debitCents: versCentimes(apportBanqueUnite, devise),
       creditCents: 0,
-      currency: parametres.primaryCurrency,
+      currency: devise,
     },
     {
       id: 'new_2',
@@ -147,9 +211,9 @@ export function creerEntrepriseDepuisModele(parametres: {
       accountCode: '1130',
       accountName: 'Caisse Principale',
       description: 'Apport caisse',
-      debitCents: versCentimes(50_000),
+      debitCents: versCentimes(apportCaisseUnite, devise),
       creditCents: 0,
-      currency: parametres.primaryCurrency,
+      currency: devise,
     },
     ...(stockInitialCentimes > 0
       ? [
@@ -161,7 +225,7 @@ export function creerEntrepriseDepuisModele(parametres: {
             description: 'Stock initial de départ',
             debitCents: stockInitialCentimes,
             creditCents: 0,
-            currency: parametres.primaryCurrency,
+            currency: devise,
           },
         ]
       : []),
@@ -172,14 +236,17 @@ export function creerEntrepriseDepuisModele(parametres: {
       accountName: 'Capital social libéré',
       description: 'Capital social initial',
       debitCents: 0,
-      creditCents: versCentimes(550_000) + stockInitialCentimes,
-      currency: parametres.primaryCurrency,
+      creditCents:
+        versCentimes(apportBanqueUnite, devise) +
+        versCentimes(apportCaisseUnite, devise) +
+        stockInitialCentimes,
+      currency: devise,
     },
   ];
 
   const ecritureOuverture = construireEcritureValidee({
-    entryNumber: 'AN-2026-0001',
-    date: moisDebut === 1 ? '2026-01-01' : '2026-10-01',
+    entryNumber: `AN-${anneeCourante}-0001`,
+    date: debutExerciceIso,
     journal: 'AN',
     reference: 'CAPITAL-OUV',
     memo: `Constitution du capital — ${parametres.name}`,
@@ -198,21 +265,23 @@ export function creerEntrepriseDepuisModele(parametres: {
     restaurant: 'Restauration & Hôtellerie',
   };
 
+  const infoTelPays = obtenirPaysParCode(countryCode, language);
+  const telExemple = `${infoTelPays.indicatif} ${infoTelPays.exempleLocal}`;
+
   const clientExemple: Client = {
     id: `cust_${parametres.id}_1`,
     code: 'CLI-001',
     name: `Client Référence (${libellesSecteur[parametres.sector]})`,
-    email: 'client@exemple.ht',
-    phone: '+509 3700-0001',
-    address: 'Port-au-Prince',
-    city: parametres.city || 'Port-au-Prince',
+    email: 'client@company.example',
+    phone: telExemple,
+    address: ville || pays,
+    city: ville,
     paymentTermsDays: 30,
-    currency: parametres.primaryCurrency,
-    defaultTaxId:
-      parametres.sector === 'ong' || parametres.sector === 'ecole' ? 'tax_exo' : 'tax_tca10',
+    currency: devise,
+    defaultTaxId,
     category: parametres.sector === 'restaurant' ? 'commerce' : parametres.sector,
     isActive: true,
-    createdAt: '2026-10-01',
+    createdAt: debutExerciceIso,
   };
 
   const produitExemple: Produit = {
@@ -228,10 +297,10 @@ export function creerEntrepriseDepuisModele(parametres: {
     type: parametres.sector === 'commerce' ? 'produit' : 'service',
     category: libellesSecteur[parametres.sector],
     unit: 'unité',
-    salePriceCents: versCentimes(25_000),
-    purchaseCostCents: parametres.sector === 'commerce' ? versCentimes(14_000) : 0,
-    taxRateId:
-      parametres.sector === 'ong' || parametres.sector === 'ecole' ? 'tax_exo' : 'tax_tca10',
+    salePriceCents: versCentimes(prixVenteUnitaire, devise),
+    purchaseCostCents:
+      parametres.sector === 'commerce' ? versCentimes(stockCoutUnitaire, devise) : 0,
+    taxRateId: defaultTaxId,
     salesAccountId: parametres.sector === 'commerce' ? 'acc_4100' : 'acc_4120',
     cogsAccountId: 'acc_5100',
     inventoryAccountId: 'acc_1300',
@@ -253,7 +322,7 @@ export function creerEntrepriseDepuisModele(parametres: {
       entityType: 'Entreprise',
       entityId: parametres.id,
       entityLabel: parametres.name,
-      afterSummary: "Initialisation comptable et capital d'ouverture",
+      afterSummary: `Initialisation (${pack.code} · ${devise})`,
     },
   ]);
 
@@ -290,25 +359,40 @@ export function creerEntrepriseDepuisModele(parametres: {
       id: parametres.id,
       name: parametres.name,
       sector: parametres.sector,
+      countryCode,
       country: pays,
-      city: parametres.city || 'Port-au-Prince',
-      address: `${parametres.city || 'Port-au-Prince'}, ${pays}`,
-      phone: '+509 2810-0000',
+      city: ville,
+      address: [ville, pays].filter(Boolean).join(', '),
+      phone: proprietaire.phoneE164 || telExemple,
       email: proprietaire.email,
-      nif: parametres.nif || '000-000-000-0',
-      registreCommerce: 'RC-2026-001',
-      primaryCurrency: parametres.primaryCurrency,
-      secondaryCurrencies: ['USD', 'EUR'],
+      nif: parametres.nif || '',
+      taxIdLabel: parametres.taxIdLabel || pack.taxIdLabel,
+      registreCommerce: `RC-${anneeCourante}-001`,
+      primaryCurrency: devise,
+      secondaryCurrencies: devisesSecondaires,
+      locale,
+      language,
+      timezone,
+      dateFormat,
+      countryPackCode: pack.code,
+      accountingStandard: parametres.accountingStandard || pack.accountingStandard,
+      indirectTaxLabel: parametres.indirectTaxLabel || pack.indirectTaxName,
+      taxAuthorityName: parametres.taxAuthorityName || pack.taxAuthorityName,
       fiscalYearStartMonth: moisDebut,
       fiscalYearLabel:
-        moisDebut === 1 ? '1er janvier au 31 décembre' : '1er octobre au 30 septembre',
+        moisDebut === 1
+          ? `1er janvier au 31 décembre`
+          : `Exercice mois ${moisDebut} (${anneeCourante}-${finAnnee})`,
       costingMethod: 'CMUP',
       invoicePrefix: 'FAC',
       quotePrefix: 'DEV',
       billPrefix: 'FFR',
       defaultInvoiceTerms: 'Paiement à 30 jours.',
       defaultLegalMentions: 'Document généré via ClairLivre.',
-      expenseApprovalThresholdCents: versCentimes(50_000),
+      expenseApprovalThresholdCents: versCentimes(
+        devise === 'HTG' ? 50_000 : devise === 'XOF' || devise === 'XAF' ? 500_000 : 1_000,
+        devise
+      ),
       brandColor: '#059669',
       onboardingCompleted: false,
       onboardingSteps: {
@@ -329,18 +413,18 @@ export function creerEntrepriseDepuisModele(parametres: {
       {
         id: `vend_${parametres.id}_1`,
         code: 'FRN-001',
-        name: 'Fournisseur Local S.A.',
-        email: 'fournisseur@exemple.ht',
-        phone: '+509 2811-1111',
-        address: 'Delmas',
-        city: parametres.city || 'Port-au-Prince',
+        name: 'Fournisseur Principal',
+        email: 'vendor@company.example',
+        phone: telExemple,
+        address: ville || pays,
+        city: ville,
         paymentTermsDays: 30,
-        currency: parametres.primaryCurrency,
+        currency: devise,
         defaultExpenseAccountId: 'acc_6140',
-        defaultTaxId: 'tax_tca10',
+        defaultTaxId,
         subjectToWithholding: false,
         isActive: true,
-        createdAt: '2026-10-01',
+        createdAt: debutExerciceIso,
       },
     ],
     products: [produitExemple],
@@ -375,7 +459,7 @@ export function creerEntrepriseDepuisModele(parametres: {
         id: `loc_${parametres.id}_1`,
         code: 'SUC-01',
         name: 'Siège Principal',
-        city: parametres.city || 'Port-au-Prince',
+        city: ville,
         isDefault: true,
         isActive: true,
       },
@@ -385,7 +469,7 @@ export function creerEntrepriseDepuisModele(parametres: {
         id: `wh_${parametres.id}_1`,
         code: 'ENT-01',
         name: 'Entrepôt Principal',
-        city: parametres.city || 'Port-au-Prince',
+        city: ville,
         isDefault: true,
         isActive: true,
       },
@@ -403,12 +487,7 @@ export function creerEntrepriseDepuisModele(parametres: {
     users: [proprietaire],
     invitations: [],
     auditLogs: auditInitial,
-    exchangeRates: [
-      { currency: 'HTG', rateToBase: 1, updatedAt: '2026-11-22' },
-      { currency: 'USD', rateToBase: 131.5, updatedAt: '2026-11-22' },
-      { currency: 'EUR', rateToBase: 141.2, updatedAt: '2026-11-22' },
-      { currency: 'CAD', rateToBase: 94.8, updatedAt: '2026-11-22' },
-    ],
+    exchangeRates: construireTauxChangeParDefaut(devise, pack.code),
     accountantChecklist: [],
     accountantComments: [],
     crmOpportunities: [],

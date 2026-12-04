@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from .devises import est_devise_valide_iso
 from .models import (
     AbonnementEntreprise,
     CentreCout,
@@ -33,11 +34,23 @@ class PlateformeConfigSerializer(serializers.ModelSerializer):
         model = PlateformeConfig
         fields = "__all__"
 
+    def validate_default_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
+
 
 class EntrepriseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Entreprise
         fields = "__all__"
+
+    def validate_primary_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
 
 
 class EtablissementSerializer(serializers.ModelSerializer):
@@ -66,6 +79,12 @@ class TauxChangeSerializer(serializers.ModelSerializer):
         model = TauxChange
         fields = "__all__"
         read_only_fields = ["entreprise"]
+
+    def validate_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
 
 
 class PeriodeFiscaleSerializer(serializers.ModelSerializer):
@@ -151,6 +170,12 @@ class PlanAbonnementSerializer(serializers.ModelSerializer):
             "updatedAt",
         ]
         read_only_fields = ["code", "isFree", "updatedAt"]
+
+    def validate_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
 
 
 class AbonnementEntrepriseSerializer(serializers.ModelSerializer):

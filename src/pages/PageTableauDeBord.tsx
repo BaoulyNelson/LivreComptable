@@ -36,18 +36,22 @@ import {
   EntetePage,
 } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
+import { utiliserTraduction } from '../traductions';
 import {
   calculerBalanceGenerale,
   calculerBilan,
   calculerCompteResultat,
   calculerSyntheseTaxes,
 } from '../moteur/moteurComptable';
+import { obtenirPackPays } from '../configuration/packsPays';
 import {
   convertirCentimesVersBase,
+  dateDuJourDansFuseau,
   depuisCentimes,
   formaterDateFr,
   formaterMontant,
   formaterMontantCompact,
+  versCentimes,
 } from '../utilitaires/monnaie';
 
 const COULEURS_GRAPHIQUES = ['#059669', '#0284c7', '#d97706', '#6366f1', '#dc2626', '#64748b'];
@@ -60,11 +64,50 @@ export function PageTableauDeBord() {
     definirAssistantOuvert,
     definirCompteDetailId,
   } = utiliserMagasinApplication();
+  const { langue, dict, t } = utiliserTraduction();
+  const td = dict.tableauDeBord;
+  const intlLocale = langue === 'en' ? 'en-US' : langue === 'es' ? 'es-ES' : 'fr-FR';
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
+  const pack = obtenirPackPays(
+    company.settings.countryPackCode || company.settings.countryCode || company.settings.country
+  );
+  const taxLabel = company.settings.indirectTaxLabel || pack.indirectTaxName || 'Taxe';
+  const taxAuthority =
+    company.settings.taxAuthorityName || pack.taxAuthorityName || 'Administration fiscale';
+
+  const anchorIso = useMemo(() => {
+    const latestEntry = company.journalEntries.reduce(
+      (max, e) => (e.date > max ? e.date : max),
+      ''
+    );
+    return latestEntry || todayIso;
+  }, [company.journalEntries, todayIso]);
+
+  const anchorMonth = anchorIso.slice(0, 7);
+  const anchorMonthShort = useMemo(() => {
+    const [y, m] = anchorMonth.split('-').map(Number);
+    if (!y || !m) return anchorMonth;
+    return new Intl.DateTimeFormat(intlLocale, {
+      month: 'short',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(y, m - 1, 1)));
+  }, [anchorMonth, intlLocale]);
+
+  const fiscalStartIso = useMemo(() => {
+    const activePeriod = company.fiscalPeriods.find((p) => !p.isLocked);
+    if (activePeriod?.startDate) return activePeriod.startDate;
+    const startMonth = company.settings.fiscalYearStartMonth || 1;
+    const y = Number(anchorIso.slice(0, 4));
+    const m = Number(anchorIso.slice(5, 7));
+    const fyYear = m < startMonth ? y - 1 : y;
+    return `${fyYear}-${String(startMonth).padStart(2, '0')}-01`;
+  }, [company.fiscalPeriods, company.settings.fiscalYearStartMonth, anchorIso]);
 
   // Calculs comptables en direct à partir du grand livre
   const kpis = useMemo(() => {
-    const tb = calculerBalanceGenerale(company.accounts, company.journalEntries, { endDate: '2026-11-22' });
+    const tb = calculerBalanceGenerale(company.accounts, company.journalEntries, { endDate: anchorIso });
     const cashCents = tb.rows
       .filter((r) => r.type === 'banque_caisse')
       .reduce((s, r) => s + r.netBalanceCents, 0);
@@ -87,15 +130,25 @@ export function PageTableauDeBord() {
     );
     const overdueCount = openSales.filter((d) => d.status === 'en_retard').length;
 
-    const monthPnl = calculerCompteResultat(company.accounts, company.journalEntries, '2026-11-01', '2026-11-30');
-    const ytdPnl = calculerCompteResultat(company.accounts, company.journalEntries, '2026-10-01', '2026-11-30');
-    const taxOct = calculerSyntheseTaxes({
+    const monthPnl = calculerCompteResultat(
+      company.accounts,
+      company.journalEntries,
+      `${anchorMonth}-01`,
+      `${anchorMonth}-31`
+    );
+    const ytdPnl = calculerCompteResultat(
+      company.accounts,
+      company.journalEntries,
+      fiscalStartIso,
+      `${anchorMonth}-31`
+    );
+    const taxPeriod = calculerSyntheseTaxes({
       salesDocuments: company.salesDocuments,
       purchaseDocuments: company.purchaseDocuments,
-      startDate: '2026-10-01',
-      endDate: '2026-11-22',
+      startDate: fiscalStartIso,
+      endDate: anchorIso,
     });
-    const bs = calculerBilan(company.accounts, company.journalEntries, '2026-11-22');
+    const bs = calculerBilan(company.accounts, company.journalEntries, anchorIso);
 
     return {
       cashCents,
@@ -104,73 +157,85 @@ export function PageTableauDeBord() {
       monthExpensesCents: monthPnl.totalExpensesCents + monthPnl.totalCogsCents,
       ytdNetIncomeCents: ytdPnl.netIncomeCents,
       ytdRevenueCents: ytdPnl.totalRevenueCents,
-      tcaPayableCents: Math.max(0, taxOct.netTcaPayableCents),
+      taxPayableCents: Math.max(0, taxPeriod.netTcaPayableCents),
       isBalanced: bs.isBalanced,
     };
-  }, [company]);
+  }, [company, anchorIso, anchorMonth, fiscalStartIso]);
 
-  // Série 12 mois : Entrées vs Sorties (déc 2025 -> nov 2026)
+  // Série 12 mois glissants jusqu'au mois d'ancrage
   const monthlySeries = useMemo(() => {
-    const months: { key: string; label: string }[] = [
-      { key: '2025-12', label: 'Déc 25' },
-      { key: '2026-01', label: 'Jan 26' },
-      { key: '2026-02', label: 'Fév 26' },
-      { key: '2026-03', label: 'Mar 26' },
-      { key: '2026-04', label: 'Avr 26' },
-      { key: '2026-05', label: 'Mai 26' },
-      { key: '2026-06', label: 'Juin 26' },
-      { key: '2026-07', label: 'Juil 26' },
-      { key: '2026-08', label: 'Août 26' },
-      { key: '2026-09', label: 'Sep 26' },
-      { key: '2026-10', label: 'Oct 26' },
-      { key: '2026-11', label: 'Nov 26' },
-    ];
+    const [aYear, aMonth] = anchorMonth.split('-').map(Number);
+    const fmt = new Intl.DateTimeFormat(intlLocale, {
+      month: 'short',
+      year: '2-digit',
+      timeZone: 'UTC',
+    });
+    const months: { key: string; label: string }[] = [];
+    for (let offset = -11; offset <= 0; offset++) {
+      const dt = new Date(Date.UTC(aYear, aMonth - 1 + offset, 1));
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+      months.push({ key, label: fmt.format(dt) });
+    }
 
-    let runningCash = depuisCentimes(kpis.cashCents) - 1_200_000;
-    return months.map((m) => {
+    const monthlyRows = months.map((m) => {
       const pnl = calculerCompteResultat(
         company.accounts,
         company.journalEntries,
         `${m.key}-01`,
         `${m.key}-31`
       );
-      const entrees = Math.round(depuisCentimes(pnl.totalRevenueCents));
-      const sorties = Math.round(depuisCentimes(pnl.totalCogsCents + pnl.totalExpensesCents));
-      runningCash += entrees - sorties;
+      const entrees = Math.round(depuisCentimes(pnl.totalRevenueCents, baseCurrency));
+      const sorties = Math.round(
+        depuisCentimes(pnl.totalCogsCents + pnl.totalExpensesCents, baseCurrency)
+      );
+      return { name: m.label, entrees, sorties };
+    });
+
+    const net12m = monthlyRows.reduce((s, r) => s + (r.entrees - r.sorties), 0);
+    let runningCash = depuisCentimes(kpis.cashCents, baseCurrency) - net12m;
+    return monthlyRows.map((row) => {
+      runningCash += row.entrees - row.sorties;
       return {
-        name: m.label,
-        Entrées: entrees,
-        Sorties: sorties,
-        Trésorerie: Math.max(0, Math.round(runningCash)),
+        ...row,
+        tresorerie: Math.max(0, Math.round(runningCash)),
       };
     });
-  }, [company.accounts, company.journalEntries, kpis.cashCents]);
+  }, [company.accounts, company.journalEntries, intlLocale, anchorMonth, baseCurrency, kpis.cashCents]);
 
   // Projection de trésorerie à 30 / 60 / 90 jours
   const projectionSeries = useMemo(() => {
-    const base = depuisCentimes(kpis.cashCents);
+    const base = depuisCentimes(kpis.cashCents, baseCurrency);
     const avgMonthlyNet =
-      monthlySeries.slice(-4).reduce((s, m) => s + (m.Entrées - m.Sorties), 0) / 4;
+      monthlySeries.slice(-4).reduce((s, m) => s + (m.entrees - m.sorties), 0) / 4;
+    const unpaid = depuisCentimes(kpis.unpaidCents, baseCurrency);
     return [
-      { horizon: "Aujourd'hui", solde: Math.round(base) },
-      { horizon: '+30 jours', solde: Math.round(base + avgMonthlyNet * 0.9 + depuisCentimes(kpis.unpaidCents) * 0.45) },
-      { horizon: '+60 jours', solde: Math.round(base + avgMonthlyNet * 1.85 + depuisCentimes(kpis.unpaidCents) * 0.65) },
-      { horizon: '+90 jours', solde: Math.round(base + avgMonthlyNet * 2.8 + depuisCentimes(kpis.unpaidCents) * 0.75) },
+      { horizon: td.aujourdhui, solde: Math.round(base) },
+      { horizon: td.plus30, solde: Math.round(base + avgMonthlyNet * 0.9 + unpaid * 0.45) },
+      { horizon: td.plus60, solde: Math.round(base + avgMonthlyNet * 1.85 + unpaid * 0.65) },
+      { horizon: td.plus90, solde: Math.round(base + avgMonthlyNet * 2.8 + unpaid * 0.75) },
     ];
-  }, [kpis.cashCents, kpis.unpaidCents, monthlySeries]);
+  }, [kpis.cashCents, kpis.unpaidCents, monthlySeries, baseCurrency, td]);
 
-  // Répartition dépenses par catégorie (exercice en cours)
+  // Répartition dépenses par catégorie (6 derniers mois)
   const expenseCategories = useMemo(() => {
-    const pnl = calculerCompteResultat(company.accounts, company.journalEntries, '2026-06-01', '2026-11-30');
+    const [aYear, aMonth] = anchorMonth.split('-').map(Number);
+    const startDt = new Date(Date.UTC(aYear, aMonth - 6, 1));
+    const sixMonthsStart = `${startDt.getUTCFullYear()}-${String(startDt.getUTCMonth() + 1).padStart(2, '0')}-01`;
+    const pnl = calculerCompteResultat(
+      company.accounts,
+      company.journalEntries,
+      sixMonthsStart,
+      `${anchorMonth}-31`
+    );
     return [...pnl.expenseRows]
       .sort((a, b) => b.netBalanceCents - a.netBalanceCents)
       .slice(0, 6)
       .map((r) => ({
         name: r.name.split('—')[0].slice(0, 26),
-        value: Math.round(depuisCentimes(r.netBalanceCents)),
+        value: Math.round(depuisCentimes(r.netBalanceCents, baseCurrency)),
         accountId: r.accountId,
       }));
-  }, [company.accounts, company.journalEntries]);
+  }, [company.accounts, company.journalEntries, anchorMonth, baseCurrency]);
 
   // Alertes opérationnelles
   const pendingBankCount = company.bankTransactions.filter((t) => t.status === 'à_catégoriser').length;
@@ -178,28 +243,33 @@ export function PageTableauDeBord() {
     (b) => b.type === 'facture_fournisseur' && b.status !== 'payée' && b.status !== 'annulée'
   ).length;
   const openReconciliation = company.bankReconciliations.find((r) => r.status === 'en_cours');
+  const openReconciliationBankName =
+    company.bankAccounts.find((b) => b.id === openReconciliation?.bankAccountId)?.name ||
+    td.bancaireParDefaut;
   const recentAudit = company.auditLogs.slice(0, 6);
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Tableau de bord financier"
-        subtitle={`${company.settings.name} · Exercice ${company.settings.fiscalYearLabel} · Grand livre ${
-          kpis.isBalanced ? 'équilibré' : 'à vérifier'
-        }`}
+        title={td.titre}
+        subtitle={t('tableauDeBord.sousTitre', '', {
+          entreprise: company.settings.name,
+          exercice: company.settings.fiscalYearLabel,
+          etat: kpis.isBalanced ? td.equilibre : td.aVerifier,
+        })}
         actions={
           <>
             <BoutonSecondaire onClick={() => definirAssistantOuvert(true)}>
               <Sparkles className="w-4 h-4 text-emerald-600" />
-              Assistant financier
+              {td.assistantBtn}
             </BoutonSecondaire>
             <BoutonSecondaire onClick={() => definirModaleRapide('expense')}>
               <Receipt className="w-4 h-4" />
-              Saisir une dépense
+              {td.saisirDepense}
             </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('invoice')}>
               <Plus className="w-4 h-4" />
-              Nouvelle facture
+              {td.nouvelleFacture}
             </BoutonPrincipal>
           </>
         }
@@ -208,36 +278,43 @@ export function PageTableauDeBord() {
       {/* 5 Cartes KPI principales */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <CarteStatistique
-          label="Trésorerie disponible"
-          value={formaterMontantCompact(kpis.cashCents, 'HTG')}
-          meta={`${company.bankAccounts.length} comptes & caisses`}
+          label={td.tresorerieDispo}
+          value={formaterMontantCompact(kpis.cashCents, baseCurrency)}
+          valueTitle={formaterMontant(kpis.cashCents, baseCurrency)}
+          meta={t('tableauDeBord.comptesEtCaisses', '', { count: company.bankAccounts.length })}
           tone="positive"
           onClick={() => definirRoute('banque')}
         />
         <CarteStatistique
-          label="Factures impayées"
-          value={formaterMontantCompact(kpis.unpaidCents, 'HTG')}
-          meta={`${kpis.overdueCount} facture(s) en retard`}
+          label={td.facturesImpayees}
+          value={formaterMontantCompact(kpis.unpaidCents, baseCurrency)}
+          valueTitle={formaterMontant(kpis.unpaidCents, baseCurrency)}
+          meta={t('tableauDeBord.facturesEnRetard', '', { count: kpis.overdueCount })}
           tone={kpis.overdueCount > 0 ? 'danger' : 'neutral'}
           onClick={() => definirRoute('ventes', 'factures')}
         />
         <CarteStatistique
-          label="Dépenses & CMV (Nov.)"
-          value={formaterMontantCompact(kpis.monthExpensesCents, 'HTG')}
-          meta={`${openBillsCount} facture(s) fournisseur à régler`}
+          label={t('tableauDeBord.depensesCmv', '', { mois: anchorMonthShort })}
+          value={formaterMontantCompact(kpis.monthExpensesCents, baseCurrency)}
+          valueTitle={formaterMontant(kpis.monthExpensesCents, baseCurrency)}
+          meta={t('tableauDeBord.facturesFournisseurARegler', '', { count: openBillsCount })}
           onClick={() => definirRoute('depenses')}
         />
         <CarteStatistique
-          label="Bénéfice net (Exercice)"
-          value={formaterMontantCompact(kpis.ytdNetIncomeCents, 'HTG')}
-          meta={`CA cumulé : ${formaterMontantCompact(kpis.ytdRevenueCents, 'HTG')}`}
+          label={td.beneficeNetExercice}
+          value={formaterMontantCompact(kpis.ytdNetIncomeCents, baseCurrency)}
+          valueTitle={formaterMontant(kpis.ytdNetIncomeCents, baseCurrency)}
+          meta={t('tableauDeBord.caCumule', '', {
+            montant: formaterMontantCompact(kpis.ytdRevenueCents, baseCurrency),
+          })}
           tone={kpis.ytdNetIncomeCents >= 0 ? 'positive' : 'danger'}
           onClick={() => definirRoute('rapports')}
         />
         <CarteStatistique
-          label="TCA à reverser (Oct-Nov)"
-          value={formaterMontantCompact(kpis.tcaPayableCents, 'HTG')}
-          meta="Échéance DGI le 15 du mois"
+          label={t('tableauDeBord.taxeAReverser', '', { taxLabel })}
+          value={formaterMontantCompact(kpis.taxPayableCents, baseCurrency)}
+          valueTitle={formaterMontant(kpis.taxPayableCents, baseCurrency)}
+          meta={t('tableauDeBord.autoriteMeta', '', { authority: taxAuthority })}
           tone="warning"
           onClick={() => definirRoute('taxes')}
         />
@@ -247,8 +324,8 @@ export function PageTableauDeBord() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Carte
           className="lg:col-span-8"
-          title="Produits et charges sur 12 mois"
-          subtitle="Calculés mensuellement à partir des écritures validées (en HTG)"
+          title={td.produitsCharges12m}
+          subtitle={t('tableauDeBord.produitsChargesSousTitre', '', { devise: baseCurrency })}
         >
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -257,14 +334,20 @@ export function PageTableauDeBord() {
                 <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                 <YAxis
                   tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => `${Math.round(v / 1000)}k`}
+                  tickFormatter={(v) =>
+                    Math.abs(v) >= 1_000_000
+                      ? `${(v / 1_000_000).toFixed(1)}M`
+                      : Math.abs(v) >= 1_000
+                        ? `${Math.round(v / 1000)}k`
+                        : String(v)
+                  }
                 />
                 <Tooltip
-                  formatter={(value) => formaterMontant(Number(value) * 100, 'HTG')}
+                  formatter={(value) => formaterMontant(versCentimes(Number(value), baseCurrency), baseCurrency)}
                   contentStyle={{ fontSize: 12, borderRadius: 8 }}
                 />
-                <Bar dataKey="Entrées" fill="#059669" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Sorties" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="entrees" name={td.entrees} fill="#059669" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="sorties" name={td.sorties} fill="#94a3b8" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -272,8 +355,8 @@ export function PageTableauDeBord() {
 
         <Carte
           className="lg:col-span-4"
-          title="Projection de trésorerie"
-          subtitle="Horizon 30 / 60 / 90 jours (simulation)"
+          title={td.projectionTitre}
+          subtitle={td.projectionSousTitre}
         >
           <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -282,16 +365,22 @@ export function PageTableauDeBord() {
                 <XAxis dataKey="horizon" tick={{ fontSize: 11 }} />
                 <YAxis
                   tick={{ fontSize: 11 }}
-                  tickFormatter={(v) => `${(v / 1_000_000).toFixed(1)}M`}
+                  tickFormatter={(v) =>
+                    Math.abs(v) >= 1_000_000
+                      ? `${(v / 1_000_000).toFixed(1)}M`
+                      : Math.abs(v) >= 1_000
+                        ? `${Math.round(v / 1000)}k`
+                        : String(v)
+                  }
                 />
                 <Tooltip
-                  formatter={(value) => formaterMontant(Number(value) * 100, 'HTG')}
+                  formatter={(value) => formaterMontant(versCentimes(Number(value), baseCurrency), baseCurrency)}
                   contentStyle={{ fontSize: 12, borderRadius: 8 }}
                 />
                 <Area
                   type="monotone"
                   dataKey="solde"
-                  name="Trésorerie projetée"
+                  name={td.tresorerieProjetee}
                   stroke="#059669"
                   fill="#059669"
                   fillOpacity={0.15}
@@ -307,12 +396,12 @@ export function PageTableauDeBord() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Carte
           className="lg:col-span-4"
-          title="Principaux postes de charges (6 mois)"
-          subtitle="Cliquez sur un poste pour forer dans le grand livre"
+          title={td.postesCharges6m}
+          subtitle={td.postesChargesSousTitre}
         >
           {expenseCategories.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500 dark:text-slate-400">
-              Aucune charge comptabilisée sur les 6 derniers mois.
+              {td.aucuneCharge6m}
             </div>
           ) : (
             <>
@@ -336,7 +425,7 @@ export function PageTableauDeBord() {
                         />
                       ))}
                     </Pie>
-                    <Tooltip formatter={(value) => formaterMontant(Number(value) * 100, 'HTG')} />
+                    <Tooltip formatter={(value) => formaterMontant(versCentimes(Number(value), baseCurrency), baseCurrency)} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -356,7 +445,7 @@ export function PageTableauDeBord() {
                       <span className="truncate">{ec.name}</span>
                     </span>
                     <span className="font-mono tabular-nums font-medium">
-                      {formaterMontantCompact(ec.value * 100, 'HTG')}
+                      {formaterMontantCompact(versCentimes(ec.value, baseCurrency), baseCurrency)}
                     </span>
                   </button>
                 ))}
@@ -367,8 +456,8 @@ export function PageTableauDeBord() {
 
         <Carte
           className="lg:col-span-4"
-          title="Alertes & tâches prioritaires"
-          subtitle="Actions recommandées aujourd'hui"
+          title={td.alertesTachesTitre}
+          subtitle={td.alertesTachesSousTitre}
         >
           <div className="space-y-2.5 text-xs">
             <button
@@ -379,8 +468,10 @@ export function PageTableauDeBord() {
               <div className="flex items-start gap-2.5">
                 <Landmark className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold">{pendingBankCount} transactions bancaires à catégoriser</div>
-                  <div className="text-slate-500">Suggestions automatiques prêtes</div>
+                  <div className="font-semibold">
+                    {t('tableauDeBord.txACategoriser', '', { count: pendingBankCount })}
+                  </div>
+                  <div className="text-slate-500">{td.suggestionsPretes}</div>
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -394,8 +485,10 @@ export function PageTableauDeBord() {
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold">{kpis.overdueCount} factures clients en retard</div>
-                  <div className="text-slate-500">Relancer ou enregistrer les encaissements</div>
+                  <div className="font-semibold">
+                    {t('tableauDeBord.facturesClientsRetard', '', { count: kpis.overdueCount })}
+                  </div>
+                  <div className="text-slate-500">{td.relancerOuEncaisser}</div>
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -410,8 +503,14 @@ export function PageTableauDeBord() {
                 <div className="flex items-start gap-2.5">
                   <TrendingUp className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
                   <div>
-                    <div className="font-semibold">Rapprochement Unibank en cours</div>
-                    <div className="text-slate-500">Relevé du {formaterDateFr(openReconciliation.statementDate)} à finaliser</div>
+                    <div className="font-semibold">
+                      {t('tableauDeBord.rapprochementEnCours', '', { banque: openReconciliationBankName })}
+                    </div>
+                    <div className="text-slate-500">
+                      {t('tableauDeBord.releveAFinaliser', '', {
+                        date: formaterDateFr(openReconciliation.statementDate),
+                      })}
+                    </div>
                   </div>
                 </div>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -426,8 +525,14 @@ export function PageTableauDeBord() {
               <div className="flex items-start gap-2.5">
                 <Receipt className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold">Déclaration TCA d'Octobre préparée</div>
-                  <div className="text-slate-500">Solde estimé : {formaterMontant(kpis.tcaPayableCents, 'HTG')}</div>
+                  <div className="font-semibold">
+                    {t('tableauDeBord.declarationTaxeEnCours', '', { taxLabel })}
+                  </div>
+                  <div className="text-slate-500">
+                    {t('tableauDeBord.soldeEstime', '', {
+                      montant: formaterMontant(kpis.taxPayableCents, baseCurrency),
+                    })}
+                  </div>
                 </div>
               </div>
               <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -437,21 +542,21 @@ export function PageTableauDeBord() {
 
         <Carte
           className="lg:col-span-4"
-          title="Activité récente & piste d'audit"
+          title={td.activiteRecenteTitre}
           action={
             <button
               type="button"
               onClick={() => definirRoute('utilisateurs')}
               className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
             >
-              Voir tout
+              {td.voirTout}
             </button>
           }
         >
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {recentAudit.length === 0 ? (
               <div className="py-8 text-center text-slate-500 dark:text-slate-400">
-                Aucune activité enregistrée pour le moment.
+                {td.aucuneActivite}
               </div>
             ) : (
               recentAudit.map((log) => (

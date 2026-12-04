@@ -17,9 +17,12 @@ import {
   SectionRentabiliteProjets,
 } from '../composants/projets/SectionFeuillesTempsEtRentabilite';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
-import { formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { utiliserTraduction } from '../traductions';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
 
 export function PageProjets() {
+  const { dict, t } = utiliserTraduction();
+  const prjDict = dict.projetsPage;
   const {
     obtenirEntrepriseActive,
     enregistrerTempsPasse,
@@ -28,11 +31,13 @@ export function PageProjets() {
     definirModaleRapide,
   } = utiliserMagasinApplication();
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
 
   const [timerRunning, setTimerRunning] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [timerProjectId, setTimerProjectId] = useState(company.projects[0]?.id || '');
-  const [timerDesc, setTimerDesc] = useState('Intervention technique client');
+  const [timerDesc, setTimerDesc] = useState(prjDict.descriptionTimerDefaut);
   const [manualHours, setManualHours] = useState('2.5');
 
   useEffect(() => {
@@ -48,10 +53,10 @@ export function PageProjets() {
     enregistrerTempsPasse({
       projectId: timerProjectId,
       employeeId: company.employees[0]?.id || 'emp_1',
-      date: '2026-11-22',
+      date: todayIso,
       hours: hrs,
-      hourlyRateCents: proj?.hourlyRateCents || versCentimes(3000),
-      description: timerDesc || 'Temps chronométré',
+      hourlyRateCents: proj?.hourlyRateCents || versCentimes(3000, baseCurrency),
+      description: timerDesc || prjDict.tempsChronometre,
       isBillable: true,
       isBilled: false,
     });
@@ -61,12 +66,12 @@ export function PageProjets() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Temps, projets & rentabilité"
-        subtitle="Suivi des budgets projets, chronomètre en direct, feuilles de temps et facturation en 1 clic"
+        title={prjDict.titre}
+        subtitle={prjDict.sousTitre}
       />
 
       {/* Chronomètre en direct + saisie rapide */}
-      <Carte title="Chronomètre & saisie de temps">
+      <Carte title={prjDict.carteChronoTitre}>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
             <select
@@ -82,7 +87,7 @@ export function PageProjets() {
               type="text"
               value={timerDesc}
               onChange={(e) => setTimerDesc(e.target.value)}
-              placeholder="Tâche effectuée…"
+              placeholder={prjDict.placeholderTache}
               className="flex-1 min-w-[160px] w-full sm:w-auto px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
@@ -96,11 +101,11 @@ export function PageProjets() {
             </div>
             {!timerRunning ? (
               <BoutonPrincipal onClick={() => setTimerRunning(true)}>
-                <Play className="w-3.5 h-3.5" /> Démarrer
+                <Play className="w-3.5 h-3.5" /> {prjDict.demarrer}
               </BoutonPrincipal>
             ) : (
               <BoutonSecondaire onClick={stopAndLogTimer}>
-                <Pause className="w-3.5 h-3.5" /> Arrêter & enregistrer
+                <Pause className="w-3.5 h-3.5" /> {prjDict.arreterEnregistrer}
               </BoutonSecondaire>
             )}
             <div className="flex items-center gap-1.5 sm:border-l sm:border-slate-200 sm:dark:border-slate-700 sm:pl-3">
@@ -117,16 +122,16 @@ export function PageProjets() {
                   enregistrerTempsPasse({
                     projectId: timerProjectId,
                     employeeId: company.employees[0]?.id || 'emp_1',
-                    date: '2026-11-22',
+                    date: todayIso,
                     hours: parseFloat(manualHours) || 1,
-                    hourlyRateCents: proj?.hourlyRateCents || versCentimes(3000),
-                    description: timerDesc,
+                    hourlyRateCents: proj?.hourlyRateCents || versCentimes(3000, baseCurrency),
+                    description: timerDesc || prjDict.tempsChronometre,
                     isBillable: true,
                     isBilled: false,
                   });
                 }}
               >
-                + Ajouter h
+                {prjDict.ajouterHeures}
               </BoutonSecondaire>
             </div>
           </div>
@@ -143,61 +148,64 @@ export function PageProjets() {
       <TableauDonnees
         data={company.timeEntries}
         columns={[
-          { key: 'date', header: 'Date', render: (t) => <span className="font-mono text-xs">{formaterDateFr(t.date)}</span> },
+          { key: 'date', header: prjDict.colDate, render: (te) => <span className="font-mono text-xs">{formaterDateFr(te.date)}</span> },
           {
             key: 'proj',
-            header: 'Projet',
-            render: (t) => <span className="text-xs font-semibold">{company.projects.find((p) => p.id === t.projectId)?.name || '—'}</span>,
+            header: prjDict.colProjet,
+            render: (te) => <span className="text-xs font-semibold">{company.projects.find((p) => p.id === te.projectId)?.name || '—'}</span>,
           },
-          { key: 'desc', header: 'Description', render: (t) => <span className="text-xs">{t.description}</span> },
-          { key: 'hrs', header: 'Heures', align: 'right', render: (t) => <span className="font-mono text-xs font-bold">{t.hours} h</span> },
-          { key: 'val', header: 'Valeur facturable', align: 'right', render: (t) => <span className="text-xs">{formaterMontant(Math.round(t.hours * t.hourlyRateCents), 'HTG')}</span> },
-          { key: 'st', header: 'Statut', render: (t) => <BadgeStatut status={t.isBilled ? 'payée' : 'à_catégoriser'} /> },
+          { key: 'desc', header: prjDict.colDescription, render: (te) => <span className="text-xs">{te.description}</span> },
+          { key: 'hrs', header: prjDict.colHeures, align: 'right', render: (te) => <span className="font-mono text-xs font-bold">{t('projetsPage.heuresSuffixe', '', { h: te.hours })}</span> },
+          { key: 'val', header: prjDict.colValeurFacturable, align: 'right', render: (te) => <span className="text-xs">{formaterMontant(Math.round(te.hours * te.hourlyRateCents), baseCurrency)}</span> },
+          { key: 'st', header: prjDict.colStatut, render: (te) => <BadgeStatut status={te.isBilled ? 'payée' : 'à_catégoriser'} /> },
         ]}
       />
 
       {/* Tâches internes d'équipe */}
       <Carte
-        title="Tâches internes d'équipe"
-        subtitle="Suivi des échéances comptables, fiscales et relances commerciales"
+        title={prjDict.tachesTitre}
+        subtitle={prjDict.tachesSousTitre}
         action={
           <BoutonPrincipal onClick={() => definirModaleRapide('internal_task')}>
-            <Plus className="w-3.5 h-3.5" /> Nouvelle tâche
+            <Plus className="w-3.5 h-3.5" /> {prjDict.nouvelleTacheBtn}
           </BoutonPrincipal>
         }
       >
         {(company.internalTasks || []).length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-500">
-            Aucune tâche interne planifiée.
+            {prjDict.aucuneTache}
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            {(company.internalTasks || []).map((t) => (
-              <div key={t.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+            {(company.internalTasks || []).map((tk) => (
+              <div key={tk.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className={`font-semibold ${t.status === 'terminée' ? 'line-through text-slate-400' : ''}`}>
-                    {t.title}
+                  <div className={`font-semibold ${tk.status === 'terminée' ? 'line-through text-slate-400' : ''}`}>
+                    {tk.title}
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Responsable : {t.assigneeName} · Échéance : {formaterDateFr(t.dueDate)}
-                    {t.description ? ` · ${t.description}` : ''}
+                    {t('projetsPage.responsableEcheance', '', {
+                      nom: tk.assigneeName,
+                      date: formaterDateFr(tk.dueDate),
+                    })}
+                    {tk.description ? ` · ${tk.description}` : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <BadgeStatut status={t.priority} />
+                  <BadgeStatut status={tk.priority} />
                   <button
                     type="button"
-                    onClick={() => basculerStatutTacheInterne(t.id)}
+                    onClick={() => basculerStatutTacheInterne(tk.id)}
                     className="cursor-pointer"
-                    title="Cliquer pour changer le statut"
+                    title={prjDict.cliquerStatutTitre}
                   >
-                    <BadgeStatut status={t.status} />
+                    <BadgeStatut status={tk.status} />
                   </button>
                   <button
                     type="button"
-                    onClick={() => supprimerTacheInterne(t.id)}
+                    onClick={() => supprimerTacheInterne(tk.id)}
                     className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                    aria-label="Supprimer la tâche"
+                    aria-label={prjDict.supprimerTacheAria}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

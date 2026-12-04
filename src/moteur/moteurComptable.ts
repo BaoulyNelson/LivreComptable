@@ -4,7 +4,7 @@
 // Tous les états financiers sont calculés exclusivement à partir du grand livre.
 // ============================================================================
 
-import { REGLES_FISCALES_HT } from '../configuration/regles_fiscales_ht';
+import { obtenirPackPays } from '../configuration/packsPays';
 import type {
   BulletinPaie,
   CodeDevise,
@@ -29,7 +29,19 @@ import type {
   TypeSourceEcriture,
 } from '../types/comptabilite';
 import { EMPREINTE_GENESE, calculerSha256Hex, jsonCanonique } from '../utilitaires/hachage';
-import { convertirCentimesVersBase, joursEntre, pourcentageDeCentimes } from '../utilitaires/monnaie';
+import {
+  convertirCentimesVersBase,
+  depuisCentimes,
+  joursEntre,
+  obtenirContexteFormatageActif,
+  pourcentageDeCentimes,
+  versCentimes,
+} from '../utilitaires/monnaie';
+
+export function obtenirDeviseBaseDepuisComptes(accounts: CompteComptable[]): CodeDevise {
+  const ref = accounts.find((a) => a.code === '1200' || a.code === '4100' || a.code === '1110') || accounts[0];
+  return (ref?.currency || obtenirContexteFormatageActif().primaryCurrency || 'USD').toUpperCase();
+}
 
 let sequenceIdentifiant = 1;
 export function identifiantSuivantMoteur(prefixe = 'id'): string {
@@ -169,6 +181,7 @@ export function comptabiliserDocumentVente(parametres: {
   createdBy: string;
 }): EcritureComptable {
   const { doc, accounts, taxRates, products } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const taux = doc.exchangeRate || 1;
   const compteClients = trouverCompte(accounts, '1200', '1200'); // Clients
   const comptePort = trouverCompte(accounts, '4150', '4100'); // Port & frais facturés
@@ -192,7 +205,7 @@ export function comptabiliserDocumentVente(parametres: {
     creditCents: 0,
     currency: doc.currency,
     foreignAmountCents:
-      doc.currency !== 'HTG' ? doc.totalCents - (doc.withholdingCents || 0) : undefined,
+      doc.currency !== baseCurrency ? doc.totalCents - (doc.withholdingCents || 0) : undefined,
     exchangeRate: taux,
     contactId: doc.customerId,
     contactName: parametres.customerName,
@@ -272,7 +285,7 @@ export function comptabiliserDocumentVente(parametres: {
           description: `Coût des marchandises vendues — ${prod.name}`,
           debitCents: coutVentes,
           creditCents: 0,
-          currency: 'HTG',
+          currency: baseCurrency,
           costCenterId: ligne.costCenterId,
           projectId: ligne.projectId,
         });
@@ -284,7 +297,7 @@ export function comptabiliserDocumentVente(parametres: {
           description: `Sortie stock — ${prod.name}`,
           debitCents: 0,
           creditCents: coutVentes,
-          currency: 'HTG',
+          currency: baseCurrency,
         });
       }
     }
@@ -320,7 +333,7 @@ export function comptabiliserDocumentVente(parametres: {
       description: `Ajustement d'arrondi — ${doc.number}`,
       debitCents: ecartArrondi < 0 ? Math.abs(ecartArrondi) : 0,
       creditCents: ecartArrondi > 0 ? ecartArrondi : 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -361,6 +374,7 @@ export function comptabiliserEncaissementClient(parametres: {
   createdBy: string;
 }): EcritureComptable {
   const { payment, bankAccount, invoices, accounts } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const compteBanqueGl = trouverCompte(accounts, bankAccount.glAccountId, '1110');
   const compteClients = trouverCompte(accounts, '1200', '1200');
   const compteAcompteClient = trouverCompte(accounts, '2190', '2100');
@@ -378,7 +392,7 @@ export function comptabiliserEncaissementClient(parametres: {
       debitCents: tresorerieRecueBase,
       creditCents: 0,
       currency: payment.currency,
-      foreignAmountCents: payment.currency !== 'HTG' ? payment.amountCents : undefined,
+      foreignAmountCents: payment.currency !== baseCurrency ? payment.amountCents : undefined,
       exchangeRate: tauxPaiement,
       contactId: payment.customerId,
       contactName: parametres.customerName,
@@ -446,7 +460,7 @@ export function comptabiliserEncaissementClient(parametres: {
           description: `Gain de change réalisé — ${payment.number}`,
           debitCents: 0,
           creditCents: ecartChange,
-          currency: 'HTG',
+          currency: baseCurrency,
         });
       } else {
         const comptePerte = trouverCompte(accounts, '6810', '6800');
@@ -458,7 +472,7 @@ export function comptabiliserEncaissementClient(parametres: {
           description: `Perte de change réalisée — ${payment.number}`,
           debitCents: Math.abs(ecartChange),
           creditCents: 0,
-          currency: 'HTG',
+          currency: baseCurrency,
         });
       }
     }
@@ -490,6 +504,7 @@ export function comptabiliserDocumentAchat(parametres: {
   createdBy: string;
 }): EcritureComptable {
   const { doc, accounts, taxRates, bankAccount } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const taux = doc.exchangeRate || 1;
   const compteFournisseurs = trouverCompte(accounts, '2100', '2100');
   const lignes: LigneEcriture[] = [];
@@ -556,7 +571,7 @@ export function comptabiliserDocumentAchat(parametres: {
       description: `Ajustement d'arrondi — ${doc.number}`,
       debitCents: ecartArrondi > 0 ? ecartArrondi : 0,
       creditCents: ecartArrondi < 0 ? Math.abs(ecartArrondi) : 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -591,7 +606,7 @@ export function comptabiliserDocumentAchat(parametres: {
     creditCents: netAPayerBase,
     currency: doc.currency,
     foreignAmountCents:
-      doc.currency !== 'HTG' ? doc.totalCents - (doc.withholdingCents || 0) : undefined,
+      doc.currency !== baseCurrency ? doc.totalCents - (doc.withholdingCents || 0) : undefined,
     exchangeRate: taux,
     contactId: doc.vendorId,
     contactName: parametres.vendorName,
@@ -633,6 +648,7 @@ export function comptabiliserPaiementFournisseur(parametres: {
   createdBy: string;
 }): EcritureComptable {
   const { payment, bankAccount, bills, accounts } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const compteBanqueGl = trouverCompte(accounts, bankAccount.glAccountId, '1110');
   const compteFournisseurs = trouverCompte(accounts, '2100', '2100');
   const tauxPaiement = payment.exchangeRate || 1;
@@ -715,7 +731,7 @@ export function comptabiliserPaiementFournisseur(parametres: {
         description: `Gain de change fournisseur — ${payment.number}`,
         debitCents: 0,
         creditCents: ecartChange,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
     } else {
       const comptePerte = trouverCompte(accounts, '6810', '6800');
@@ -727,7 +743,7 @@ export function comptabiliserPaiementFournisseur(parametres: {
         description: `Perte de change fournisseur — ${payment.number}`,
         debitCents: Math.abs(ecartChange),
         creditCents: 0,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
     }
   }
@@ -759,6 +775,7 @@ export function comptabiliserVirementBancaire(parametres: {
   entryNumber: string;
   createdBy: string;
 }): EcritureComptable {
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(parametres.accounts);
   const compteOrigineGl = trouverCompte(parametres.accounts, parametres.fromAccount.glAccountId, '1110');
   const compteDestGl = trouverCompte(parametres.accounts, parametres.toAccount.glAccountId, '1120');
 
@@ -779,7 +796,7 @@ export function comptabiliserVirementBancaire(parametres: {
         description: `Entrée virement depuis ${parametres.fromAccount.name}`,
         debitCents: parametres.amountBaseCents,
         creditCents: 0,
-        currency: 'HTG',
+        currency: baseCurrency,
       },
       {
         id: identifiantSuivantMoteur('jl'),
@@ -789,7 +806,7 @@ export function comptabiliserVirementBancaire(parametres: {
         description: `Sortie virement vers ${parametres.toAccount.name}`,
         debitCents: 0,
         creditCents: parametres.amountBaseCents,
-        currency: 'HTG',
+        currency: baseCurrency,
       },
     ],
     sourceType: 'virement',
@@ -799,26 +816,37 @@ export function comptabiliserVirementBancaire(parametres: {
 }
 
 /**
- * Calcule l'IRI mensuel progressif à partir du référentiel centralisé `REGLES_FISCALES_HT`.
- * Paramètre indicatif : à valider avec votre comptable.
+ * Calcule l'impôt sur le revenu salarial mensuel progressif selon le pack pays configuré.
  */
-export function calculerIriMensuelCentimes(imposableMensuelCentimes: number): number {
-  const abattement = REGLES_FISCALES_HT.paie.abattementForfaitaireAnnuelCents.valeur || 0;
+export function calculerImpotRevenuMensuelSelonPack(
+  imposableMensuelCentimes: number,
+  packCode = 'HT_PCGH',
+  devise?: CodeDevise
+): number {
+  const pack = obtenirPackPays(packCode);
+  const regles = pack.payrollRules;
+  const dev = devise || pack.primaryCurrency;
+  const abattement = regles.annualAllowanceCents || 0;
   const annuelCentimes = Math.max(0, imposableMensuelCentimes * 12 - abattement);
-  const annuel = annuelCentimes / 100;
+  const annuel = depuisCentimes(annuelCentimes, dev);
   let impotAnnuel = 0;
 
-  for (const tranche of REGLES_FISCALES_HT.paie.baremeIriAnnuel.tranches) {
-    if (annuel <= tranche.minHtg) break;
-    const plafond = tranche.maxHtg === null ? annuel : Math.min(annuel, tranche.maxHtg);
-    const partImposable = Math.max(0, plafond - tranche.minHtg);
-    impotAnnuel += partImposable * (tranche.tauxPourcent / 100);
+  for (const tranche of regles.incomeTaxBrackets) {
+    if (annuel <= tranche.minAnnual) break;
+    const plafond = tranche.maxAnnual === null ? annuel : Math.min(annuel, tranche.maxAnnual);
+    const partImposable = Math.max(0, plafond - tranche.minAnnual);
+    impotAnnuel += partImposable * (tranche.ratePercent / 100);
   }
 
-  return Math.round((impotAnnuel / 12) * 100);
+  return Math.round(versCentimes(impotAnnuel / 12, dev));
 }
 
-/** Calcule un bulletin de paie complet (brut -> retenues -> net & coût employeur) selon REGLES_FISCALES_HT. */
+/** Alias conservé pour rétrocompatibilité (barème HT_PCGH par défaut). */
+export function calculerIriMensuelCentimes(imposableMensuelCentimes: number): number {
+  return calculerImpotRevenuMensuelSelonPack(imposableMensuelCentimes, 'HT_PCGH', 'HTG');
+}
+
+/** Calcule un bulletin de paie complet (brut -> retenues -> net & coût employeur) selon le pack pays actif. */
 export function calculerMontantsBulletinPaie(parametres: {
   payRunId: string;
   employeeId: string;
@@ -830,31 +858,35 @@ export function calculerMontantsBulletinPaie(parametres: {
   allowanceCents?: number;
   otherDeductionsCents?: number;
   status?: BulletinPaie['status'];
+  countryPackCode?: string;
+  baseCurrency?: CodeDevise;
 }): BulletinPaie {
+  const pack = obtenirPackPays(parametres.countryPackCode || 'HT_PCGH');
+  const regles = pack.payrollRules;
+  const dev = parametres.baseCurrency || pack.primaryCurrency;
+
   const heuresSup = parametres.overtimeCents || 0;
   const primes = parametres.bonusCents || 0;
   const indemnite = parametres.allowanceCents || 0;
   const autresRetenues = parametres.otherDeductionsCents || 0;
   const grossSalaryCents = parametres.baseSalaryCents + heuresSup + primes + indemnite;
 
-  const plafond = REGLES_FISCALES_HT.paie.plafondCotisationOnaCents.valeur;
-  const assietteOna =
+  const plafond = regles.employeeSocialCeilingCents;
+  const assietteSociale =
     plafond !== null ? Math.min(parametres.baseSalaryCents, plafond) : parametres.baseSalaryCents;
 
-  const onaEmployeeCents = pourcentageDeCentimes(
-    assietteOna,
-    REGLES_FISCALES_HT.paie.onaSalariePourcent.valeur
+  const onaEmployeeCents = pourcentageDeCentimes(assietteSociale, regles.employeeSocialRatePercent);
+  const iriTaxCents = calculerImpotRevenuMensuelSelonPack(
+    Math.max(0, grossSalaryCents - onaEmployeeCents),
+    pack.code,
+    dev
   );
-  const iriTaxCents = calculerIriMensuelCentimes(Math.max(0, grossSalaryCents - onaEmployeeCents));
   const netPayableCents = grossSalaryCents - onaEmployeeCents - iriTaxCents - autresRetenues;
 
-  const onaEmployerCents = pourcentageDeCentimes(
-    assietteOna,
-    REGLES_FISCALES_HT.paie.onaPatronalPourcent.valeur
-  );
+  const onaEmployerCents = pourcentageDeCentimes(assietteSociale, regles.employerPensionRatePercent);
   const ofatmaEmployerCents = pourcentageDeCentimes(
     parametres.baseSalaryCents,
-    REGLES_FISCALES_HT.paie.ofatmaPatronalIndicatifPourcent.valeur
+    regles.employerHealthAccidentRatePercent
   );
   const totalEmployerCostCents = grossSalaryCents + onaEmployerCents + ofatmaEmployerCents;
 
@@ -876,6 +908,10 @@ export function calculerMontantsBulletinPaie(parametres: {
     onaEmployerCents,
     ofatmaEmployerCents,
     totalEmployerCostCents,
+    employeeSocialLabel: regles.employeeSocialLabel,
+    incomeTaxLabel: regles.incomeTaxLabel,
+    employerPensionLabel: regles.employerPensionLabel,
+    employerHealthLabel: regles.employerHealthAccidentLabel,
     status: parametres.status || 'calculé',
   };
 }
@@ -888,8 +924,11 @@ export function comptabiliserCyclePaie(parametres: {
   periods: PeriodeFiscale[];
   entryNumber: string;
   createdBy: string;
+  countryPackCode?: string;
 }): EcritureComptable {
   const { payRun, accounts, bankAccount } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
+  const pack = obtenirPackPays(parametres.countryPackCode || 'HT_PCGH');
   const compteSalaires = trouverCompte(accounts, '6410', '6400');
   const compteChargesPat = trouverCompte(accounts, '6420', '6400');
   const compteNet = bankAccount
@@ -922,17 +961,17 @@ export function comptabiliserCyclePaie(parametres: {
       description: `Salaires bruts — ${payRun.periodLabel}`,
       debitCents: totalBrut,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     },
     {
       id: identifiantSuivantMoteur('jl'),
       accountId: compteChargesPat.id,
       accountCode: compteChargesPat.code,
       accountName: compteChargesPat.name,
-      description: `Cotisations patronales ONA/OFATMA — ${payRun.periodLabel}`,
+      description: `Cotisations patronales (${pack.payrollRules.employerPensionLabel}) — ${payRun.periodLabel}`,
       debitCents: totalChargesPatronales,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     },
     {
       id: identifiantSuivantMoteur('jl'),
@@ -944,27 +983,27 @@ export function comptabiliserCyclePaie(parametres: {
         : `Salaires nets à payer — ${payRun.periodLabel}`,
       debitCents: 0,
       creditCents: totalNet,
-      currency: 'HTG',
+      currency: baseCurrency,
     },
     {
       id: identifiantSuivantMoteur('jl'),
       accountId: compteIri.id,
       accountCode: compteIri.code,
       accountName: compteIri.name,
-      description: `Impôt sur le revenu (IRI) retenu — ${payRun.periodLabel}`,
+      description: `${pack.payrollRules.incomeTaxLabel} — ${payRun.periodLabel}`,
       debitCents: 0,
       creditCents: totalIri,
-      currency: 'HTG',
+      currency: baseCurrency,
     },
     {
       id: identifiantSuivantMoteur('jl'),
       accountId: compteOna.id,
       accountCode: compteOna.code,
       accountName: compteOna.name,
-      description: `Cotisations sociales ONA & OFATMA à verser — ${payRun.periodLabel}`,
+      description: `Cotisations sociales à verser — ${payRun.periodLabel}`,
       debitCents: 0,
       creditCents: totalCotisationsSociales,
-      currency: 'HTG',
+      currency: baseCurrency,
     },
   ];
 
@@ -992,6 +1031,7 @@ export function comptabiliserAmortissement(parametres: {
   entryNumber: string;
   createdBy: string;
 }): EcritureComptable {
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(parametres.accounts);
   const compteDotation = trouverCompte(parametres.accounts, parametres.asset.expenseDepAccountId, '6610');
   const compteAmortCumule = trouverCompte(
     parametres.accounts,
@@ -1014,7 +1054,7 @@ export function comptabiliserAmortissement(parametres: {
         description: `Dotation amortissement ${parametres.asset.name}`,
         debitCents: parametres.amountCents,
         creditCents: 0,
-        currency: 'HTG',
+        currency: baseCurrency,
       },
       {
         id: identifiantSuivantMoteur('jl'),
@@ -1024,7 +1064,7 @@ export function comptabiliserAmortissement(parametres: {
         description: `Amortissement cumulé ${parametres.asset.name}`,
         debitCents: 0,
         creditCents: parametres.amountCents,
-        currency: 'HTG',
+        currency: baseCurrency,
       },
     ],
     sourceType: 'amortissement',
@@ -1046,6 +1086,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
   createdBy: string;
 }): EcritureComptable {
   const { asset, disposalAmountCents, bankAccount, accounts } = parametres;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   if (asset.status === 'cédée') {
     throw new Error(`L'immobilisation ${asset.code} est déjà cédée.`);
   }
@@ -1072,7 +1113,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
       description: `Produit de cession ${asset.code} — ${asset.name}`,
       debitCents: disposalAmountCents,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -1085,7 +1126,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
       description: `Solde amortissements cumulés — ${asset.code}`,
       debitCents: asset.accumulatedDepCents,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -1098,7 +1139,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
       description: `Moins-value nette sur cession ${asset.code}`,
       debitCents: Math.abs(plusOuMoinsValueCentimes),
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -1110,7 +1151,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
     description: `Sortie d'actif brut — ${asset.name}`,
     debitCents: 0,
     creditCents: asset.acquisitionCostCents,
-    currency: 'HTG',
+    currency: baseCurrency,
   });
 
   if (plusOuMoinsValueCentimes > 0) {
@@ -1122,7 +1163,7 @@ export function comptabiliserCessionImmobilisation(parametres: {
       description: `Plus-value nette sur cession ${asset.code}`,
       debitCents: 0,
       creditCents: plusOuMoinsValueCentimes,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -1650,14 +1691,25 @@ export function calculerEcartChangeLatent(parametres: {
   salesDocuments: DocumentVente[];
   purchaseDocuments: DocumentAchat[];
   currentRates: Record<CodeDevise, number>;
+  baseCurrency?: CodeDevise;
 }): {
   receivablesUnrealizedCents: number;
   payablesUnrealizedCents: number;
   totalUnrealizedCents: number;
 } {
+  const ctxCurrency = obtenirContexteFormatageActif().primaryCurrency;
+  const tauxUnitaire = Object.entries(parametres.currentRates || {}).find(
+    ([, rate]) => rate === 1
+  )?.[0];
+  const baseDev = (
+    parametres.baseCurrency ||
+    (ctxCurrency && parametres.currentRates?.[ctxCurrency] === 1
+      ? ctxCurrency
+      : tauxUnitaire || ctxCurrency || 'USD')
+  ).toUpperCase();
   let receivablesUnrealizedCents = 0;
   for (const inv of parametres.salesDocuments) {
-    if (inv.type !== 'facture' || inv.currency === 'HTG') continue;
+    if (inv.type !== 'facture' || inv.currency.toUpperCase() === baseDev) continue;
     if (inv.status === 'payée' || inv.status === 'annulée' || inv.status === 'brouillon') continue;
     const ouvertDevise = Math.max(0, inv.totalCents - inv.paidCents);
     const comptabiliseBase = convertirCentimesVersBase(ouvertDevise, inv.exchangeRate);
@@ -1670,7 +1722,7 @@ export function calculerEcartChangeLatent(parametres: {
 
   let payablesUnrealizedCents = 0;
   for (const bill of parametres.purchaseDocuments) {
-    if (bill.type !== 'facture_fournisseur' || bill.currency === 'HTG') continue;
+    if (bill.type !== 'facture_fournisseur' || bill.currency.toUpperCase() === baseDev) continue;
     if (bill.status === 'payée' || bill.status === 'annulée' || bill.status === 'brouillon')
       continue;
     const ouvertDevise = Math.max(0, bill.totalCents - bill.paidCents);

@@ -13,8 +13,8 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             "--region",
-            default="HT",
-            help="Code pays ISO par défaut pour les numéros sans indicatif (défaut : HT).",
+            default="",
+            help="Code pays ISO optionnel pour les numéros sans indicatif (ex. HT, US, FR, CA).",
         )
         parser.add_argument(
             "--dry-run",
@@ -23,7 +23,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        region = str(options["region"]).upper()
+        region = (str(options["region"]) or "").strip().upper() or None
         dry_run = bool(options["dry_run"])
         migres = 0
         ignores = 0

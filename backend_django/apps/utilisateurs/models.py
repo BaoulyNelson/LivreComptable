@@ -56,6 +56,7 @@ class Utilisateur(AbstractUser):
     google_email = models.EmailField(blank=True, default="")
     password_updated_at = models.DateTimeField(null=True, blank=True)
     must_change_password = models.BooleanField(default=False)
+    preferred_language = models.CharField(max_length=8, blank=True, default="")
     last_active_company = models.ForeignKey(Entreprise, null=True, blank=True, on_delete=models.SET_NULL)
 
     USERNAME_FIELD = "email"

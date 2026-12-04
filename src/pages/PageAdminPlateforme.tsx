@@ -34,8 +34,14 @@ import {
   Modale,
   OngletsSegmentes,
 } from '../composants/interface/ComposantsCommuns';
+import {
+  libelleDeviseSelonLangue,
+  listerDevises,
+  obtenirDecimalesDevise,
+} from '../configuration/devises';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { formaterMontantAbonnement } from '../services/serviceAbonnement';
+import { utiliserTraduction } from '../traductions';
 import type {
   CodeDevise,
   EntrepriseResumePlateforme,
@@ -43,34 +49,11 @@ import type {
   UtilisateurResumePlateforme,
 } from '../types/comptabilite';
 import { estimerTailleDataUrlKo, preparerLogoDataUrl } from '../utilitaires/imageProfil';
-
-const COULEURS_MARQUE = [
-  { hex: '#059669', nom: 'Émeraude', pastille: 'bg-emerald-600' },
-  { hex: '#2563EB', nom: 'Cobalt', pastille: 'bg-blue-600' },
-  { hex: '#0F172A', nom: 'Ardoise', pastille: 'bg-slate-900' },
-  { hex: '#4F46E5', nom: 'Indigo', pastille: 'bg-indigo-600' },
-  { hex: '#D97706', nom: 'Ambre', pastille: 'bg-amber-600' },
-  { hex: '#E11D48', nom: 'Carmin', pastille: 'bg-rose-600' },
-];
-
-const LIBELLES_SECTEURS: Record<string, string> = {
-  commerce: 'Commerce',
-  services: 'Services',
-  ong: 'ONG / Assoc.',
-  ecole: 'Éducation',
-  construction: 'Construction',
-  restaurant: 'Restauration',
-};
+import { depuisCentimes, formaterDateLongue, versCentimes } from '../utilitaires/monnaie';
 
 function formaterDateCourte(iso?: string | null): string {
   if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formaterDateLongue(iso);
 }
 
 function EditeurPlanPlateforme({
@@ -80,8 +63,20 @@ function EditeurPlanPlateforme({
   plan: PlanAbonnement;
   onSave: (code: string, partiel: Partial<PlanAbonnement>) => Promise<{ ok: boolean; error?: string }>;
 }) {
-  const [monthlyUnits, setMonthlyUnits] = useState(String((plan.monthlyPriceCents || 0) / 100));
-  const [annualUnits, setAnnualUnits] = useState(String((plan.annualPriceCents || 0) / 100));
+  const { dict, t } = utiliserTraduction();
+  const ap = dict.adminPlateformePage;
+  const stepInput =
+    obtenirDecimalesDevise(plan.currency) === 0
+      ? '1'
+      : obtenirDecimalesDevise(plan.currency) === 3
+        ? '0.001'
+        : '0.01';
+  const [monthlyUnits, setMonthlyUnits] = useState(
+    String(depuisCentimes(plan.monthlyPriceCents || 0, plan.currency))
+  );
+  const [annualUnits, setAnnualUnits] = useState(
+    String(depuisCentimes(plan.annualPriceCents || 0, plan.currency))
+  );
   const [trialDays, setTrialDays] = useState(String(plan.trialDurationDays || 0));
   const [allowsMonthly, setAllowsMonthly] = useState(plan.allowsMonthly);
   const [allowsAnnual, setAllowsAnnual] = useState(plan.allowsAnnual);
@@ -90,8 +85,8 @@ function EditeurPlanPlateforme({
   const [enCours, setEnCours] = useState(false);
 
   useEffect(() => {
-    setMonthlyUnits(String((plan.monthlyPriceCents || 0) / 100));
-    setAnnualUnits(String((plan.annualPriceCents || 0) / 100));
+    setMonthlyUnits(String(depuisCentimes(plan.monthlyPriceCents || 0, plan.currency)));
+    setAnnualUnits(String(depuisCentimes(plan.annualPriceCents || 0, plan.currency)));
     setTrialDays(String(plan.trialDurationDays || 0));
     setAllowsMonthly(plan.allowsMonthly);
     setAllowsAnnual(plan.allowsAnnual);
@@ -103,8 +98,8 @@ function EditeurPlanPlateforme({
     e.preventDefault();
     setEnCours(true);
     await onSave(plan.code, {
-      monthlyPriceCents: Math.max(0, Math.round((parseFloat(monthlyUnits) || 0) * 100)),
-      annualPriceCents: Math.max(0, Math.round((parseFloat(annualUnits) || 0) * 100)),
+      monthlyPriceCents: versCentimes(Math.max(0, parseFloat(monthlyUnits) || 0), plan.currency),
+      annualPriceCents: versCentimes(Math.max(0, parseFloat(annualUnits) || 0), plan.currency),
       trialDurationDays: Math.max(0, parseInt(trialDays, 10) || 0),
       allowsMonthly,
       allowsAnnual,
@@ -129,12 +124,12 @@ function EditeurPlanPlateforme({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Tarif mensuel ({plan.currency})
+              {t(ap.tarifMensuel, { dev: plan.currency })}
             </label>
             <input
               type="number"
               min={0}
-              step="0.01"
+              step={stepInput}
               disabled={plan.isFree}
               value={monthlyUnits}
               onChange={(e) => setMonthlyUnits(e.target.value)}
@@ -142,19 +137,19 @@ function EditeurPlanPlateforme({
             />
             <span className="mt-1 block text-[11px] text-slate-400 font-mono tabular-nums">
               {formaterMontantAbonnement(
-                Math.max(0, Math.round((parseFloat(monthlyUnits) || 0) * 100)),
+                versCentimes(Math.max(0, parseFloat(monthlyUnits) || 0), plan.currency),
                 plan.currency
               )}
             </span>
           </div>
           <div>
             <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Tarif annuel ({plan.currency})
+              {t(ap.tarifAnnuel, { dev: plan.currency })}
             </label>
             <input
               type="number"
               min={0}
-              step="0.01"
+              step={stepInput}
               disabled={plan.isFree}
               value={annualUnits}
               onChange={(e) => setAnnualUnits(e.target.value)}
@@ -162,14 +157,14 @@ function EditeurPlanPlateforme({
             />
             <span className="mt-1 block text-[11px] text-slate-400 font-mono tabular-nums">
               {formaterMontantAbonnement(
-                Math.max(0, Math.round((parseFloat(annualUnits) || 0) * 100)),
+                versCentimes(Math.max(0, parseFloat(annualUnits) || 0), plan.currency),
                 plan.currency
               )}
             </span>
           </div>
           <div>
             <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Durée d'essai (jours)
+              {ap.dureeEssaiJours}
             </label>
             <input
               type="number"
@@ -190,7 +185,7 @@ function EditeurPlanPlateforme({
               onChange={(e) => setAllowsMonthly(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Facturation mensuelle</span>
+            <span>{ap.facturationMensuelle}</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -199,7 +194,7 @@ function EditeurPlanPlateforme({
               onChange={(e) => setAllowsAnnual(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Facturation annuelle</span>
+            <span>{ap.facturationAnnuelle}</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -208,7 +203,7 @@ function EditeurPlanPlateforme({
               onChange={(e) => setTrialEligible(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Essai gratuit éligible</span>
+            <span>{ap.essaiGratuitEligible}</span>
           </label>
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -217,13 +212,13 @@ function EditeurPlanPlateforme({
               onChange={(e) => setIsActive(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Forfait visible au catalogue</span>
+            <span>{ap.forfaitVisibleCatalogue}</span>
           </label>
         </div>
 
         <div className="flex justify-end">
           <BoutonPrincipal type="submit" disabled={enCours}>
-            {enCours ? 'Enregistrement…' : 'Enregistrer le forfait'}
+            {enCours ? ap.enregistrement : ap.enregistrerForfait}
           </BoutonPrincipal>
         </div>
       </form>
@@ -250,6 +245,18 @@ export function PageAdminPlateforme() {
     afficherNotification,
   } = utiliserMagasinApplication();
 
+  const { langue, dict, t } = utiliserTraduction();
+  const ap = dict.adminPlateformePage;
+  const cm = dict.couleursMarque;
+  const sc = dict.secteursCourt as Record<string, string>;
+  const couleursMarque = [
+    { hex: '#059669', nom: cm.emeraude, pastille: 'bg-emerald-600' },
+    { hex: '#2563EB', nom: cm.cobalt, pastille: 'bg-blue-600' },
+    { hex: '#0F172A', nom: cm.ardoise, pastille: 'bg-slate-900' },
+    { hex: '#4F46E5', nom: cm.indigo, pastille: 'bg-indigo-600' },
+    { hex: '#D97706', nom: cm.ambre, pastille: 'bg-amber-600' },
+    { hex: '#E11D48', nom: cm.carmin, pastille: 'bg-rose-600' },
+  ];
   const plateforme = platformAdminOverview?.platform || obtenirConfigPlateforme();
 
   const [onglet, setOnglet] = useState<'entreprises' | 'forfaits' | 'utilisateurs' | 'plateforme'>('entreprises');
@@ -342,21 +349,21 @@ export function PageAdminPlateforme() {
   if (!isSuperuser) {
     return (
       <div className="max-w-xl mx-auto py-12">
-        <Carte title="Accès réservé au superutilisateur plateforme">
+        <Carte title={ap.accesReserveTitre}>
           <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
             <div className="flex items-start gap-3">
               <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
               <p>
-                Cette console générale est exclusivement réservée aux comptes créés avec{' '}
+                {ap.accesReserveDesc1}{' '}
                 <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
                   createsuperuser
                 </code>
-                . Les administrateurs d'entreprise gèrent uniquement leurs propres dossiers.
+                {ap.accesReserveDesc2}
               </p>
             </div>
             <div className="flex justify-end">
               <BoutonSecondaire onClick={() => definirRoute('tableau-de-bord')}>
-                Retour au tableau de bord
+                {ap.retourTableauDeBord}
               </BoutonSecondaire>
             </div>
           </div>
@@ -416,8 +423,8 @@ export function PageAdminPlateforme() {
       mettreAJourConfigPlateforme({ logoDataUrl });
     } catch (err) {
       afficherNotification({
-        title: 'Logo refusé',
-        description: err instanceof Error ? err.message : 'Erreur lors du traitement du logo.',
+        title: ap.errLogoRefuseTitre,
+        description: err instanceof Error ? err.message : ap.errTraitementLogo,
         variant: 'erreur',
       });
     } finally {
@@ -430,21 +437,21 @@ export function PageAdminPlateforme() {
     e.preventDefault();
     if (!platformName.trim()) {
       afficherNotification({
-        title: 'Nom de plateforme requis',
+        title: ap.errNomRequisTitre,
         variant: 'erreur',
       });
       return;
     }
     mettreAJourConfigPlateforme({
       platformName: platformName.trim(),
-      tagline: tagline.trim() || "Comptabilité & gestion d'entreprise",
+      tagline: tagline.trim() || dict.parametresPage.sloganDefaut,
       description: description.trim(),
       accentColor,
-      supportEmail: supportEmail.trim() || 'contact@clairlivre.ht',
+      supportEmail: supportEmail.trim() || 'contact@clairlivre.com',
       supportPhone: supportPhone.trim(),
       cityCountry: cityCountry.trim(),
       defaultCurrency,
-      copyrightText: copyrightText.trim() || `© 2026 ${platformName.trim()}. Tous droits réservés.`,
+      copyrightText: copyrightText.trim() || t(dict.parametresPage.copyrightDefaut, { nom: platformName.trim() }),
       legalNotice: legalNotice.trim(),
       maintenanceNotice: maintenanceNotice.trim() || undefined,
       allowPublicSignup,
@@ -457,19 +464,19 @@ export function PageAdminPlateforme() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Administration générale de la plateforme"
-        subtitle="Supervision transversale des entreprises, abonnements, forfaits officiels, comptes utilisateurs et configuration Django."
+        title={ap.titre}
+        subtitle={ap.sousTitre}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {attachedCompaniesCount > 0 ? (
               <BoutonPrincipal onClick={() => definirRoute('tableau-de-bord')}>
                 <LayoutDashboard className="w-3.5 h-3.5" />
-                Mon espace comptable
+                {ap.monEspaceComptable}
               </BoutonPrincipal>
             ) : (
               <BoutonPrincipal onClick={() => definirModaleNouvelleEntrepriseOuverte(true)}>
                 <Plus className="w-3.5 h-3.5" />
-                Créer mon entreprise
+                {ap.creerMonEntreprise}
               </BoutonPrincipal>
             )}
             <BoutonSecondaire
@@ -477,7 +484,7 @@ export function PageAdminPlateforme() {
               disabled={platformAdminLoading}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${platformAdminLoading ? 'animate-spin' : ''}`} />
-              Actualiser
+              {ap.actualiser}
             </BoutonSecondaire>
           </div>
         }
@@ -486,15 +493,15 @@ export function PageAdminPlateforme() {
       {platformAdminLoading && !platformAdminOverview ? (
         <Carte>
           <div className="py-12 text-center text-sm text-slate-500">
-            Chargement de la supervision générale…
+            {ap.chargementSupervision}
           </div>
         </Carte>
       ) : !platformAdminOverview ? (
-        <Carte title="Données de supervision indisponibles">
+        <Carte title={ap.donneesIndisponiblesTitre}>
           <div className="flex items-center justify-between gap-4 text-sm text-slate-600 dark:text-slate-300">
-            <span>Impossible de charger l'aperçu général de la plateforme pour le moment.</span>
+            <span>{ap.donneesIndisponiblesDesc}</span>
             <BoutonPrincipal onClick={() => void chargerApercuPlateformeAdmin()}>
-              Réessayer
+              {ap.reessayer}
             </BoutonPrincipal>
           </div>
         </Carte>
@@ -503,26 +510,26 @@ export function PageAdminPlateforme() {
           {/* KPIs transversaux */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <CarteStatistique
-              label="Entreprises inscrites"
+              label={ap.kpiEntreprises}
               value={String(kpis?.totalCompanies ?? 0)}
-              meta={`${kpis?.freeCount ?? 0} gratuit · ${kpis?.expiredCount ?? 0} expiré ou annulé`}
+              meta={t(ap.kpiEntreprisesMeta, { free: kpis?.freeCount ?? 0, expired: kpis?.expiredCount ?? 0 })}
             />
             <CarteStatistique
-              label="Essais 30 jours en cours"
+              label={ap.kpiEssais}
               value={String(kpis?.trialsCount ?? 0)}
               tone={(kpis?.trialsCount ?? 0) > 0 ? 'warning' : 'neutral'}
-              meta="Périodes d'évaluation actives"
+              meta={ap.kpiEssaisMeta}
             />
             <CarteStatistique
-              label="Abonnements payants actifs"
+              label={ap.kpiPayants}
               value={String(kpis?.activePaidCount ?? 0)}
               tone="positive"
-              meta={`${kpis?.pendingPaymentsCount ?? 0} paiement(s) en attente`}
+              meta={t(ap.kpiPayantsMeta, { count: kpis?.pendingPaymentsCount ?? 0 })}
             />
             <CarteStatistique
-              label="Utilisateurs globaux actifs"
+              label={ap.kpiUtilisateurs}
               value={`${kpis?.activeUsers ?? 0} / ${kpis?.totalUsers ?? 0}`}
-              meta="Comptes plateforme et membres"
+              meta={ap.kpiUtilisateursMeta}
             />
           </div>
 
@@ -534,22 +541,22 @@ export function PageAdminPlateforme() {
             tabs={[
               {
                 id: 'entreprises',
-                label: 'Entreprises & abonnements',
+                label: ap.tabEntreprises,
                 count: platformAdminOverview.companies.length,
               },
               {
                 id: 'forfaits',
-                label: 'Forfaits & tarifs',
+                label: ap.tabForfaits,
                 count: plans.length,
               },
               {
                 id: 'utilisateurs',
-                label: 'Utilisateurs globaux',
+                label: ap.tabUtilisateurs,
                 count: platformAdminOverview.users.length,
               },
               {
                 id: 'plateforme',
-                label: 'Identité, logo & Django Admin',
+                label: ap.tabPlateforme,
               },
             ]}
           />
@@ -559,11 +566,7 @@ export function PageAdminPlateforme() {
             <div className="space-y-4">
               <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300">
                 <Lock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>
-                  Isolation comptable active : cette vue expose uniquement les métadonnées d'inscription et de
-                  facturation SaaS. Aucune écriture, facture ou transaction bancaire d'entreprise tierce n'est
-                  exposée ici.
-                </span>
+                <span>{ap.isolationNote}</span>
               </div>
 
               <Carte>
@@ -574,13 +577,13 @@ export function PageAdminPlateforme() {
                       type="text"
                       value={rechercheEntreprise}
                       onChange={(e) => setRechercheEntreprise(e.target.value)}
-                      placeholder="Rechercher par nom, ville, pays ou NIF…"
+                      placeholder={ap.rechercherEntreprisePlaceholder}
                       className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
                   <div className="flex items-center gap-2">
                     <label htmlFor="filtre-statut-sub" className="text-xs text-slate-500 whitespace-nowrap">
-                      Statut :
+                      {ap.statutFiltreLabel}
                     </label>
                     <select
                       id="filtre-statut-sub"
@@ -588,32 +591,32 @@ export function PageAdminPlateforme() {
                       onChange={(e) => setFiltreStatutSub(e.target.value)}
                       className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     >
-                      <option value="tous">Tous les statuts</option>
-                      <option value="essai">Essai gratuit</option>
-                      <option value="actif">Actif payant</option>
-                      <option value="gratuit">Gratuit</option>
-                      <option value="en_attente_paiement">En attente paiement</option>
-                      <option value="expire">Expiré</option>
-                      <option value="annule">Annulé</option>
+                      <option value="tous">{ap.statutTous}</option>
+                      <option value="essai">{ap.statutEssai}</option>
+                      <option value="actif">{ap.statutActifPayant}</option>
+                      <option value="gratuit">{ap.statutGratuit}</option>
+                      <option value="en_attente_paiement">{ap.statutAttentePaiement}</option>
+                      <option value="expire">{ap.statutExpire}</option>
+                      <option value="annule">{ap.statutAnnule}</option>
                     </select>
                   </div>
                 </div>
 
                 {entreprisesFiltrees.length === 0 ? (
                   <div className="py-10 text-center text-sm text-slate-500">
-                    Aucune entreprise ne correspond à ces critères.
+                    {ap.aucuneEntreprise}
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                          <th className="py-2.5 pr-4">Entreprise</th>
-                          <th className="py-2.5 px-3 text-right">Membres</th>
-                          <th className="py-2.5 px-3">Forfait</th>
-                          <th className="py-2.5 px-3">Statut</th>
-                          <th className="py-2.5 px-3">Échéance / Fin d'essai</th>
-                          <th className="py-2.5 pl-3 text-right">Action</th>
+                          <th className="py-2.5 pr-4">{ap.colEntreprise}</th>
+                          <th className="py-2.5 px-3 text-right">{ap.colMembres}</th>
+                          <th className="py-2.5 px-3">{ap.colForfait}</th>
+                          <th className="py-2.5 px-3">{ap.colStatut}</th>
+                          <th className="py-2.5 px-3">{ap.colEcheanceFinEssai}</th>
+                          <th className="py-2.5 pl-3 text-right">{ap.colAction}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -631,9 +634,9 @@ export function PageAdminPlateforme() {
                                   <span>{comp.name}</span>
                                 </div>
                                 <div className="mt-0.5 text-[11px] text-slate-500">
-                                  {LIBELLES_SECTEURS[comp.sector] || comp.sector} · {comp.city || '—'} ·{' '}
-                                  {comp.primaryCurrency}
-                                  {comp.nif ? ` · NIF ${comp.nif}` : ''}
+                                  {sc[comp.sector] || comp.sector} · {comp.city || '—'} ·{' '}
+                                  {comp.country || '—'} · {comp.primaryCurrency}
+                                  {comp.nif ? t(ap.idFiscalInline, { nif: comp.nif }) : ''}
                                 </div>
                               </td>
                               <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
@@ -645,7 +648,7 @@ export function PageAdminPlateforme() {
                                 </span>
                                 {sub?.billingCycle && sub.billingCycle !== 'aucun' && (
                                   <span className="block text-[11px] text-slate-400">
-                                    Cycle {sub.billingCycle}
+                                    {t(ap.cyclePrefix, { cycle: sub.billingCycle })}
                                   </span>
                                 )}
                               </td>
@@ -658,7 +661,7 @@ export function PageAdminPlateforme() {
                               <td className="py-3 pl-3 text-right">
                                 <BoutonSecondaire onClick={() => ouvrirModaleEntreprise(comp)}>
                                   <CreditCard className="w-3.5 h-3.5" />
-                                  Gérer
+                                  {ap.gererBtn}
                                 </BoutonSecondaire>
                               </td>
                             </tr>
@@ -695,13 +698,13 @@ export function PageAdminPlateforme() {
                     type="text"
                     value={rechercheUtilisateur}
                     onChange={(e) => setRechercheUtilisateur(e.target.value)}
-                    placeholder="Rechercher nom, courriel, identifiant, téléphone…"
+                    placeholder={ap.rechercherUserPlaceholder}
                     className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
                 <div className="flex items-center gap-2">
                   <label htmlFor="filtre-type-usr" className="text-xs text-slate-500 whitespace-nowrap">
-                    Filtre :
+                    {ap.filtreLabel}
                   </label>
                   <select
                     id="filtre-type-usr"
@@ -713,30 +716,30 @@ export function PageAdminPlateforme() {
                     }
                     className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
-                    <option value="tous">Tous les comptes</option>
-                    <option value="superusers">Superutilisateurs</option>
-                    <option value="staff">Accès staff Django</option>
-                    <option value="actifs">Actifs</option>
-                    <option value="inactifs">Désactivés</option>
+                    <option value="tous">{ap.filtreTousComptes}</option>
+                    <option value="superusers">{ap.filtreSuperusers}</option>
+                    <option value="staff">{ap.filtreStaff}</option>
+                    <option value="actifs">{ap.filtreActifs}</option>
+                    <option value="inactifs">{ap.filtreInactifs}</option>
                   </select>
                 </div>
               </div>
 
               {utilisateursFiltres.length === 0 ? (
                 <div className="py-10 text-center text-sm text-slate-500">
-                  Aucun utilisateur trouvé pour ce filtre.
+                  {ap.aucunUser}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        <th className="py-2.5 pr-4">Utilisateur</th>
-                        <th className="py-2.5 px-3">Téléphone</th>
-                        <th className="py-2.5 px-3">Dossiers &amp; rôles</th>
-                        <th className="py-2.5 px-3">Privilèges plateforme</th>
-                        <th className="py-2.5 px-3">Statut</th>
-                        <th className="py-2.5 pl-3 text-right">Actions</th>
+                        <th className="py-2.5 pr-4">{ap.colUtilisateur}</th>
+                        <th className="py-2.5 px-3">{ap.colTelephone}</th>
+                        <th className="py-2.5 px-3">{ap.colDossiersRoles}</th>
+                        <th className="py-2.5 px-3">{ap.colPrivileges}</th>
+                        <th className="py-2.5 px-3">{ap.colStatut}</th>
+                        <th className="py-2.5 pl-3 text-right">{ap.colActions}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -753,7 +756,7 @@ export function PageAdminPlateforme() {
                                 {u.fullName}
                                 {estSoi && (
                                   <span className="ml-2 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
-                                    (Vous)
+                                    {ap.vousBadge}
                                   </span>
                                 )}
                               </div>
@@ -767,7 +770,7 @@ export function PageAdminPlateforme() {
                                 <span>
                                   {u.phoneE164}
                                   <span className="block text-[10px] font-sans text-slate-400">
-                                    {u.phoneVerified ? 'Vérifié SMS' : 'Non vérifié'}
+                                    {u.phoneVerified ? ap.verifieSms : ap.nonVerifie}
                                   </span>
                                 </span>
                               ) : (
@@ -776,16 +779,16 @@ export function PageAdminPlateforme() {
                             </td>
                             <td className="py-3 px-3">
                               <div className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                {u.companiesCount} dossier(s)
+                                {t(ap.dossiersCount, { count: u.companiesCount })}
                               </div>
                               <div className="text-[11px] text-slate-500">{u.rolesSummary}</div>
                             </td>
                             <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                               {u.isSuperuser
-                                ? 'Superutilisateur plateforme'
+                                ? ap.privSuperuser
                                 : u.isStaff
-                                  ? 'Staff Django'
-                                  : 'Utilisateur standard'}
+                                  ? ap.privStaff
+                                  : ap.privStandard}
                             </td>
                             <td className="py-3 px-3">
                               <BadgeStatut status={u.isActive ? 'actif' : 'annule'} />
@@ -798,11 +801,11 @@ export function PageAdminPlateforme() {
                                 >
                                   {u.isActive ? (
                                     <>
-                                      <UserX className="w-3.5 h-3.5" /> Désactiver
+                                      <UserX className="w-3.5 h-3.5" /> {ap.desactiver}
                                     </>
                                   ) : (
                                     <>
-                                      <UserCheck className="w-3.5 h-3.5" /> Activer
+                                      <UserCheck className="w-3.5 h-3.5" /> {ap.activer}
                                     </>
                                   )}
                                 </BoutonSecondaire>
@@ -811,7 +814,7 @@ export function PageAdminPlateforme() {
                                   onClick={() => void basculerEtatUtilisateur(u, 'isStaff')}
                                 >
                                   <ShieldCheck className="w-3.5 h-3.5" />
-                                  {u.isStaff ? 'Retirer staff' : 'Donner staff'}
+                                  {u.isStaff ? ap.retirerStaff : ap.donnerStaff}
                                 </BoutonSecondaire>
                               </div>
                             </td>
@@ -830,8 +833,8 @@ export function PageAdminPlateforme() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-4 space-y-6">
                 <Carte
-                  title="Logo de la plateforme"
-                  subtitle="Synchronisé avec le site, le footer public et l'en-tête Django /admin/"
+                  title={ap.logoPlateformeTitre}
+                  subtitle={ap.logoPlateformeSousTitre}
                 >
                   <div className="space-y-4">
                     <div className="grid grid-cols-2 gap-3">
@@ -848,7 +851,7 @@ export function PageAdminPlateforme() {
                             {platformName || 'ClairLivre'}
                           </span>
                         )}
-                        <span className="mt-2 text-[10px] text-slate-400">Fond clair</span>
+                        <span className="mt-2 text-[10px] text-slate-400">{ap.fondClair}</span>
                       </div>
                       <div className="p-4 rounded-lg border border-slate-800 bg-slate-950 flex flex-col items-center justify-center min-h-[104px]">
                         {plateforme.logoDataUrl ? (
@@ -863,7 +866,7 @@ export function PageAdminPlateforme() {
                             {platformName || 'ClairLivre'}
                           </span>
                         )}
-                        <span className="mt-2 text-[10px] text-slate-500">Fond sombre</span>
+                        <span className="mt-2 text-[10px] text-slate-500">{ap.fondSombre}</span>
                       </div>
                     </div>
 
@@ -885,34 +888,34 @@ export function PageAdminPlateforme() {
                       >
                         <Upload className="w-3.5 h-3.5" />
                         {traitementLogo
-                          ? 'Traitement…'
+                          ? ap.traitement
                           : plateforme.logoDataUrl
-                            ? 'Remplacer le logo'
-                            : 'Importer un logo'}
+                            ? ap.remplacerLogo
+                            : ap.importerLogo}
                       </BoutonPrincipal>
                       {plateforme.logoDataUrl && (
                         <BoutonSecondaire
                           onClick={() => mettreAJourConfigPlateforme({ logoDataUrl: undefined })}
                         >
-                          <Trash2 className="w-3.5 h-3.5" /> Supprimer
+                          <Trash2 className="w-3.5 h-3.5" /> {ap.supprimer}
                         </BoutonSecondaire>
                       )}
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      PNG, SVG, JPG ou WebP
+                      PNG, SVG, JPG / WebP
                       {plateforme.logoDataUrl
-                        ? ` · ${estimerTailleDataUrlKo(plateforme.logoDataUrl)} Ko`
+                        ? ` · ${estimerTailleDataUrlKo(plateforme.logoDataUrl)} KB`
                         : ''}
                     </p>
 
                     <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
                         <Palette className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Couleur d'accentuation</span>
+                        <span>{ap.couleurAccent}</span>
                       </div>
                       <div className="grid grid-cols-3 gap-2">
-                        {COULEURS_MARQUE.map((c) => {
+                        {couleursMarque.map((c) => {
                           const active = accentColor === c.hex;
                           return (
                             <button
@@ -940,17 +943,16 @@ export function PageAdminPlateforme() {
                 </Carte>
 
                 <Carte
-                  title="Administration Django (/admin/)"
-                  subtitle="Accès direct aux modèles techniques MySQL/Django"
+                  title={ap.djangoAdminTitre}
+                  subtitle={ap.djangoAdminSousTitre}
                 >
                   <div className="space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                     <p>
-                      Les comptes staff et superutilisateurs créés via{' '}
+                      {ap.djangoAdminDesc1}{' '}
                       <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
                         createsuperuser
                       </code>{' '}
-                      ouvrent automatiquement une session Django synchronisée sur le même domaine afin d'éviter une
-                      double authentification sur{' '}
+                      {ap.djangoAdminDesc2}{' '}
                       <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
                         /admin/
                       </code>
@@ -963,7 +965,7 @@ export function PageAdminPlateforme() {
                       className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold whitespace-nowrap"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Ouvrir l'interface /admin/
+                      {ap.ouvrirAdminBtn}
                     </a>
                   </div>
                 </Carte>
@@ -971,14 +973,14 @@ export function PageAdminPlateforme() {
 
               <Carte
                 className="lg:col-span-8"
-                title="Configuration générale de la plateforme"
-                subtitle="Paramètres publics, support, inscriptions et bannière de maintenance"
+                title={ap.configGeneraleTitre}
+                subtitle={ap.configGeneraleSousTitre}
               >
                 <form onSubmit={sauvegarderPlateforme} className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="adm-cfg-nom" className="block font-semibold mb-1">
-                        Nom de la plateforme *
+                        {ap.nomPlateformeReq}
                       </label>
                       <input
                         id="adm-cfg-nom"
@@ -990,7 +992,7 @@ export function PageAdminPlateforme() {
                     </div>
                     <div>
                       <label htmlFor="adm-cfg-slogan" className="block font-semibold mb-1">
-                        Slogan / Sous-titre
+                        {ap.sloganLabel}
                       </label>
                       <input
                         id="adm-cfg-slogan"
@@ -1003,7 +1005,7 @@ export function PageAdminPlateforme() {
 
                   <div>
                     <label htmlFor="adm-cfg-desc" className="block font-semibold mb-1">
-                      Description publique
+                      {ap.descriptionPublique}
                     </label>
                     <textarea
                       id="adm-cfg-desc"
@@ -1017,7 +1019,7 @@ export function PageAdminPlateforme() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label htmlFor="adm-cfg-email" className="block font-semibold mb-1">
-                        Courriel support
+                        {ap.courrielSupport}
                       </label>
                       <input
                         id="adm-cfg-email"
@@ -1029,7 +1031,7 @@ export function PageAdminPlateforme() {
                     </div>
                     <div>
                       <label htmlFor="adm-cfg-tel" className="block font-semibold mb-1">
-                        Téléphone
+                        {ap.telephone}
                       </label>
                       <input
                         id="adm-cfg-tel"
@@ -1040,7 +1042,7 @@ export function PageAdminPlateforme() {
                     </div>
                     <div>
                       <label htmlFor="adm-cfg-ville" className="block font-semibold mb-1">
-                        Ville &amp; pays
+                        {ap.villePays}
                       </label>
                       <input
                         id="adm-cfg-ville"
@@ -1051,7 +1053,7 @@ export function PageAdminPlateforme() {
                     </div>
                     <div>
                       <label htmlFor="adm-cfg-devise" className="block font-semibold mb-1">
-                        Devise par défaut
+                        {ap.deviseDefaut}
                       </label>
                       <select
                         id="adm-cfg-devise"
@@ -1059,10 +1061,11 @@ export function PageAdminPlateforme() {
                         onChange={(e) => setDefaultCurrency(e.target.value as CodeDevise)}
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                       >
-                        <option value="HTG">HTG</option>
-                        <option value="USD">USD</option>
-                        <option value="EUR">EUR</option>
-                        <option value="CAD">CAD</option>
+                        {listerDevises().map((d) => (
+                          <option key={d.code} value={d.code}>
+                            {libelleDeviseSelonLangue(d.code, langue)}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -1070,7 +1073,7 @@ export function PageAdminPlateforme() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label htmlFor="adm-cfg-copy" className="block font-semibold mb-1">
-                        Copyright
+                        {ap.copyright}
                       </label>
                       <input
                         id="adm-cfg-copy"
@@ -1081,7 +1084,7 @@ export function PageAdminPlateforme() {
                     </div>
                     <div>
                       <label htmlFor="adm-cfg-legal" className="block font-semibold mb-1">
-                        Mention de conformité
+                        {ap.mentionConformite}
                       </label>
                       <input
                         id="adm-cfg-legal"
@@ -1094,13 +1097,13 @@ export function PageAdminPlateforme() {
 
                   <div>
                     <label htmlFor="adm-cfg-annonce" className="block font-semibold mb-1">
-                      Bannière d'information publique (optionnelle)
+                      {ap.banniereInfo}
                     </label>
                     <input
                       id="adm-cfg-annonce"
                       value={maintenanceNotice}
                       onChange={(e) => setMaintenanceNotice(e.target.value)}
-                      placeholder="Ex : Maintenance planifiée dimanche de 23h à 01h."
+                      placeholder={ap.bannierePlaceholder}
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
@@ -1114,20 +1117,20 @@ export function PageAdminPlateforme() {
                     />
                     <span>
                       <strong className="text-slate-800 dark:text-slate-200">
-                        Autoriser l'inscription publique « Créer un compte »
+                        {ap.autoriserSignupTitre}
                       </strong>
                       <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                        Si décoché, seuls les comptes existants et les invitations restent utilisables.
+                        {ap.autoriserSignupDesc}
                       </span>
                     </span>
                   </label>
 
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
                     <BoutonSecondaire onClick={reinitialiserConfigPlateforme}>
-                      <RotateCcw className="w-3.5 h-3.5" /> Rétablir par défaut
+                      <RotateCcw className="w-3.5 h-3.5" /> {ap.retablirDefaut}
                     </BoutonSecondaire>
                     <BoutonPrincipal type="submit">
-                      <Settings className="w-3.5 h-3.5" /> Enregistrer la plateforme
+                      <Settings className="w-3.5 h-3.5" /> {ap.enregistrerPlateforme}
                     </BoutonPrincipal>
                   </div>
                 </form>
@@ -1141,15 +1144,15 @@ export function PageAdminPlateforme() {
       <Modale
         open={Boolean(entrepriseEditee)}
         onClose={() => setEntrepriseEditee(null)}
-        title={entrepriseEditee ? `Abonnement · ${entrepriseEditee.name}` : 'Abonnement'}
-        subtitle="Ajustement administratif du forfait, du statut ou prolongation de la période d'essai."
+        title={entrepriseEditee ? t(ap.modaleSubTitreNom, { nom: entrepriseEditee.name }) : ap.modaleSubTitre}
+        subtitle={ap.modaleSubSousTitre}
         maxWidthClass="max-w-lg"
       >
         {entrepriseEditee && (
           <form onSubmit={sauvegarderAbonnementEntreprise} className="space-y-4 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold mb-1">Forfait</label>
+                <label className="block font-semibold mb-1">{ap.forfaitLabel}</label>
                 <select
                   value={planCodeModal}
                   onChange={(e) => setPlanCodeModal(e.target.value)}
@@ -1163,24 +1166,24 @@ export function PageAdminPlateforme() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold mb-1">Statut</label>
+                <label className="block font-semibold mb-1">{ap.statutLabel}</label>
                 <select
                   value={statutModal}
                   onChange={(e) => setStatutModal(e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="essai">Essai gratuit</option>
-                  <option value="actif">Actif payant</option>
-                  <option value="gratuit">Gratuit</option>
-                  <option value="expire">Expiré</option>
-                  <option value="annule">Annulé</option>
+                  <option value="essai">{ap.statutEssai}</option>
+                  <option value="actif">{ap.statutActifPayant}</option>
+                  <option value="gratuit">{ap.statutGratuit}</option>
+                  <option value="expire">{ap.statutExpire}</option>
+                  <option value="annule">{ap.statutAnnule}</option>
                 </select>
               </div>
             </div>
 
             <div>
               <label className="block font-semibold mb-1">
-                Prolonger l'essai (nombre de jours supplémentaires, optionnel)
+                {ap.prolongerEssaiLabel}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -1212,20 +1215,20 @@ export function PageAdminPlateforme() {
             </div>
 
             <div>
-              <label className="block font-semibold mb-1">Motif administratif (journalisé)</label>
+              <label className="block font-semibold mb-1">{ap.motifAdminLabel}</label>
               <input
                 type="text"
                 value={raisonModal}
                 onChange={(e) => setRaisonModal(e.target.value)}
-                placeholder="Ex : Geste commercial suite à démonstration"
+                placeholder={ap.motifAdminPlaceholder}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <BoutonSecondaire onClick={() => setEntrepriseEditee(null)}>Annuler</BoutonSecondaire>
+              <BoutonSecondaire onClick={() => setEntrepriseEditee(null)}>{ap.annuler}</BoutonSecondaire>
               <BoutonPrincipal type="submit" disabled={savingEntreprise}>
-                {savingEntreprise ? 'Enregistrement…' : 'Appliquer'}
+                {savingEntreprise ? ap.enregistrement : ap.appliquer}
               </BoutonPrincipal>
             </div>
           </form>

@@ -12,6 +12,7 @@ import type {
   ChequeEmis,
   CodeDevise,
   CodeJournal,
+  CodeLangue,
   CommentaireComptable,
   CompteBancaire,
   CompteComptable,
@@ -27,6 +28,7 @@ import type {
   EncaissementClient,
   Entrepot,
   Etablissement,
+  FormatDatePreference,
   Fournisseur,
   FrequenceFacturation,
   Immobilisation,
@@ -149,6 +151,7 @@ export interface EtatMagasinApplication {
   definirModaleRapide: (modale: TypeModaleRapide) => void;
   definirJetonFacturePublique: (jeton: string | null) => void;
   definirCompteDetailId: (compteId: string | null) => void;
+  definirLangueInterface: (langue: CodeLangue) => void;
   definirRoleUtilisateurActuel: (role: TypeRole, nom?: string) => void;
   changerUtilisateurConnecte: (utilisateurId: string) => void;
   definirModaleDeconnexionOuverte: (ouverte: boolean) => void;
@@ -213,9 +216,19 @@ export interface EtatMagasinApplication {
     companyName: string;
     sector: ParametresEntreprise['sector'];
     country: string;
+    companyCountryCode?: string;
     city: string;
     primaryCurrency: CodeDevise;
     nif?: string;
+    taxIdLabel?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
     fiscalYearStartMonth?: number;
     planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
     planCode?: string;
@@ -245,9 +258,19 @@ export interface EtatMagasinApplication {
     companyName?: string;
     sector?: ParametresEntreprise['sector'];
     country?: string;
+    companyCountryCode?: string;
     city?: string;
     primaryCurrency?: CodeDevise;
     nif?: string;
+    taxIdLabel?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
     fiscalYearStartMonth?: number;
     planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
     planCode?: string;
@@ -382,6 +405,18 @@ export interface EtatMagasinApplication {
     city: string;
     primaryCurrency: CodeDevise;
     nif: string;
+    country?: string;
+    countryCode?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    taxIdLabel?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
+    fiscalYearStartMonth?: number;
   }) => Promise<{ ok: boolean; error?: string }>;
   mettreAJourParametresEntreprise: (partiel: Partial<ParametresEntreprise>) => void;
   mettreAJourConfigPlateforme: (partiel: Partial<ConfigPlateforme>) => void;
@@ -638,6 +673,7 @@ export interface EtatMagasinApplication {
         | 'planTier'
         | 'authProvider'
         | 'googleEmail'
+        | 'preferredLanguage'
       >
     >
   ) => void;

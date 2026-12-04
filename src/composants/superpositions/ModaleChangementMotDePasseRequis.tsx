@@ -7,12 +7,14 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, LogOut, ShieldAlert } from 'lucide-react';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
+import { utiliserTraduction } from '../../traductions';
 import { evaluerRobustesseMotDePasse } from '../../utilitaires/validationMotDePasse';
 import { ChampMotDePasse } from '../interface/ChampMotDePasse';
 import { BoutonPrincipal } from '../interface/ComposantsCommuns';
 import { IndicateurRobustesseMotDePasse } from '../interface/IndicateurRobustesseMotDePasse';
 
 export function ModaleChangementMotDePasseRequis() {
+  const { dict } = utiliserTraduction();
   const {
     workspace,
     isAuthenticated,
@@ -61,19 +63,19 @@ export function ModaleChangementMotDePasseRequis() {
     setErreur(null);
 
     if (aMotDePasseActuel && !motDePasseActuel) {
-      setErreur('Saisissez votre mot de passe temporaire actuel.');
+      setErreur(dict.mdpRequis.errActuelRequis);
       return;
     }
     if (!evalMdp.valide) {
-      setErreur(evalMdp.erreurs[0] || 'Votre nouveau mot de passe est insuffisamment robuste.');
+      setErreur(evalMdp.erreurs[0] || dict.mdpRequis.errFaible);
       return;
     }
     if (nouveauMotDePasse !== confirmation) {
-      setErreur('Les deux nouveaux mots de passe ne correspondent pas.');
+      setErreur(dict.mdpRequis.errConfirmation);
       return;
     }
     if (aMotDePasseActuel && motDePasseActuel === nouveauMotDePasse) {
-      setErreur('Choisissez un nouveau mot de passe différent du mot de passe temporaire.');
+      setErreur(dict.mdpRequis.errIdentique);
       return;
     }
 
@@ -85,7 +87,7 @@ export function ModaleChangementMotDePasseRequis() {
         revokeOtherSessions: true,
       });
       if (!res.ok) {
-        setErreur(res.error || 'Impossible de mettre à jour votre mot de passe.');
+        setErreur(res.error || dict.mdpRequis.errMaj);
       }
     } finally {
       setEnvoiEnCours(false);
@@ -109,12 +111,12 @@ export function ModaleChangementMotDePasseRequis() {
               id="titre-mdp-requis"
               className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100"
             >
-              Changement de mot de passe requis
+              {dict.mdpRequis.titre}
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Un administrateur a défini un mot de passe temporaire pour votre compte
-              {compte?.email ? ` (${compte.email})` : ''}. Définissez un mot de passe personnel robuste avant
-              d'accéder à l'application.
+              {dict.mdpRequis.descDebut}
+              {compte?.email ? ` (${compte.email})` : ''}
+              {dict.mdpRequis.descFin}
             </p>
           </div>
         </div>
@@ -123,7 +125,7 @@ export function ModaleChangementMotDePasseRequis() {
           {aMotDePasseActuel && (
             <div>
               <label htmlFor="req-mdp-actuel" className="block text-xs font-semibold mb-1">
-                Mot de passe temporaire actuel *
+                {dict.mdpRequis.actuelLabel}
               </label>
               <ChampMotDePasse
                 id="req-mdp-actuel"
@@ -139,7 +141,7 @@ export function ModaleChangementMotDePasseRequis() {
 
           <div>
             <label htmlFor="req-mdp-nouveau" className="block text-xs font-semibold mb-1">
-              Nouveau mot de passe personnel (8+ caractères) *
+              {dict.mdpRequis.nouveauLabel}
             </label>
             <ChampMotDePasse
               id="req-mdp-nouveau"
@@ -154,7 +156,7 @@ export function ModaleChangementMotDePasseRequis() {
 
           <div>
             <label htmlFor="req-mdp-confirm" className="block text-xs font-semibold mb-1">
-              Confirmer le nouveau mot de passe *
+              {dict.mdpRequis.confirmerLabel}
             </label>
             <ChampMotDePasse
               id="req-mdp-confirm"
@@ -187,11 +189,11 @@ export function ModaleChangementMotDePasseRequis() {
               onClick={() => void seDeconnecter()}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" /> Se déconnecter
+              <LogOut className="w-3.5 h-3.5" /> {dict.mdpRequis.seDeconnecter}
             </button>
             <BoutonPrincipal type="submit" disabled={envoiEnCours || !evalMdp.valide}>
               <KeyRound className="w-4 h-4" />
-              {envoiEnCours ? 'Enregistrement…' : 'Enregistrer et continuer'}
+              {envoiEnCours ? dict.mdpRequis.enregistrement : dict.mdpRequis.enregistrerContinuer}
             </BoutonPrincipal>
           </div>
         </form>

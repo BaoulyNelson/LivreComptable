@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.noyau.models import EspaceSnapshot
+from apps.noyau.utils_timezone import normaliser_langue
 from .fournisseurs_sms import obtenir_fournisseur_sms
 from .models import DefiReinitialisationMotDePasse, Utilisateur
 from .services_otp import (
@@ -20,7 +21,7 @@ from .services_otp import (
     verifier_empreinte_otp,
     verifier_limite,
 )
-from .services_telephone import masquer_telephone
+from .services_telephone import extraire_region_e164, masquer_telephone
 
 logger = logging.getLogger("clairlivre.auth")
 
@@ -45,14 +46,58 @@ def valider_robustesse_mot_de_passe(password: str, utilisateur: Utilisateur | No
         return list(exc.messages)
 
 
-def envoyer_email_reinitialisation(destinataire: str, full_name: str, code_clair: str, ttl_minutes: int) -> None:
-    sujet = "ClairLivre — Code de réinitialisation de votre mot de passe"
-    corps = (
-        f"Bonjour {full_name or destinataire},\n\n"
-        f"Votre code de réinitialisation de mot de passe ClairLivre est : {code_clair}\n"
-        f"Ce code est valable pendant {ttl_minutes} minute(s) et ne peut être utilisé qu'une seule fois.\n\n"
-        "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message et vérifiez la sécurité de votre compte."
-    )
+def _formater_sms_reinitialisation(code_clair: str, ttl_min: int, language: str = "fr") -> str:
+    lang = normaliser_langue(language)
+    if lang == "en":
+        return f"ClairLivre: your password reset code is {code_clair}. Valid for {ttl_min} min."
+    if lang == "ht":
+        return f"ClairLivre: kòd pou chanje modpas ou se {code_clair}. Valab pou {ttl_min} min."
+    if lang == "es":
+        return f"ClairLivre: su código para restablecer la contraseña es {code_clair}. Válido por {ttl_min} min."
+    return f"ClairLivre : votre code de réinitialisation est {code_clair}. Valable {ttl_min} min."
+
+
+def envoyer_email_reinitialisation(
+    destinataire: str,
+    full_name: str,
+    code_clair: str,
+    ttl_minutes: int,
+    language: str = "fr",
+) -> None:
+    lang = normaliser_langue(language)
+    nom = full_name or destinataire
+    if lang == "en":
+        sujet = "ClairLivre — Your password reset code"
+        corps = (
+            f"Hello {nom},\n\n"
+            f"Your ClairLivre password reset code is: {code_clair}\n"
+            f"This code expires in {ttl_minutes} minute(s) and can only be used once.\n\n"
+            "If you did not request this reset, please ignore this email and review your account security."
+        )
+    elif lang == "ht":
+        sujet = "ClairLivre — Kòd pou reyinisyalize modpas ou"
+        corps = (
+            f"Bonjou {nom},\n\n"
+            f"Kòd reyinisyalizasyon modpas ClairLivre ou se : {code_clair}\n"
+            f"Kòd sa a valab pou {ttl_minutes} minit epi li ka itilize yon sèl fwa.\n\n"
+            "Si ou pa t mande sa, inyore mesaj sa a epi verifye sekirite kont ou."
+        )
+    elif lang == "es":
+        sujet = "ClairLivre — Código para restablecer su contraseña"
+        corps = (
+            f"Hola {nom},\n\n"
+            f"Su código de restablecimiento de contraseña de ClairLivre es: {code_clair}\n"
+            f"Este código es válido durante {ttl_minutes} minuto(s) y solo se puede usar una vez.\n\n"
+            "Si no solicitó este cambio, ignore este mensaje y revise la seguridad de su cuenta."
+        )
+    else:
+        sujet = "ClairLivre — Code de réinitialisation de votre mot de passe"
+        corps = (
+            f"Bonjour {nom},\n\n"
+            f"Votre code de réinitialisation de mot de passe ClairLivre est : {code_clair}\n"
+            f"Ce code est valable pendant {ttl_minutes} minute(s) et ne peut être utilisé qu'une seule fois.\n\n"
+            "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message et vérifiez la sécurité de votre compte."
+        )
     if settings.DEBUG and not getattr(settings, "EMAIL_HOST", ""):
         logger.info("[RESET-EMAIL-DEV %s] Code=%s (valable %s min)", destinataire, code_clair, ttl_minutes)
     send_mail(
@@ -69,6 +114,7 @@ def creer_et_envoyer_defi_reinitialisation(
     utilisateur: Utilisateur,
     channel: str,
     request_ip: str,
+    language: str = "fr",
 ) -> DefiReinitialisationMotDePasse:
     ttl = int(getattr(settings, "PASSWORD_RESET_TTL_SECONDS", 900))
     max_attempts = int(getattr(settings, "OTP_MAX_ATTEMPTS", 5))
@@ -81,7 +127,8 @@ def creer_et_envoyer_defi_reinitialisation(
     if canal_final == "sms" and utilisateur.phone_verified and utilisateur.phone_e164:
         dest_masquee = masquer_telephone(utilisateur.phone_e164)
         canal_modele = DefiReinitialisationMotDePasse.Canal.SMS
-        fournisseur_sms = obtenir_fournisseur_sms()
+        country_code = extraire_region_e164(utilisateur.phone_e164)
+        fournisseur_sms = obtenir_fournisseur_sms(country_code=country_code)
     else:
         canal_modele = DefiReinitialisationMotDePasse.Canal.EMAIL
         dest_masquee = masquer_email(utilisateur.email)
@@ -118,10 +165,16 @@ def creer_et_envoyer_defi_reinitialisation(
         if fournisseur_sms is not None and utilisateur.phone_e164:
             fournisseur_sms.envoyer_sms(
                 utilisateur.phone_e164,
-                f"ClairLivre : votre code de réinitialisation est {code_clair}. Valable {ttl_min} min.",
+                _formater_sms_reinitialisation(code_clair, ttl_min, language=language),
             )
         else:
-            envoyer_email_reinitialisation(utilisateur.email, utilisateur.full_name, code_clair, ttl_min)
+            envoyer_email_reinitialisation(
+                utilisateur.email,
+                utilisateur.full_name,
+                code_clair,
+                ttl_min,
+                language=language,
+            )
     except Exception:
         defi.invalidated_at = timezone.now()
         defi.save(update_fields=["invalidated_at"])

@@ -4,6 +4,7 @@
 // sans stockage localStorage.
 // ============================================================================
 
+import { resoudrePackPaysPourPays } from '../configuration/packsPays';
 import { construireEntrepriseDemoPrincipale } from '../donnees/donneesDemo';
 import { creerEntrepriseDepuisModele } from '../donnees/modelesSectoriels';
 import { construirePlanComptableParDefaut } from '../donnees/planComptableEtTaxes';
@@ -24,12 +25,15 @@ export const CONFIG_PLATEFORME_DEFAUT: ConfigPlateforme = {
   platformName: 'ClairLivre',
   tagline: "Comptabilité & gestion d'entreprise",
   description:
-    'Plateforme complète de comptabilité en partie double, facturation multi-devises, rapprochement bancaire, stocks et paie locale pour PME.',
+    'Plateforme SaaS multi-devises et multi-pays de comptabilité en partie double, facturation, rapprochement bancaire, stocks et paie pour PME.',
   accentColor: '#059669',
-  supportEmail: 'contact@clairlivre.ht',
-  supportPhone: '+509 2811-4000',
-  cityCountry: 'Port-au-Prince, Haïti',
-  defaultCurrency: 'HTG',
+  supportEmail: 'contact@clairlivre.com',
+  supportPhone: '',
+  cityCountry: 'International',
+  defaultCurrency: 'USD',
+  defaultCountryCode: '',
+  defaultLanguage: 'fr',
+  defaultTimezone: 'UTC',
   copyrightText: '© 2026 ClairLivre. Tous droits réservés.',
   legalNotice: 'Base de données API sécurisée · Empreintes SHA-256',
   allowPublicSignup: true,
@@ -94,6 +98,9 @@ export function creerEspaceInitial(): InstantaneEspace {
     id: 'comp_kreyol_btp',
     name: 'Atelier Kreyòl Construction S.A.',
     sector: 'construction',
+    country: 'Haïti',
+    countryCode: 'HT',
+    countryPackCode: 'HT_PCGH',
     city: 'Cap-Haïtien',
     primaryCurrency: 'HTG',
     nif: '007-921-114-5',
@@ -116,6 +123,7 @@ export function creerEspaceInitial(): InstantaneEspace {
 /**
  * Migre un espace de travail d'une version de schéma antérieure (v1 / v2 -> v3).
  * - Complète le plan comptable (2180, 4280, 4820, 4860, 4870, 6185, 6820, 7180).
+ * - Renseigne les métadonnées régionales/pack manquantes avec rétrocompatibilité.
  * - Scelle les écritures et la piste d'audit si les empreintes SHA-256 sont absentes.
  * - Initialise les collections avancées sans altérer les données existantes.
  */
@@ -124,7 +132,6 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
   migratedFrom: number | null;
 } {
   const versionSource = brut.schemaVersion ?? brut.version ?? 1;
-  const comptesParDefaut = construirePlanComptableParDefaut();
   const codesRequis = ['2180', '4280', '4820', '4860', '4870', '6185', '6820', '7180'];
 
   const plansCatalogue =
@@ -132,7 +139,20 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
 
   const entreprisesMigrees: Record<string, DossierEntreprise> = {};
   for (const [compId, comp] of Object.entries(brut.companies)) {
+    const devBase = (comp.settings?.primaryCurrency || 'USD').toUpperCase();
+    const packResolu = resoudrePackPaysPourPays(
+      comp.settings?.countryPackCode ||
+        comp.settings?.countryCode ||
+        comp.settings?.country ||
+        (devBase === 'HTG' ? 'HT_PCGH' : devBase === 'XOF' || devBase === 'XAF' ? 'OHADA_SYSCOHADA' : devBase === 'DOP' ? 'DO_NIIF' : '')
+    );
+
     const accounts = [...(comp.accounts || [])];
+    const comptesParDefaut = construirePlanComptableParDefaut({
+      primaryCurrency: devBase,
+      secondaryCurrency: comp.settings?.secondaryCurrencies?.[0] || packResolu.secondaryCurrencies[0] || 'USD',
+      packCode: comp.settings?.countryPackCode || packResolu.code,
+    });
     for (const code of codesRequis) {
       const compteDefaut = comptesParDefaut.find((a) => a.code === code);
       if (compteDefaut && !accounts.some((a) => a.code === code)) {
@@ -163,8 +183,23 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
     const subscription: AbonnementEntreprise =
       comp.subscription || construireAbonnementLegacyDepuisDossier(comp, plansCatalogue);
 
+    const settingsComplets = {
+      ...comp.settings,
+      countryCode: comp.settings.countryCode || packResolu.countryCode,
+      locale: comp.settings.locale || packResolu.defaultLocale,
+      language: comp.settings.language || packResolu.defaultLanguage,
+      timezone: comp.settings.timezone || packResolu.defaultTimezone,
+      dateFormat: comp.settings.dateFormat || packResolu.dateFormat,
+      countryPackCode: comp.settings.countryPackCode || packResolu.code,
+      accountingStandard: comp.settings.accountingStandard || packResolu.accountingStandard,
+      taxIdLabel: comp.settings.taxIdLabel || packResolu.taxIdLabel,
+      indirectTaxLabel: comp.settings.indirectTaxLabel || packResolu.indirectTaxName,
+      taxAuthorityName: comp.settings.taxAuthorityName || packResolu.taxAuthorityName,
+    };
+
     entreprisesMigrees[compId] = {
       ...comp,
+      settings: settingsComplets,
       subscription,
       payments: comp.payments || [],
       subscriptionHistory: comp.subscriptionHistory || [],
@@ -176,7 +211,7 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
           id: `loc_${compId}_1`,
           code: 'SUC-01',
           name: 'Siège Principal',
-          city: comp.settings.city || 'Port-au-Prince',
+          city: comp.settings.city || '',
           isDefault: true,
           isActive: true,
         },
@@ -186,7 +221,7 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
           id: `wh_${compId}_1`,
           code: 'ENT-01',
           name: 'Entrepôt Principal',
-          city: comp.settings.city || 'Port-au-Prince',
+          city: comp.settings.city || '',
           isDefault: true,
           isActive: true,
         },

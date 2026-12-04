@@ -4,7 +4,9 @@
 // restent stables afin de préserver la rétrocompatibilité des sauvegardes.
 // ============================================================================
 
-export type CodeDevise = 'HTG' | 'USD' | 'EUR' | 'CAD';
+export type CodeDevise = string;
+export type CodeLangue = 'fr' | 'en' | 'ht' | 'es';
+export type FormatDatePreference = 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'YYYY-MM-DD';
 
 export type TypeCompte =
   | 'actif_courant'
@@ -75,7 +77,7 @@ export interface LigneEcriture {
   accountCode: string;
   accountName: string;
   description: string;
-  debitCents: number; // Montant exact en centimes dans la devise de base (HTG)
+  debitCents: number; // Montant exact en unité mineure dans la devise de base de l'entreprise
   creditCents: number;
   currency: CodeDevise;
   foreignAmountCents?: number;
@@ -126,7 +128,7 @@ export interface TauxTaxe {
   name: string;
   ratePercent: number; // ex: 10 pour 10 %
   scope: 'ventes' | 'achats' | 'les_deux';
-  category: 'tca' | 'retenue_source' | 'acompte' | 'exonere';
+  category: 'tva' | 'tca' | 'taxe_vente' | 'retenue_source' | 'acompte' | 'exonere';
   isCompound: boolean;
   isWithholding: boolean; // Retenue à la source (diminue le net à encaisser/payer)
   collectedAccountId: string;
@@ -499,13 +501,17 @@ export interface BulletinPaie {
   bonusCents: number;
   allowanceCents: number;
   grossSalaryCents: number;
-  onaEmployeeCents: number; // 6 % ONA salarié (Haïti)
-  iriTaxCents: number; // Impôt sur le Revenu Individuel progressif
+  onaEmployeeCents: number; // Cotisation sociale salariale (ex: ONA en Haïti)
+  iriTaxCents: number; // Impôt sur le revenu retenu à la source (ex: IRI / PAS)
   otherDeductionsCents: number;
   netPayableCents: number;
-  onaEmployerCents: number; // 6 % ONA patronal
-  ofatmaEmployerCents: number; // 2 % OFATMA patronal
+  onaEmployerCents: number; // Cotisation patronale retraite / sécurité sociale
+  ofatmaEmployerCents: number; // Cotisation patronale santé / accidents du travail
   totalEmployerCostCents: number;
+  employeeSocialLabel?: string;
+  incomeTaxLabel?: string;
+  employerPensionLabel?: string;
+  employerHealthLabel?: string;
   status: 'calculé' | 'payé';
 }
 
@@ -842,6 +848,7 @@ export interface CompteUtilisateur {
   hasUsablePassword?: boolean;
   passwordUpdatedAt?: string;
   mustChangePassword?: boolean;
+  preferredLanguage?: CodeLangue;
   isSuperuser?: boolean;
   isStaff?: boolean;
 }
@@ -900,7 +907,7 @@ export interface CommentaireComptable {
 
 export interface TauxChange {
   currency: CodeDevise;
-  rateToBase: number; // 1 unité de devise -> X HTG
+  rateToBase: number; // 1 unité de devise -> X unités de la devise de base
   updatedAt: string;
 }
 
@@ -914,6 +921,10 @@ export interface ConfigPlateforme {
   supportPhone: string;
   cityCountry: string;
   defaultCurrency: CodeDevise;
+  defaultCountryCode?: string;
+  defaultLocale?: string;
+  defaultTimezone?: string;
+  defaultLanguage?: CodeLangue;
   copyrightText: string;
   legalNotice: string;
   allowPublicSignup: boolean;
@@ -924,16 +935,26 @@ export interface ParametresEntreprise {
   id: string;
   name: string;
   sector: 'commerce' | 'services' | 'ong' | 'ecole' | 'construction' | 'restaurant';
+  countryCode?: string; // Code ISO 3166-1 alpha-2 (ex: HT, FR, US, CA, SN, DO)
   country: string;
   city: string;
   address: string;
   phone: string;
   email: string;
   nif: string;
+  taxIdLabel?: string; // Ex: NIF, SIRET, EIN, NINEA, RNC
   registreCommerce: string;
   primaryCurrency: CodeDevise;
   secondaryCurrencies: CodeDevise[];
-  fiscalYearStartMonth: number; // 10 = Octobre
+  locale?: string; // Ex: fr-HT, fr-FR, en-US, es-DO
+  language?: CodeLangue;
+  timezone?: string; // Ex: America/Port-au-Prince, Europe/Paris, America/New_York
+  dateFormat?: FormatDatePreference;
+  countryPackCode?: string; // Ex: HT_PCGH, FR_PCG, OHADA_SYSCOHADA, US_GAAP, CA_ASPE, DO_NIIF, INTL_IFRS
+  accountingStandard?: string; // Ex: PCGH, PCG, SYSCOHADA, US_GAAP, CA_ASPE, IFRS_SME
+  indirectTaxLabel?: string; // Ex: TCA, TVA, Sales Tax, TPS/TVQ, ITBIS
+  taxAuthorityName?: string; // Ex: DGI, DGFiP, IRS, DGII
+  fiscalYearStartMonth: number; // 1 = Janvier, 10 = Octobre
   fiscalYearLabel: string;
   costingMethod: MethodeValorisationStock;
   invoicePrefix: string;

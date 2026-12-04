@@ -98,14 +98,18 @@ class FournisseurVonage(FournisseurSMS):
 class FournisseurWebhookHTTP(FournisseurSMS):
     """Adaptateur Webhook HTTPS générique pour passerelle SMS personnalisée."""
 
-    def __init__(self, webhook_url: str, bearer_token: str = "") -> None:
+    def __init__(self, webhook_url: str, bearer_token: str = "", country_code: str | None = None) -> None:
         self.webhook_url = webhook_url
         self.bearer_token = bearer_token
+        self.country_code = country_code
 
     def envoyer_sms(self, destinataire_e164: str, message: str) -> None:
         if not self.webhook_url.startswith("https://"):
             raise ErreurFournisseurNonConfigure("SMS_WEBHOOK_URL doit utiliser HTTPS.")
-        payload = json.dumps({"to": destinataire_e164, "message": message, "app": "ClairLivre"}).encode("utf-8")
+        payload_dict: dict[str, str] = {"to": destinataire_e164, "message": message, "app": "ClairLivre"}
+        if self.country_code:
+            payload_dict["country_code"] = self.country_code
+        payload = json.dumps(payload_dict).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
@@ -129,13 +133,34 @@ class FournisseurConsoleDeveloppement(FournisseurSMS):
         logger.info("[SMS-DEV %s] %s", destinataire_e164, message)
 
 
-def obtenir_fournisseur_sms() -> FournisseurSMS:
+def _resoudre_expediteur_par_pays(country_code: str | None, canal: str) -> str:
+    """Lit SMS_SENDER_ROUTING JSON optionnel pour sélectionner l'expéditeur SMS adapté au pays."""
+    brut = (getattr(settings, "SMS_SENDER_ROUTING", "") or "").strip()
+    cc = (country_code or "").strip().upper()
+    if not brut or not cc:
+        return ""
+    try:
+        data = json.loads(brut)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    entree = data.get(cc)
+    if isinstance(entree, str):
+        return entree.strip()
+    if isinstance(entree, dict):
+        cle = "twilioFrom" if canal == "twilio" else "vonageFrom"
+        return str(entree.get(cle) or entree.get("from") or "").strip()
+    return ""
+
+
+def obtenir_fournisseur_sms(country_code: str | None = None) -> FournisseurSMS:
     provider = (getattr(settings, "SMS_PROVIDER", "") or "").strip().lower()
 
     if provider == "twilio":
         sid = getattr(settings, "TWILIO_ACCOUNT_SID", "")
         token = getattr(settings, "TWILIO_AUTH_TOKEN", "")
-        from_num = getattr(settings, "TWILIO_FROM_NUMBER", "")
+        from_num = _resoudre_expediteur_par_pays(country_code, "twilio") or getattr(settings, "TWILIO_FROM_NUMBER", "")
         if not (sid and token and from_num):
             raise ErreurFournisseurNonConfigure(
                 "Configuration Twilio incomplète (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER)."
@@ -145,7 +170,7 @@ def obtenir_fournisseur_sms() -> FournisseurSMS:
     if provider == "vonage":
         key = getattr(settings, "VONAGE_API_KEY", "")
         secret = getattr(settings, "VONAGE_API_SECRET", "")
-        from_name = getattr(settings, "VONAGE_FROM_NAME", "ClairLivre")
+        from_name = _resoudre_expediteur_par_pays(country_code, "vonage") or getattr(settings, "VONAGE_FROM_NAME", "ClairLivre")
         if not (key and secret):
             raise ErreurFournisseurNonConfigure(
                 "Configuration Vonage incomplète (VONAGE_API_KEY, VONAGE_API_SECRET)."
@@ -157,7 +182,7 @@ def obtenir_fournisseur_sms() -> FournisseurSMS:
         bearer = getattr(settings, "SMS_WEBHOOK_BEARER_TOKEN", "")
         if not url:
             raise ErreurFournisseurNonConfigure("SMS_WEBHOOK_URL manquant.")
-        return FournisseurWebhookHTTP(url, bearer)
+        return FournisseurWebhookHTTP(url, bearer, country_code=country_code)
 
     if provider == "console" and settings.DEBUG:
         return FournisseurConsoleDeveloppement()

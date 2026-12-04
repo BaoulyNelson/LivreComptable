@@ -16,7 +16,9 @@ import {
   type InstantaneEspace,
 } from '../services/serviceDonnees';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
-import type { ConfigPlateforme, DossierEntreprise, TypeRole } from '../types/comptabilite';
+import { definirLangueActive, obtenirDictionnaire, traduire } from '../traductions';
+import type { CodeLangue, ConfigPlateforme, DossierEntreprise, TypeRole } from '../types/comptabilite';
+import { definirContexteFormatageActif } from '../utilitaires/monnaie';
 import {
   analyserNavigationUrl,
   construireHashNavigation,
@@ -68,8 +70,31 @@ function trouverMembreDansEntreprise(
   );
 }
 
+function synchroniserContexteRegional(
+  ws: InstantaneEspace,
+  userId?: string,
+  forcerLangueDossier = true
+): void {
+  const comp = ws.companies?.[ws.activeCompanyId];
+  definirContexteFormatageActif({
+    primaryCurrency: comp?.settings.primaryCurrency || ws.platform?.defaultCurrency || 'USD',
+    locale: comp?.settings.locale || ws.platform?.defaultLocale || 'fr-FR',
+    timeZone: comp?.settings.timezone || ws.platform?.defaultTimezone || 'UTC',
+    dateFormat: comp?.settings.dateFormat || 'DD/MM/YYYY',
+  });
+  if (forcerLangueDossier) {
+    const emailNorm = userId ? obtenirEmailUtilisateurDansEspace(ws, userId) : '';
+    const membre = userId ? trouverMembreDansEntreprise(comp, userId, emailNorm) : undefined;
+    const langue = membre?.preferredLanguage || comp?.settings.language;
+    if (langue) {
+      definirLangueActive(langue);
+    }
+  }
+}
+
 const espaceInitialMemoire = creerEspaceInitial();
 synchroniserClasseModeSombre(espaceInitialMemoire.darkMode);
+synchroniserContexteRegional(espaceInitialMemoire, undefined, false);
 const entrepriseInitiale = espaceInitialMemoire.companies[espaceInitialMemoire.activeCompanyId];
 const utilisateurInitial =
   entrepriseInitiale?.users.find((u) => u.isActive) || entrepriseInitiale?.users[0];
@@ -220,11 +245,13 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           }
         }
 
+        const uidFinal = res.currentUserId || userActif?.id || get().currentUserId;
+        synchroniserContexteRegional(wsAvecPlateforme, uidFinal, authentifie);
         set({
           workspace: wsAvecPlateforme,
           isAuthenticated: authentifie,
           apiReady: true,
-          currentUserId: res.currentUserId || userActif?.id || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || userActif?.name || get().currentUserName,
           currentUserRole: roleFinal,
           isSuperuser,
@@ -296,8 +323,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           routeFinale = obtenirRouteParDefautRole(etat.currentUserRole, etat.isSuperuser, false);
           ongletFinal = null;
           etat.afficherNotification({
-            title: 'Accès non autorisé',
-            description: `Votre rôle (« ${etat.currentUserRole} ») redirige vers le tableau de bord.`,
+            title: obtenirDictionnaire().notifications.accesNonAutorise,
+            description: traduire('notifications.roleRedirigeTableauBord', {
+              role: traduire(`roles.${etat.currentUserRole}`, etat.currentUserRole),
+            }),
             variant: 'info',
           });
         }
@@ -343,6 +372,21 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     definirJetonFacturePublique: (jeton) => set({ publicInvoiceToken: jeton }),
     definirCompteDetailId: (compteId) => set({ drillDownAccountId: compteId }),
 
+    definirLangueInterface: (langue: CodeLangue) => {
+      definirLangueActive(langue);
+      const etat = get();
+      if (etat.isAuthenticated && !(etat.isSuperuser && etat.attachedCompaniesCount === 0)) {
+        const comp = etat.obtenirEntrepriseActive();
+        const uid = etat.currentUserId;
+        if (comp && comp.users.some((u) => u.id === uid)) {
+          modifierEntrepriseActive((c) => ({
+            ...c,
+            users: c.users.map((u) => (u.id === uid ? { ...u, preferredLanguage: langue } : u)),
+          }));
+        }
+      }
+    },
+
     definirRoleUtilisateurActuel: (role, nom) =>
       set((s) => ({
         currentUserRole: role,
@@ -369,8 +413,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         ),
       }));
       get().afficherNotification({
-        title: `Session ouverte : ${cible.name}`,
-        description: `Rôle actif : ${cible.role}`,
+        title: traduire('notifications.sessionOuverte', { nom: cible.name }),
+        description: traduire('notifications.roleActifDesc', {
+          role: traduire(`roles.${cible.role}`, cible.role),
+        }),
         variant: 'info',
       });
     },
@@ -383,8 +429,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.connexionRapide(utilisateurId);
         if (!res.ok || !res.workspace) {
           get().afficherNotification({
-            title: 'Connexion API impossible',
-            description: res.error || 'Vérifiez la disponibilité du serveur API.',
+            title: obtenirDictionnaire().notifications.connexionApiImpossible,
+            description: res.error || obtenirDictionnaire().notifications.verifierDispoServeur,
             variant: 'erreur',
           });
           return;
@@ -411,12 +457,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             estSuperuserSansDossier ? null : res.workspace.activeCompanyId
           );
         }
+        const uidFinal = res.currentUserId || get().currentUserId;
+        synchroniserContexteRegional(res.workspace, uidFinal, true);
         set({
           workspace: res.workspace,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || get().currentUserName,
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
@@ -434,16 +482,20 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         void get().rafraichirMesInvitations();
         get().afficherNotification({
-          title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
+          title: traduire('notifications.bienvenue', {
+            nom: res.currentUserName || get().currentUserName,
+          }),
           description: estSuperuserSansDossier
-            ? 'Console superutilisateur plateforme active'
-            : `Espace actif : ${comp?.settings.name || 'ClairLivre'} (API)`,
+            ? obtenirDictionnaire().notifications.consoleSuperuserActive
+            : traduire('notifications.espaceActifApi', {
+                nom: comp?.settings.name || 'ClairLivre',
+              }),
           variant: 'succes',
         });
       } catch {
         get().afficherNotification({
-          title: 'Erreur réseau API',
-          description: 'Impossible de joindre le serveur d’authentification.',
+          title: obtenirDictionnaire().notifications.erreurReseauApi,
+          description: obtenirDictionnaire().notifications.impossibleJoindreAuth,
           variant: 'erreur',
         });
       }
@@ -467,7 +519,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok) {
           return {
             ok: false,
-            error: res.error || 'Identifiants invalides.',
+            error: res.error || obtenirDictionnaire().notifications.identifiantsInvalides,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
@@ -499,13 +551,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             estSuperuserSansDossier ? null : ws.activeCompanyId
           );
         }
+        const uidFinal = res.currentUserId || get().currentUserId;
+        synchroniserContexteRegional(ws, uidFinal, true);
         set({
           workspace: ws,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
           pendingPhoneChallenge: null,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || get().currentUserName,
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
@@ -523,15 +577,19 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         void get().rafraichirMesInvitations();
         get().afficherNotification({
-          title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
+          title: traduire('notifications.bienvenue', {
+            nom: res.currentUserName || get().currentUserName,
+          }),
           description: estSuperuserSansDossier
-            ? 'Session superutilisateur ouverte sur la console générale de la plateforme.'
-            : `Session API ouverte sur ${compActive?.settings.name || 'ClairLivre'}.`,
+            ? obtenirDictionnaire().notifications.sessionSuperuserOuverte
+            : traduire('notifications.sessionApiOuverte', {
+                nom: compActive?.settings.name || 'ClairLivre',
+              }),
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Impossible de contacter le serveur API.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.impossibleContacterServeur };
       }
     },
 
@@ -541,7 +599,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok || !res.challengeId) {
           return {
             ok: false,
-            error: res.error || 'Numéro de téléphone ou mot de passe incorrect.',
+            error: res.error || obtenirDictionnaire().notifications.telOuMdpIncorrect,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
@@ -560,7 +618,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Impossible de contacter le serveur API.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.impossibleContacterServeur };
       }
     },
 
@@ -568,14 +626,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       const actif = get().pendingPhoneChallenge;
       const cid = challengeId || actif?.challengeId || '';
       if (!cid) {
-        return { ok: false, error: 'Aucune vérification SMS en cours. Recommencez la connexion.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.aucuneVerifSmsEnCours };
       }
       try {
         const res = await clientApi.verifierOtpTelephone({ challengeId: cid, code });
         if (!res.ok) {
           return {
             ok: false,
-            error: res.error || 'Code de vérification invalide.',
+            error: res.error || obtenirDictionnaire().notifications.codeVerifInvalide,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
@@ -601,13 +659,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             estSuperuserSansDossier ? null : ws.activeCompanyId
           );
         }
+        const uidFinal = res.currentUserId || get().currentUserId;
+        synchroniserContexteRegional(ws, uidFinal, true);
         set({
           workspace: ws,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
           pendingPhoneChallenge: null,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || get().currentUserName,
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
@@ -625,29 +685,33 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         void get().rafraichirMesInvitations();
         get().afficherNotification({
-          title: `Bienvenue, ${res.currentUserName || get().currentUserName}`,
+          title: traduire('notifications.bienvenue', {
+            nom: res.currentUserName || get().currentUserName,
+          }),
           description: estSuperuserSansDossier
-            ? 'Connexion par SMS validée sur la console générale de la plateforme.'
-            : `Connexion par SMS validée sur ${compActive?.settings.name || 'ClairLivre'}.`,
+            ? obtenirDictionnaire().notifications.connexionSmsSuperuser
+            : traduire('notifications.connexionSmsValidee', {
+                nom: compActive?.settings.name || 'ClairLivre',
+              }),
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la vérification du code SMS.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauVerifSms };
       }
     },
 
     renvoyerOtpTelephone: async () => {
       const actif = get().pendingPhoneChallenge;
       if (!actif) {
-        return { ok: false, error: 'Aucune vérification SMS active.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.aucuneVerifSmsActive };
       }
       try {
         const res = await clientApi.renvoyerOtpTelephone({ challengeId: actif.challengeId });
         if (!res.ok || !res.challengeId) {
           return {
             ok: false,
-            error: res.error || 'Impossible de renvoyer le code SMS.',
+            error: res.error || obtenirDictionnaire().notifications.impossibleRenvoyerSms,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
@@ -665,13 +729,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           },
         });
         get().afficherNotification({
-          title: 'Nouveau code SMS envoyé',
-          description: `Vérifiez vos SMS au ${res.maskedPhone || actif.maskedPhone}.`,
+          title: obtenirDictionnaire().notifications.nouveauCodeSmsEnvoye,
+          description: traduire('notifications.verifiezSmsAu', {
+            masked: res.maskedPhone || actif.maskedPhone,
+          }),
           variant: 'info',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors du renvoi du code SMS.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauRenvoiSms };
       }
     },
 
@@ -686,13 +752,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok || !res.challengeId) {
           return {
             ok: false,
-            error: res.error || "Impossible d'envoyer le code SMS.",
+            error: res.error || obtenirDictionnaire().notifications.impossibleEnvoyerSms,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
         get().afficherNotification({
-          title: 'Code SMS de vérification envoyé',
-          description: `Saisissez le code à 6 chiffres reçu au ${res.maskedPhone || ''}.`,
+          title: obtenirDictionnaire().notifications.codeSmsVerifEnvoye,
+          description: traduire('notifications.saisissezCodeRecuAu', {
+            masked: res.maskedPhone || '',
+          }),
           variant: 'info',
         });
         return {
@@ -704,7 +772,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           resendCooldownSeconds: res.resendCooldownSeconds || 60,
         };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la demande de vérification SMS.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauDemandeSms };
       }
     },
 
@@ -712,14 +780,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       try {
         const res = await clientApi.verifierOtpTelephoneProfil({ challengeId, code });
         if (!res.ok) {
-          return { ok: false, error: res.error || 'Code de vérification invalide.' };
+          return {
+            ok: false,
+            error: res.error || obtenirDictionnaire().notifications.codeVerifInvalide,
+          };
         }
         if (res.workspace) {
           set({ workspace: res.workspace });
         }
         get().afficherNotification({
-          title: 'Numéro de téléphone vérifié',
-          description: 'Vous pouvez désormais vous connecter avec votre numéro et votre mot de passe.',
+          title: obtenirDictionnaire().notifications.telVerifieTitre,
+          description: obtenirDictionnaire().notifications.telVerifieDesc,
           variant: 'succes',
         });
         return {
@@ -728,7 +799,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           phoneVerifiedAt: res.phoneVerifiedAt,
         };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la validation du code SMS.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauValidationSms };
       }
     },
 
@@ -736,7 +807,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       try {
         const res = await clientApi.inscriptionEspace(parametres);
         if (!res.ok) {
-          return { ok: false, error: res.error || "Impossible de créer l'espace." };
+          return {
+            ok: false,
+            error: res.error || obtenirDictionnaire().notifications.impossibleCreerEspace,
+          };
         }
         const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
         const statutSub = res.subscription?.status || ws.companies[ws.activeCompanyId]?.subscription?.status;
@@ -746,12 +820,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (typeof window !== 'undefined') {
           window.location.hash = construireHashNavigation(routeCible, ws.activeCompanyId);
         }
+        const uidFinal = res.currentUserId || get().currentUserId;
+        synchroniserContexteRegional(ws, uidFinal, true);
         set({
           workspace: ws,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || parametres.fullName,
           currentUserRole: res.currentUserRole || 'Propriétaire',
           attachedCompaniesCount: res.attachedCompaniesCount ?? 1,
@@ -763,25 +839,24 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         });
         void get().rafraichirMonAbonnement();
         void get().rafraichirMesInvitations();
+        const notifDict = obtenirDictionnaire().notifications;
         const libellePlan =
           parametres.planCode === 'gratuit_limite' || parametres.planTier === 'gratuit_limite'
-            ? 'Gratuit limité'
+            ? notifDict.planGratuitLib
             : parametres.modality === 'achat' || parametres.planTier === 'pro'
-              ? 'Formule Pro PME — Paiement en attente'
-              : 'Formule Pro PME — Essai gratuit 30 jours';
-        const rappelTel = parametres.phone?.trim()
-          ? ' Pensez à vérifier votre numéro par SMS dans Mon profil pour activer la connexion par téléphone.'
-          : '';
+              ? notifDict.planProPaiementAttente
+              : notifDict.planProEssai30j;
+        const rappelTel = parametres.phone?.trim() ? notifDict.rappelTelProfil : '';
         get().afficherNotification({
-          title: `Espace « ${parametres.companyName} » créé`,
+          title: traduire('notifications.espaceCreeTitre', { nom: parametres.companyName }),
           description: attentePaiement
-            ? 'Finalisez la confirmation de paiement pour activer votre Formule Pro PME.'
-            : `${libellePlan} · Enregistré via API.${rappelTel}`,
+            ? notifDict.finalisezPaiementPro
+            : traduire('notifications.espaceCreeApiDesc', { plan: libellePlan, rappel: rappelTel }),
           variant: attentePaiement ? 'info' : 'succes',
         });
         return { ok: true, requiresPayment: attentePaiement, subscriptionStatus: statutSub };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la création de compte API.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauCreationCompte };
       }
     },
 
@@ -789,7 +864,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       try {
         const res = await clientApi.accepterInvitation(parametres);
         if (!res.ok) {
-          return { ok: false, error: res.error || "Impossible de valider l'invitation." };
+          return {
+            ok: false,
+            error: res.error || obtenirDictionnaire().notifications.impossibleValiderInvitation,
+          };
         }
         const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
         const comp = ws.companies[ws.activeCompanyId];
@@ -803,6 +881,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (typeof window !== 'undefined') {
           window.location.hash = construireHashNavigation('tableau-de-bord', ws.activeCompanyId);
         }
+        synchroniserContexteRegional(ws, uid, true);
         set({
           workspace: ws,
           isAuthenticated: true,
@@ -822,16 +901,24 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         void get().rafraichirMonAbonnement();
         void get().rafraichirMesInvitations();
         const rappelTel = parametres.phone?.trim()
-          ? ' Pensez à vérifier votre numéro par SMS dans Mon profil pour activer la connexion par téléphone.'
+          ? obtenirDictionnaire().notifications.rappelTelProfil
+          : '';
+        const roleTrad = res.currentUserRole
+          ? traduire(`roles.${res.currentUserRole}`, res.currentUserRole)
           : '';
         get().afficherNotification({
-          title: `Invitation acceptée : ${comp?.settings.name || 'ClairLivre'}`,
-          description: `Accès ${res.currentUserRole || ''} activé via API.${rappelTel}`,
+          title: traduire('notifications.invitationAccepteeTitre', {
+            nom: comp?.settings.name || 'ClairLivre',
+          }),
+          description: traduire('notifications.accesRoleActiveApi', {
+            role: roleTrad,
+            rappel: rappelTel,
+          }),
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la validation de l’invitation.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauValidationInv };
       }
     },
 
@@ -851,7 +938,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok) {
           return {
             ok: false,
-            error: res.error || 'Connexion Google impossible.',
+            error: res.error || obtenirDictionnaire().notifications.connexionGoogleImpossible,
             code: res.code,
             invitedEmail: res.invitedEmail,
             googleEmail: res.googleEmail,
@@ -892,12 +979,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             estSuperuserSansDossier ? null : ws.activeCompanyId
           );
         }
+        const uidFinal = res.currentUserId || get().currentUserId;
+        synchroniserContexteRegional(ws, uidFinal, true);
         set({
           workspace: ws,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
-          currentUserId: res.currentUserId || get().currentUserId,
+          currentUserId: uidFinal,
           currentUserName: res.currentUserName || parametres.fullName || get().currentUserName,
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
@@ -915,17 +1004,23 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           void get().rafraichirMonAbonnement();
         }
         void get().rafraichirMesInvitations();
+        const notifDict = obtenirDictionnaire().notifications;
         const rappelTel =
           (res.mode === 'created' || res.mode === 'invitation') && parametres.phone?.trim()
-            ? ' Vérifiez votre numéro par SMS dans Mon profil pour activer la connexion par téléphone.'
+            ? notifDict.rappelTelGoogle
             : '';
         get().afficherNotification({
-          title: `Connecté avec Google (${res.email || parametres.email || ''})`,
+          title: traduire('notifications.connecteGoogleTitre', {
+            email: res.email || parametres.email || '',
+          }),
           description: estSuperuserSansDossier
-            ? 'Session superutilisateur ouverte sur la console générale de la plateforme.'
+            ? notifDict.sessionSuperuserOuverte
             : attentePaiement
-              ? 'Finalisez la confirmation de paiement pour activer votre Formule Pro PME.'
-              : `Dossier actif : ${comp?.settings.name || 'ClairLivre'} (API).${rappelTel}`,
+              ? notifDict.finalisezPaiementPro
+              : traduire('notifications.dossierActifGoogle', {
+                  nom: comp?.settings.name || 'ClairLivre',
+                  rappel: rappelTel,
+                }),
           variant: attentePaiement ? 'info' : 'succes',
         });
         return {
@@ -935,7 +1030,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           requiresPayment: attentePaiement,
         };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la connexion Google API.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauGoogle };
       }
     },
 
@@ -1009,8 +1104,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.repondreInvitationServeur(identifiant, action);
         if (!res.ok) {
           get().afficherNotification({
-            title: "Action sur l'invitation impossible",
-            description: res.error || 'Veuillez réessayer.',
+            title: obtenirDictionnaire().notifications.actionInvitationImpossible,
+            description: res.error || obtenirDictionnaire().notifications.veuillezReessayer,
             variant: 'erreur',
           });
           return { ok: false, error: res.error };
@@ -1021,8 +1116,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           if (typeof window !== 'undefined') {
             window.location.hash = construireHashNavigation('tableau-de-bord', res.companyId);
           }
+          const wsMaj = { ...ws, activeCompanyId: res.companyId! };
+          synchroniserContexteRegional(wsMaj, get().currentUserId, true);
           set((s) => ({
-            workspace: { ...ws, activeCompanyId: res.companyId! },
+            workspace: wsMaj,
             activeRoute: 'tableau-de-bord',
             activeSubTab: null,
             drillDownAccountId: null,
@@ -1038,9 +1135,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
               ),
           }));
           void get().rafraichirMonAbonnement();
+          const roleBrut = res.currentUserRole || res.role || '';
           get().afficherNotification({
-            title: `Invitation acceptée · ${res.companyName || 'Nouvelle entreprise'}`,
-            description: `Vous avez rejoint l'espace avec le rôle « ${res.currentUserRole || res.role || ''} ».`,
+            title: traduire('notifications.invitationAccepteeEntreprise', {
+              nom: res.companyName || obtenirDictionnaire().cadre.entrepriseParDefaut,
+            }),
+            description: traduire('notifications.invitationRejointeDesc', {
+              role: roleBrut ? traduire(`roles.${roleBrut}`, roleBrut) : '',
+            }),
             variant: 'succes',
           });
         } else {
@@ -1053,13 +1155,13 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
               ),
           }));
           get().afficherNotification({
-            title: 'Invitation refusée',
+            title: obtenirDictionnaire().notifications.invitationRefusee,
             variant: 'info',
           });
         }
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la réponse à l’invitation.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauReponseInv };
       }
     },
 
@@ -1068,8 +1170,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.changerAbonnement(parametres);
         if (!res.ok) {
           get().afficherNotification({
-            title: "Modification d'abonnement refusée",
-            description: res.error || 'Action impossible.',
+            title: obtenirDictionnaire().notifications.modifAboRefusee,
+            description: res.error || obtenirDictionnaire().notifications.actionImpossible,
             variant: 'erreur',
           });
           return { ok: false, error: res.error };
@@ -1079,15 +1181,21 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         await get().rafraichirMonAbonnement();
         get().afficherNotification({
-          title: res.requiresPayment ? 'Paiement requis pour activer le forfait' : 'Abonnement mis à jour',
+          title: res.requiresPayment
+            ? obtenirDictionnaire().notifications.paiementRequisActivation
+            : obtenirDictionnaire().notifications.aboMisAJour,
           description: res.requiresPayment
-            ? `Transaction ${res.payment?.transactionReference || ''} en attente de confirmation.`
-            : `Forfait actuel : ${res.subscription?.planNameSnapshot || parametres.planCode}.`,
+            ? traduire('notifications.txEnAttenteConfirm', {
+                ref: res.payment?.transactionReference || '',
+              })
+            : traduire('notifications.forfaitActuelDesc', {
+                plan: res.subscription?.planNameSnapshot || parametres.planCode,
+              }),
           variant: res.requiresPayment ? 'info' : 'succes',
         });
         return { ok: true, requiresPayment: res.requiresPayment, payment: res.payment };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors du changement de forfait.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauChangementForfait };
       }
     },
 
@@ -1096,7 +1204,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.annulerRenouvellementAbonnement(cancel);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Mise à jour du renouvellement impossible',
+            title: obtenirDictionnaire().notifications.majRenouvellementImpossible,
             description: res.error,
             variant: 'erreur',
           });
@@ -1107,15 +1215,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         await get().rafraichirMonAbonnement();
         get().afficherNotification({
-          title: cancel ? 'Renouvellement automatique annulé' : 'Renouvellement automatique réactivé',
+          title: cancel
+            ? obtenirDictionnaire().notifications.renouvAutoAnnule
+            : obtenirDictionnaire().notifications.renouvAutoReactive,
           description: cancel
-            ? "Votre accès reste maintenu jusqu'à la fin de la période en cours."
-            : 'Votre abonnement sera renouvelé à la prochaine échéance.',
+            ? obtenirDictionnaire().notifications.accesMaintenuFinPeriode
+            : obtenirDictionnaire().notifications.aboRenouveleProchaineEch,
           variant: 'info',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1124,7 +1234,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.initierPaiementAbonnement(parametres);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Initiation du paiement impossible',
+            title: obtenirDictionnaire().notifications.initiationPaiementImpossible,
             description: res.error,
             variant: 'erreur',
           });
@@ -1135,13 +1245,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         await get().rafraichirMonAbonnement();
         get().afficherNotification({
-          title: 'Session de paiement créée',
-          description: `Référence : ${res.payment?.transactionReference || ''}`,
+          title: obtenirDictionnaire().notifications.sessionPaiementCreee,
+          description: traduire('notifications.refPaiement', {
+            ref: res.payment?.transactionReference || '',
+          }),
           variant: 'info',
         });
         return { ok: true, payment: res.payment };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1150,7 +1262,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.confirmerPaiementDev(parametres);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Confirmation refusée',
+            title: obtenirDictionnaire().notifications.confirmRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1160,20 +1272,21 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           set({ workspace: res.workspace });
         }
         await get().rafraichirMonAbonnement();
+        const notifDict = obtenirDictionnaire().notifications;
         get().afficherNotification({
           title:
             parametres.outcome === 'REUSSI'
-              ? 'Paiement confirmé — Formule Pro PME activée'
-              : 'Paiement marqué en échec',
+              ? notifDict.paiementConfirmePro
+              : notifDict.paiementMarqueEchec,
           description:
             parametres.outcome === 'REUSSI'
-              ? 'Toutes les fonctionnalités Pro PME sont maintenant actives.'
-              : 'Votre abonnement payant n’a pas été activé.',
+              ? notifDict.toutesFonctionsProActives
+              : notifDict.aboPayantNonActive,
           variant: parametres.outcome === 'REUSSI' ? 'succes' : 'erreur',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1182,7 +1295,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.mettreAJourPlanAdmin(code, partiel);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Mise à jour du tarif refusée',
+            title: obtenirDictionnaire().notifications.majTarifRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1202,13 +1315,13 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           }
         }
         get().afficherNotification({
-          title: 'Tarif du forfait enregistré',
-          description: 'Les nouveaux montants seront appliqués aux prochains devis et souscriptions.',
+          title: obtenirDictionnaire().notifications.tarifForfaitEnregistre,
+          description: obtenirDictionnaire().notifications.nouveauxMontantsAppliques,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1220,7 +1333,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           revokeOtherSessions,
         });
         if (!res.ok) {
-          return { ok: false, error: res.error || 'Impossible de mettre à jour le mot de passe.' };
+          return {
+            ok: false,
+            error: res.error || obtenirDictionnaire().notifications.impossibleMajMdp,
+          };
         }
         if (res.workspace) {
           const { snapshot } = migrerInstantaneEspace(res.workspace);
@@ -1250,16 +1366,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             }));
           }
         }
+        const notifDict = obtenirDictionnaire().notifications;
         get().afficherNotification({
-          title: 'Mot de passe enregistré',
+          title: notifDict.mdpEnregistre,
           description: revokeOtherSessions
-            ? 'Mot de passe mis à jour et vos autres sessions actives ont été déconnectées.'
-            : 'Votre mot de passe de connexion locale est maintenant actif.',
+            ? notifDict.mdpMajDeconnecteAutres
+            : notifDict.mdpConnexionLocaleActif,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la mise à jour du mot de passe.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauMajMdp };
       }
     },
 
@@ -1269,7 +1386,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok) {
           return {
             ok: false,
-            error: res.error || "Impossible d'envoyer le code de réinitialisation.",
+            error: res.error || obtenirDictionnaire().notifications.impossibleEnvoyerReset,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
@@ -1282,7 +1399,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           message: res.message,
         };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la demande de réinitialisation.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauDemandeReset };
       }
     },
 
@@ -1292,13 +1409,13 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         if (!res.ok) {
           return {
             ok: false,
-            error: res.error || 'Impossible de renvoyer le code.',
+            error: res.error || obtenirDictionnaire().notifications.impossibleRenvoyerCode,
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
         get().afficherNotification({
-          title: 'Nouveau code envoyé',
-          description: 'Vérifiez votre boîte de réception ou vos SMS.',
+          title: obtenirDictionnaire().notifications.nouveauCodeEnvoye,
+          description: obtenirDictionnaire().notifications.verifiezBoiteOuSms,
           variant: 'info',
         });
         return {
@@ -1309,7 +1426,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           resendCooldownSeconds: res.resendCooldownSeconds || 60,
         };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors du renvoi du code.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauRenvoiCode };
       }
     },
 
@@ -1317,16 +1434,19 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       try {
         const res = await clientApi.reinitialiserMotDePasse(parametres);
         if (!res.ok) {
-          return { ok: false, error: res.error || 'Impossible de réinitialiser le mot de passe.' };
+          return {
+            ok: false,
+            error: res.error || obtenirDictionnaire().notifications.impossibleResetMdp,
+          };
         }
         get().afficherNotification({
-          title: 'Mot de passe réinitialisé',
-          description: res.message || 'Vous pouvez maintenant vous connecter avec votre nouveau mot de passe.',
+          title: obtenirDictionnaire().notifications.mdpReinitialise,
+          description: res.message || obtenirDictionnaire().notifications.connectezVousNouveauMdp,
           variant: 'succes',
         });
         return { ok: true, message: res.message };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la réinitialisation.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauReset };
       }
     },
 
@@ -1335,7 +1455,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.creerMembreDirectServeur(parametres);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Création du membre refusée',
+            title: obtenirDictionnaire().notifications.creationMembreRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1346,16 +1466,16 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           set({ workspace: snapshot });
         }
         get().afficherNotification({
-          title: `Membre ${parametres.fullName.trim()} créé`,
+          title: traduire('notifications.membreCree', { nom: parametres.fullName.trim() }),
           description:
             parametres.mustChangePassword !== false
-              ? 'Un renouvellement de mot de passe sera exigé à la première connexion.'
-              : 'Accès activé avec le mot de passe défini.',
+              ? obtenirDictionnaire().notifications.renouvellementMdpExige
+              : obtenirDictionnaire().notifications.accesActiveMdpDefini,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de la création du membre.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauCreationMembre };
       }
     },
 
@@ -1364,7 +1484,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.reinitialiserMotDePasseMembreServeur(membreId, parametres);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Action mot de passe refusée',
+            title: obtenirDictionnaire().notifications.actionMdpRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1374,17 +1494,18 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           const { snapshot } = migrerInstantaneEspace(res.workspace);
           set({ workspace: snapshot });
         }
+        const notifDict = obtenirDictionnaire().notifications;
         get().afficherNotification({
           title:
             parametres.mode === 'send_reset'
-              ? 'Code de réinitialisation envoyé'
-              : 'Mot de passe temporaire enregistré',
+              ? notifDict.codeResetEnvoye
+              : notifDict.mdpTempEnregistre,
           description: res.message,
           variant: 'succes',
         });
         return { ok: true, message: res.message };
       } catch {
-        return { ok: false, error: 'Erreur réseau lors de l’opération.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseauOperation };
       }
     },
 
@@ -1418,7 +1539,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.majAbonnementEntreprisePlateformeAdmin(companyId, payload);
         if (!res.ok) {
           get().afficherNotification({
-            title: "Mise à jour de l'abonnement refusée",
+            title: obtenirDictionnaire().notifications.majAboEntRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1426,15 +1547,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         await get().chargerApercuPlateformeAdmin();
         get().afficherNotification({
-          title: 'Abonnement entreprise mis à jour',
+          title: obtenirDictionnaire().notifications.aboEntMisAJour,
           description: res.company
             ? `${res.company.name} · ${res.company.subscription?.planNameSnapshot || ''} (${res.company.subscription?.status || ''})`
-            : 'Modifications enregistrées.',
+            : obtenirDictionnaire().notifications.modifsEnregistrees,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1443,7 +1564,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.majUtilisateurPlateformeAdmin(userId, payload);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Modification du compte refusée',
+            title: obtenirDictionnaire().notifications.modifCompteRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1451,13 +1572,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         await get().chargerApercuPlateformeAdmin();
         get().afficherNotification({
-          title: 'Compte utilisateur mis à jour',
-          description: res.user ? `${res.user.fullName} (${res.user.email})` : 'Modifications enregistrées.',
+          title: obtenirDictionnaire().notifications.compteUserMisAJour,
+          description: res.user
+            ? `${res.user.fullName} (${res.user.email})`
+            : obtenirDictionnaire().notifications.modifsEnregistrees,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1466,7 +1589,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.majProfilSuperuserPlateforme(payload);
         if (!res.ok) {
           get().afficherNotification({
-            title: 'Mise à jour du profil refusée',
+            title: obtenirDictionnaire().notifications.majProfilRefusee,
             description: res.error,
             variant: 'erreur',
           });
@@ -1476,20 +1599,21 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           ...(res.workspace ? { workspace: res.workspace } : {}),
           ...(res.superuser?.name ? { currentUserName: res.superuser.name } : {}),
         }));
+        const notifDict = obtenirDictionnaire().notifications;
         const message =
           'avatarDataUrl' in payload && Object.keys(payload).length === 1
             ? payload.avatarDataUrl
-              ? 'Photo de profil mise à jour.'
-              : 'Photo de profil supprimée.'
-            : 'Profil superutilisateur mis à jour.';
+              ? notifDict.photoMaj
+              : notifDict.photoSupprimee
+            : notifDict.profilSuperuserMaj;
         get().afficherNotification({
-          title: 'Profil superutilisateur enregistré',
+          title: notifDict.profilSuperuserEnregistre,
           description: message,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1518,8 +1642,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         subscriptionSummary: null,
       });
       get().afficherNotification({
-        title: 'Vous êtes déconnecté',
-        description: `Session API de ${nom} fermée proprement.`,
+        title: obtenirDictionnaire().notifications.deconnecteTitre,
+        description: traduire('notifications.sessionFermeeProprement', { nom }),
         variant: 'info',
       });
     },
@@ -1544,8 +1668,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       set({ workspace: instantane, undoSnapshot: null });
       void serviceDonnees.sauvegarderVersApi(instantane);
       get().afficherNotification({
-        title: 'Action annulée',
-        description: "L'état précédent a été restauré via l'API.",
+        title: obtenirDictionnaire().notifications.actionAnnulee,
+        description: obtenirDictionnaire().notifications.etatPrecedentRestaure,
         variant: 'info',
       });
     },
@@ -1565,8 +1689,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
 
       if (etat.isAuthenticated && !membreCible && !estDemoSandbox) {
         etat.afficherNotification({
-          title: 'Accès isolé',
-          description: "Vous n'êtes pas membre comptable de cette entreprise.",
+          title: obtenirDictionnaire().notifications.accesIsole,
+          description: obtenirDictionnaire().notifications.pasMembreEntreprise,
           variant: 'erreur',
         });
         return;
@@ -1598,16 +1722,25 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       if (!aAccesRoute) {
         routeFinale = obtenirRouteParDefautRole(nouveauRole, etat.isSuperuser, false);
         subTabFinal = null;
-        messageRedirection = `Accès restreint pour le rôle « ${nouveauRole} » — redirection vers le tableau de bord.`;
+        messageRedirection = traduire('notifications.accesRestreintRoleRedir', {
+          role: traduire(`roles.${nouveauRole}`, nouveauRole),
+        });
       } else if (estVueDetail) {
         subTabFinal = nav.subTab ?? null;
-        messageRedirection = 'Retour à la liste principale pour la nouvelle entreprise.';
+        messageRedirection = obtenirDictionnaire().notifications.retourListeNouvelleEnt;
       }
 
       definirContexteApi({ companyId: entrepriseId });
       if (etat.isAuthenticated && typeof window !== 'undefined') {
         window.location.hash = construireHashNavigation(routeFinale, entrepriseId, subTabFinal);
       }
+
+      const uidSuivant = membreCible
+        ? membreCible.id
+        : premierUser && !etat.isSuperuser
+          ? premierUser.id
+          : uid;
+      synchroniserContexteRegional(suivant, uidSuivant, true);
 
       set({
         workspace: suivant,
@@ -1643,8 +1776,12 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         void get().rafraichirMesInvitations();
       }
       etat.afficherNotification({
-        title: `Entreprise active : ${cibleComp.settings.name}`,
-        description: messageRedirection || `Rôle actif : ${nouveauRole}`,
+        title: traduire('notifications.entrepriseActiveTitre', { nom: cibleComp.settings.name }),
+        description:
+          messageRedirection ||
+          traduire('notifications.roleActifDesc', {
+            role: traduire(`roles.${nouveauRole}`, nouveauRole),
+          }),
         variant: 'info',
       });
     },
@@ -1654,8 +1791,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const res = await clientApi.creerEntrepriseServeur(parametres);
         if (!res.ok || !res.workspace || !res.companyId) {
           get().afficherNotification({
-            title: "Impossible de créer l'entreprise",
-            description: res.error || 'Vérifiez votre connexion au serveur.',
+            title: obtenirDictionnaire().notifications.impossibleCreerEntreprise,
+            description: res.error || obtenirDictionnaire().notifications.verifierConnexionServeur,
             variant: 'erreur',
           });
           return { ok: false, error: res.error };
@@ -1666,6 +1803,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
         const compCreee = res.workspace.companies[res.companyId];
         const membreActuel = compCreee?.users.find((u) => u.id === get().currentUserId);
+        synchroniserContexteRegional(res.workspace, get().currentUserId, true);
         set((s) => ({
           workspace: res.workspace!,
           activeRoute: 'tableau-de-bord',
@@ -1688,18 +1826,18 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           void get().chargerApercuPlateformeAdmin();
         }
         get().afficherNotification({
-          title: 'Nouvelle entreprise créée',
+          title: obtenirDictionnaire().notifications.nouvelleEntrepriseCreee,
           description: parametres.name,
           variant: 'succes',
         });
         return { ok: true };
       } catch {
         get().afficherNotification({
-          title: 'Erreur réseau API',
-          description: "Impossible de créer l'entreprise pour le moment.",
+          title: obtenirDictionnaire().notifications.erreurReseauApi,
+          description: obtenirDictionnaire().notifications.impossibleCreerEntMoment,
           variant: 'erreur',
         });
-        return { ok: false, error: 'Erreur réseau.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.erreurReseau };
       }
     },
 
@@ -1718,7 +1856,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           )
         ),
       }));
-      get().afficherNotification({ title: 'Paramètres entreprise enregistrés', variant: 'succes' });
+      synchroniserContexteRegional(
+        get().workspace,
+        get().currentUserId,
+        Boolean(partiel.language)
+      );
+      get().afficherNotification({
+        title: obtenirDictionnaire().notifications.parametresEntEnregistres,
+        variant: 'succes',
+      });
     },
 
     mettreAJourConfigPlateforme: (partiel) => {
@@ -1752,8 +1898,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }));
       }
       get().afficherNotification({
-        title: 'Configuration de la plateforme enregistrée',
-        description: `${maj.platformName} mis à jour via API.`,
+        title: obtenirDictionnaire().notifications.configPlateformeEnregistree,
+        description: traduire('notifications.plateformeMajApi', { nom: maj.platformName }),
         variant: 'succes',
       });
     },
@@ -1775,7 +1921,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         void serviceDonnees.sauvegarderVersApi(suivant);
       }
       get().afficherNotification({
-        title: 'Paramètres plateforme rétablis par défaut',
+        title: obtenirDictionnaire().notifications.parametresPlateformeRetablis,
         variant: 'info',
       });
     },
@@ -1788,6 +1934,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         synchroniserClasseModeSombre(frais.darkMode);
         const compFrais = frais.companies[frais.activeCompanyId];
         const userFrais = compFrais?.users.find((u) => u.isActive) || compFrais?.users[0];
+        synchroniserContexteRegional(frais, userFrais?.id, true);
         set({
           workspace: frais,
           undoSnapshot: precedent,
@@ -1801,14 +1948,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             : {}),
         });
         get().afficherNotification({
-          title: 'Données de démonstration réinitialisées',
+          title: obtenirDictionnaire().notifications.donneesDemoReinitialisees,
           variant: 'info',
           canUndo: true,
         });
       } catch {
         get().afficherNotification({
-          title: 'Erreur réseau API',
-          description: 'Impossible de réinitialiser les données côté serveur.',
+          title: obtenirDictionnaire().notifications.erreurReseauApi,
+          description: obtenirDictionnaire().notifications.impossibleReinitServeur,
           variant: 'erreur',
         });
       }
@@ -1816,10 +1963,11 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
 
     restaurerSauvegardeEspace: (instantane) => {
       synchroniserClasseModeSombre(instantane.darkMode);
+      synchroniserContexteRegional(instantane, get().currentUserId, true);
       set({ workspace: instantane });
       void serviceDonnees.sauvegarderVersApi(instantane);
       get().afficherNotification({
-        title: 'Sauvegarde restaurée avec succès via API',
+        title: obtenirDictionnaire().notifications.sauvegardeRestaureeApi,
         variant: 'succes',
       });
     },

@@ -35,6 +35,7 @@ import {
   calculerSoldeBancaireGrandLivreCentimes,
   construireEcritureValidee,
   identifiantSuivantMoteur,
+  obtenirDeviseBaseDepuisComptes,
   trouverCompte,
 } from './moteurComptable';
 
@@ -180,7 +181,7 @@ export function comptabiliserFactureDepuisBonCommande(parametres: {
         accountId: compteTcaDed.id,
         accountCode: compteTcaDed.code,
         accountName: compteTcaDed.name,
-        description: `${tr?.name || 'TCA déductible'} — ${bill.number}`,
+        description: `${tr?.name || 'Taxe déductible'} — ${bill.number}`,
         debitCents: taxeBase,
         creditCents: 0,
         currency: bill.currency,
@@ -207,7 +208,7 @@ export function comptabiliserFactureDepuisBonCommande(parametres: {
       description: `Ajustement d'arrondi — ${bill.number}`,
       debitCents: ecartArrondi > 0 ? ecartArrondi : 0,
       creditCents: ecartArrondi < 0 ? Math.abs(ecartArrondi) : 0,
-      currency: 'HTG',
+      currency: bill.currency || obtenirDeviseBaseDepuisComptes(accounts),
     });
   }
 
@@ -273,6 +274,7 @@ export function comptabiliserAjustementStockMultiLignes(parametres: {
   const comptePerte = trouverCompte(accounts, '6185', '6140');
   const compteGain = trouverCompte(accounts, '7180', '4100');
 
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const lignes: LigneEcriture[] = [];
   for (const { product, qtyDelta } of items) {
     if (!product.trackInventory || qtyDelta === 0) continue;
@@ -289,7 +291,7 @@ export function comptabiliserAjustementStockMultiLignes(parametres: {
         description: `Entrée stock (+${qtyDelta}) — ${product.name}`,
         debitCents: valCentimes,
         creditCents: 0,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
       lignes.push({
         id: identifiantSuivantMoteur('jl'),
@@ -299,7 +301,7 @@ export function comptabiliserAjustementStockMultiLignes(parametres: {
         description: `Régularisation stock (+) — ${parametres.reason}`,
         debitCents: 0,
         creditCents: valCentimes,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
     } else {
       lignes.push({
@@ -310,7 +312,7 @@ export function comptabiliserAjustementStockMultiLignes(parametres: {
         description: `Écart / perte d'inventaire (${qtyDelta}) — ${parametres.reason}`,
         debitCents: valCentimes,
         creditCents: 0,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
       lignes.push({
         id: identifiantSuivantMoteur('jl'),
@@ -320,7 +322,7 @@ export function comptabiliserAjustementStockMultiLignes(parametres: {
         description: `Sortie stock (${qtyDelta}) — ${product.name}`,
         debitCents: 0,
         creditCents: valCentimes,
-        currency: 'HTG',
+        currency: baseCurrency,
       });
     }
   }
@@ -361,6 +363,7 @@ export function comptabiliserAssemblageKit(parametres: {
     throw new Error('La quantité à assembler doit être strictement positive.');
   }
 
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   let totalCoutComposantsCentimes = 0;
   const lignes: LigneEcriture[] = [];
   const produitsSuivants = products.map((p) => ({ ...p }));
@@ -389,7 +392,7 @@ export function comptabiliserAssemblageKit(parametres: {
       description: `Consommation composant (${requis}) — ${composant.name}`,
       debitCents: 0,
       creditCents: valComp,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -417,7 +420,7 @@ export function comptabiliserAssemblageKit(parametres: {
     description: `Entrée kit assemblé (+${assembleQty}) — ${kitCible.name}`,
     debitCents: deltaValorisationExact,
     creditCents: 0,
-    currency: 'HTG',
+    currency: baseCurrency,
   });
 
   if (ecartResiduel !== 0) {
@@ -433,7 +436,7 @@ export function comptabiliserAssemblageKit(parametres: {
       description: `Arrondi d'assemblage kit — ${kitCible.name}`,
       debitCents: ecartResiduel > 0 ? ecartResiduel : 0,
       creditCents: ecartResiduel < 0 ? Math.abs(ecartResiduel) : 0,
-      currency: 'HTG',
+      currency: baseCurrency,
     });
   }
 
@@ -485,7 +488,8 @@ export function comptabiliserVentilationBancaire(parametres: {
     );
   }
 
-  const taux = tx.currency === 'HTG' ? 1 : parametres.exchangeRate || 1;
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
+  const taux = tx.currency === baseCurrency ? 1 : parametres.exchangeRate || 1;
   const compteBanqueGl = trouverCompte(accounts, bankAccount.glAccountId, '1110');
   const estEntree = tx.amountCents > 0;
   const totalBase = convertirCentimesVersBase(Math.abs(tx.amountCents), taux);
@@ -711,6 +715,7 @@ export function comptabiliserProvisionNoteFrais(parametres: {
   const tr = taxRates.find((t) => t.id === claim.taxRateId);
   const compteTca = trouverCompte(accounts, tr?.deductibleAccountId || '1410', '1410');
 
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const lignes: LigneEcriture[] = [
     {
       id: identifiantSuivantMoteur('jl'),
@@ -720,7 +725,7 @@ export function comptabiliserProvisionNoteFrais(parametres: {
       description: `Note de frais ${claim.number} — ${claim.description}`,
       debitCents: claim.subtotalCents,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
       projectId: claim.projectId,
     },
   ];
@@ -730,10 +735,10 @@ export function comptabiliserProvisionNoteFrais(parametres: {
       accountId: compteTca.id,
       accountCode: compteTca.code,
       accountName: compteTca.name,
-      description: `TCA déductible — ${claim.number}`,
+      description: `${tr?.name || 'Taxe déductible'} — ${claim.number}`,
       debitCents: claim.taxCents,
       creditCents: 0,
-      currency: 'HTG',
+      currency: baseCurrency,
       taxRateId: claim.taxRateId,
     });
   }
@@ -745,7 +750,7 @@ export function comptabiliserProvisionNoteFrais(parametres: {
     description: `Note de frais due à ${claim.employeeName}`,
     debitCents: 0,
     creditCents: claim.totalCents,
-    currency: 'HTG',
+    currency: baseCurrency,
   });
 
   return construireEcritureValidee({
@@ -790,7 +795,7 @@ export function comptabiliserRemboursementNoteFrais(parametres: {
         description: `Solde note de frais ${claim.number}`,
         debitCents: claim.totalCents,
         creditCents: 0,
-        currency: 'HTG',
+        currency: bankAccount.currency || obtenirDeviseBaseDepuisComptes(accounts),
       },
       {
         id: identifiantSuivantMoteur('jl'),
@@ -886,6 +891,7 @@ export function comptabiliserEcheanceEtalement(parametres: {
     schedule.kind === 'produit_constate_avance' ? '4120' : '6170'
   );
 
+  const baseCurrency = obtenirDeviseBaseDepuisComptes(accounts);
   const estPca = schedule.kind === 'produit_constate_avance';
   const lignes: LigneEcriture[] = estPca
     ? [
@@ -897,7 +903,7 @@ export function comptabiliserEcheanceEtalement(parametres: {
           description: `Quote-part PCA ${echeance.index}/${schedule.monthsCount} — ${schedule.label}`,
           debitCents: echeance.amountCents,
           creditCents: 0,
-          currency: 'HTG',
+          currency: baseCurrency,
         },
         {
           id: identifiantSuivantMoteur('jl'),
@@ -907,7 +913,7 @@ export function comptabiliserEcheanceEtalement(parametres: {
           description: `Produit reconnu ${echeance.index}/${schedule.monthsCount} — ${schedule.label}`,
           debitCents: 0,
           creditCents: echeance.amountCents,
-          currency: 'HTG',
+          currency: baseCurrency,
         },
       ]
     : [
@@ -919,7 +925,7 @@ export function comptabiliserEcheanceEtalement(parametres: {
           description: `Charge étalée ${echeance.index}/${schedule.monthsCount} — ${schedule.label}`,
           debitCents: echeance.amountCents,
           creditCents: 0,
-          currency: 'HTG',
+          currency: baseCurrency,
         },
         {
           id: identifiantSuivantMoteur('jl'),
@@ -929,7 +935,7 @@ export function comptabiliserEcheanceEtalement(parametres: {
           description: `Apurement CCA ${echeance.index}/${schedule.monthsCount} — ${schedule.label}`,
           debitCents: 0,
           creditCents: echeance.amountCents,
-          currency: 'HTG',
+          currency: baseCurrency,
         },
       ];
 

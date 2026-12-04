@@ -23,6 +23,11 @@ import {
   CarteStatistique,
   EntetePage,
 } from '../composants/interface/ComposantsCommuns';
+import {
+  libelleDeviseSelonLangue,
+  listerDevises,
+  obtenirDecimalesDevise,
+} from '../configuration/devises';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import {
   formaterMontantAbonnement,
@@ -30,34 +35,34 @@ import {
   obtenirCataloguePlans,
   trouverPlanParCode,
 } from '../services/serviceAbonnement';
+import { utiliserTraduction, type DictionnaireTraduction } from '../traductions';
 import type {
   CodeDevise,
   DevisSouscription,
   FrequenceFacturation,
   ModaliteSouscription,
 } from '../types/comptabilite';
+import {
+  depuisCentimes,
+  formaterDateLongue,
+  versCentimes,
+} from '../utilitaires/monnaie';
 
 function formaterDateTimeFr(iso?: string | null): string {
   if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formaterDateLongue(iso);
 }
 
-function libelleModalite(mod?: ModaliteSouscription): string {
-  if (mod === 'essai') return 'Essai gratuit 30 jours';
-  if (mod === 'achat') return 'Souscription payante';
-  return 'Gratuit sans facturation';
+function libelleModalite(ab: DictionnaireTraduction['abonnementPage'], mod?: ModaliteSouscription): string {
+  if (mod === 'essai') return ab.modEssai;
+  if (mod === 'achat') return ab.modAchat;
+  return ab.modGratuit;
 }
 
-function libelleCycle(cycle?: FrequenceFacturation): string {
-  if (cycle === 'annuel') return 'Annuelle';
-  if (cycle === 'mensuel') return 'Mensuelle';
-  return 'Aucune';
+function libelleCycle(ab: DictionnaireTraduction['abonnementPage'], cycle?: FrequenceFacturation): string {
+  if (cycle === 'annuel') return ab.cycleAnnuel;
+  if (cycle === 'mensuel') return ab.cycleMensuel;
+  return ab.cycleAucune;
 }
 
 export function PageAbonnement() {
@@ -75,8 +80,11 @@ export function PageAbonnement() {
     afficherNotification,
   } = utiliserMagasinApplication();
 
+  const { langue, dict, t } = utiliserTraduction();
+  const ab = dict.abonnementPage;
   const entreprise = obtenirEntrepriseActive();
   const activeCompanyId = entreprise.settings.id;
+  const fallbackDevise = entreprise.settings.primaryCurrency || 'USD';
 
   useEffect(() => {
     void rafraichirMonAbonnement();
@@ -126,13 +134,14 @@ export function PageAbonnement() {
   const [actionEnCours, setActionEnCours] = useState(false);
 
   // Formulaire de configuration des tarifs (Propriétaire)
+  const deviseInitiale = planPro?.currency || fallbackDevise;
   const [tarifMensuelUnite, setTarifMensuelUnite] = useState<string>(
-    planPro ? String((planPro.monthlyPriceCents || 0) / 100) : '0'
+    planPro ? String(depuisCentimes(planPro.monthlyPriceCents || 0, deviseInitiale)) : '0'
   );
   const [tarifAnnuelUnite, setTarifAnnuelUnite] = useState<string>(
-    planPro ? String((planPro.annualPriceCents || 0) / 100) : '0'
+    planPro ? String(depuisCentimes(planPro.annualPriceCents || 0, deviseInitiale)) : '0'
   );
-  const [tarifDevise, setTarifDevise] = useState<CodeDevise>(planPro?.currency || 'HTG');
+  const [tarifDevise, setTarifDevise] = useState<CodeDevise>(deviseInitiale);
   const [joursEssai, setJoursEssai] = useState<string>(
     String(planPro?.trialDurationDays ?? 30)
   );
@@ -140,9 +149,10 @@ export function PageAbonnement() {
 
   useEffect(() => {
     if (planPro) {
-      setTarifMensuelUnite(String((planPro.monthlyPriceCents || 0) / 100));
-      setTarifAnnuelUnite(String((planPro.annualPriceCents || 0) / 100));
-      setTarifDevise(planPro.currency || 'HTG');
+      const dev = planPro.currency || fallbackDevise;
+      setTarifMensuelUnite(String(depuisCentimes(planPro.monthlyPriceCents || 0, dev)));
+      setTarifAnnuelUnite(String(depuisCentimes(planPro.annualPriceCents || 0, dev)));
+      setTarifDevise(dev);
       setJoursEssai(String(planPro.trialDurationDays ?? 30));
     }
   }, [
@@ -150,6 +160,7 @@ export function PageAbonnement() {
     planPro?.annualPriceCents,
     planPro?.currency,
     planPro?.trialDurationDays,
+    fallbackDevise,
   ]);
 
   const paiementEnAttente = useMemo(
@@ -166,15 +177,15 @@ export function PageAbonnement() {
 
   const modulesAcces = useMemo(
     () => [
-      { nom: 'Multi-devises & réévaluation', actif: accesProOuvert && Boolean(planActuel?.limits.multiCurrency) },
-      { nom: 'Rapprochement bancaire & règles', actif: accesProOuvert && Boolean(planActuel?.limits.bankReconciliation) },
-      { nom: 'Paie mensuelle & employés', actif: accesProOuvert && Boolean(planActuel?.limits.payroll) },
-      { nom: 'Projets & temps facturable', actif: accesProOuvert && Boolean(planActuel?.limits.projects) },
-      { nom: 'Stocks avancés & bons de commande', actif: accesProOuvert && Boolean(planActuel?.limits.inventoryAdvanced) },
-      { nom: 'Automatisations récurrentes', actif: accesProOuvert && Boolean(planActuel?.limits.automation) },
-      { nom: 'Portail comptable externe', actif: accesProOuvert && Boolean(planActuel?.limits.externalAccountant) },
+      { nom: ab.modMultiDevises, actif: accesProOuvert && Boolean(planActuel?.limits.multiCurrency) },
+      { nom: ab.modRapprochement, actif: accesProOuvert && Boolean(planActuel?.limits.bankReconciliation) },
+      { nom: ab.modPaie, actif: accesProOuvert && Boolean(planActuel?.limits.payroll) },
+      { nom: ab.modProjets, actif: accesProOuvert && Boolean(planActuel?.limits.projects) },
+      { nom: ab.modStocks, actif: accesProOuvert && Boolean(planActuel?.limits.inventoryAdvanced) },
+      { nom: ab.modAutomatisation, actif: accesProOuvert && Boolean(planActuel?.limits.automation) },
+      { nom: ab.modPortailComptable, actif: accesProOuvert && Boolean(planActuel?.limits.externalAccountant) },
     ],
-    [accesProOuvert, planActuel]
+    [accesProOuvert, planActuel, ab]
   );
 
   const gererChangementForfait = async () => {
@@ -184,9 +195,8 @@ export function PageAbonnement() {
 
     if (!estGratuit && mod === 'achat' && devisSelection && !devisSelection.pricingConfigured) {
       afficherNotification({
-        title: 'Tarif payant non configuré',
-        description:
-          "Configurez d'abord un tarif mensuel ou annuel supérieur à 0 dans la section ci-dessous avant d'initier un paiement.",
+        title: ab.errTarifNonConfigTitre,
+        description: ab.errTarifNonConfigDesc,
         variant: 'erreur',
       });
       return;
@@ -212,8 +222,8 @@ export function PageAbonnement() {
 
   const gererEnregistrementTarifs = async (e: React.FormEvent) => {
     e.preventDefault();
-    const mensuel = Math.round(Math.max(0, Number(tarifMensuelUnite) || 0) * 100);
-    const annuel = Math.round(Math.max(0, Number(tarifAnnuelUnite) || 0) * 100);
+    const mensuel = versCentimes(Math.max(0, Number(tarifMensuelUnite) || 0), tarifDevise);
+    const annuel = versCentimes(Math.max(0, Number(tarifAnnuelUnite) || 0), tarifDevise);
     const essai = Math.max(0, Math.round(Number(joursEssai) || 0));
     setTarifEnCours(true);
     try {
@@ -229,8 +239,8 @@ export function PageAbonnement() {
   };
 
   const apercuEconomieAnnuelle = useMemo(() => {
-    const m = Math.round(Math.max(0, Number(tarifMensuelUnite) || 0) * 100);
-    const a = Math.round(Math.max(0, Number(tarifAnnuelUnite) || 0) * 100);
+    const m = versCentimes(Math.max(0, Number(tarifMensuelUnite) || 0), tarifDevise);
+    const a = versCentimes(Math.max(0, Number(tarifAnnuelUnite) || 0), tarifDevise);
     if (m > 0 && a > 0 && a < m * 12) {
       const diff = m * 12 - a;
       return {
@@ -239,16 +249,16 @@ export function PageAbonnement() {
       };
     }
     return null;
-  }, [tarifMensuelUnite, tarifAnnuelUnite]);
+  }, [tarifMensuelUnite, tarifAnnuelUnite, tarifDevise]);
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Forfait & abonnement"
-        subtitle={`Gestion du forfait, de la période d'essai et des paiements pour « ${entreprise.settings.name} »`}
+        title={ab.titre}
+        subtitle={t('abonnementPage.sousTitre', { nom: entreprise.settings.name })}
         actions={
           <BoutonSecondaire onClick={() => void rafraichirMonAbonnement()}>
-            <RefreshCw className="w-3.5 h-3.5" /> Actualiser l'état serveur
+            <RefreshCw className="w-3.5 h-3.5" /> {ab.actualiserEtatServeur}
           </BoutonSecondaire>
         }
       />
@@ -258,11 +268,10 @@ export function PageAbonnement() {
         <div className="p-4 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/35 text-xs text-red-900 dark:text-red-200 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <div className="font-bold text-sm">Période d'essai ou abonnement expiré</div>
+            <div className="font-bold text-sm">{ab.banExpireTitre}</div>
             <p>
-              <strong>100 % de vos données comptables, factures, clients et écritures sont conservées intactes.</strong>{' '}
-              Les fonctions avancées Pro et l'ajout de nouveaux utilisateurs sont suspendus jusqu'à l'activation d'un
-              abonnement payant ou le passage au forfait Gratuit limité.
+              <strong>{ab.banExpireDesc1}</strong>{' '}
+              {ab.banExpireDesc2}
             </p>
           </div>
         </div>
@@ -272,7 +281,7 @@ export function PageAbonnement() {
         <div className="p-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 text-xs text-amber-900 dark:text-amber-100 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold text-sm">Fin de période d'essai imminente</div>
+            <div className="font-bold text-sm">{ab.banEssaiTitre}</div>
             <p className="mt-0.5">{alerteEssai.message}</p>
           </div>
         </div>
@@ -282,11 +291,14 @@ export function PageAbonnement() {
         <div className="p-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 text-xs text-amber-900 dark:text-amber-100 flex items-start gap-3">
           <CreditCard className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <div className="font-bold text-sm">Confirmation de paiement en attente</div>
+            <div className="font-bold text-sm">{ab.banPaiementAttenteTitre}</div>
             <p className="mt-0.5">
               {abonnement.pendingUpgradePlanCode
-                ? `Une demande de passage vers « ${abonnement.pendingUpgradePlanCode} » (${libelleCycle(abonnement.pendingUpgradeCycle)}) attend la validation serveur du paiement.`
-                : "Votre souscription payante attend la confirmation de la passerelle de paiement avant l'activation complète."}
+                ? t('abonnementPage.banUpgradeAttente', {
+                    plan: abonnement.pendingUpgradePlanCode,
+                    cycle: libelleCycle(ab, abonnement.pendingUpgradeCycle),
+                  })
+                : ab.banSouscriptionAttente}
             </p>
           </div>
         </div>
@@ -295,43 +307,43 @@ export function PageAbonnement() {
       {/* KPI Résumé */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <CarteStatistique
-          label="Forfait actif"
-          value={abonnement?.planNameSnapshot || planActuel?.name || 'Formule Pro PME'}
-          meta={libelleModalite(abonnement?.modality)}
+          label={ab.kpiForfaitActif}
+          value={abonnement?.planNameSnapshot || planActuel?.name || dict.abonnementSelecteur.plansDefaults.proName}
+          meta={libelleModalite(ab, abonnement?.modality)}
           tone={abonnement?.status === 'expire' ? 'danger' : 'positive'}
         />
         <CarteStatistique
-          label="Fréquence & tarif enregistré"
+          label={ab.kpiFreqTarif}
           value={
             planActuel?.isFree
               ? `0 ${planActuel.currency}`
               : abonnement && abonnement.unitPriceCentsSnapshot > 0
                 ? formaterMontantAbonnement(abonnement.unitPriceCentsSnapshot, abonnement.currencySnapshot)
-                : 'Tarif à configurer'
+                : ab.tarifAConfigurer
           }
-          meta={`Cycle : ${libelleCycle(abonnement?.billingCycle)}`}
+          meta={t('abonnementPage.cycleMeta', { cycle: libelleCycle(ab, abonnement?.billingCycle) })}
         />
         <CarteStatistique
-          label={abonnement?.status === 'essai' ? "Fin de l'essai" : 'Prochaine échéance'}
+          label={abonnement?.status === 'essai' ? ab.kpiFinEssai : ab.kpiProchaineEcheance}
           value={
             abonnement?.status === 'essai'
               ? formaterDateTimeFr(abonnement.trialEndAt)
               : formaterDateTimeFr(abonnement?.currentPeriodEnd || abonnement?.nextBillingAt)
           }
-          meta={`Démarré le ${formaterDateTimeFr(abonnement?.startedAt)}`}
+          meta={t('abonnementPage.demarreLe', { date: formaterDateTimeFr(abonnement?.startedAt) })}
           tone={alerteEssai.isWarning ? 'warning' : 'neutral'}
         />
         <CarteStatistique
-          label="Utilisateurs actifs"
+          label={ab.kpiUtilisateursActifs}
           value={
             limiteUtilisateurs.maxUsers !== null
               ? `${limiteUtilisateurs.currentActiveUsers} / ${limiteUtilisateurs.maxUsers}`
-              : `${limiteUtilisateurs.currentActiveUsers} / Illimité`
+              : `${limiteUtilisateurs.currentActiveUsers} / ${ab.illimite}`
           }
           meta={
             limiteUtilisateurs.allowed
-              ? 'Quota disponible'
-              : 'Limite atteinte sur le forfait'
+              ? ab.quotaDisponible
+              : ab.limiteAtteinte
           }
           tone={limiteUtilisateurs.allowed ? 'neutral' : 'warning'}
         />
@@ -342,11 +354,11 @@ export function PageAbonnement() {
         abonnement?.status === 'en_attente_paiement' ||
         abonnement?.pendingUpgradePlanCode) && (
         <Carte
-          title="Finalisation du paiement en attente"
-          subtitle="L'activation de la formule payante dépend exclusivement de la confirmation vérifiée par le serveur."
+          title={ab.cartePaiementTitre}
+          subtitle={ab.cartePaiementSousTitre}
           action={
             <BoutonSecondaire onClick={() => void rafraichirMonAbonnement()}>
-              <RefreshCw className="w-3.5 h-3.5" /> Vérifier le statut
+              <RefreshCw className="w-3.5 h-3.5" /> {ab.verifierStatut}
             </BoutonSecondaire>
           }
         >
@@ -355,7 +367,7 @@ export function PageAbonnement() {
               <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-slate-500 dark:text-slate-400">Référence transaction</div>
+                    <div className="text-slate-500 dark:text-slate-400">{ab.referenceTransaction}</div>
                     <div className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
                       {paiementEnAttente.transactionReference}
                     </div>
@@ -370,26 +382,26 @@ export function PageAbonnement() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400">Passerelle : </span>
+                    <span className="text-slate-500 dark:text-slate-400">{ab.passerelleLabel} </span>
                     <span className="font-semibold">{paiementEnAttente.provider}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400">Forfait visé : </span>
+                    <span className="text-slate-500 dark:text-slate-400">{ab.forfaitViseLabel} </span>
                     <span className="font-semibold">
-                      {paiementEnAttente.planCode} ({libelleCycle(paiementEnAttente.billingCycle)})
+                      {paiementEnAttente.planCode} ({libelleCycle(ab, paiementEnAttente.billingCycle)})
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 dark:text-slate-400">Configuration passerelle : </span>
+                    <span className="text-slate-500 dark:text-slate-400">{ab.configPasserelleLabel} </span>
                     <span className="font-semibold">
-                      {gateway.configured ? 'Configurée' : 'Mode hors ligne / dev'}
+                      {gateway.configured ? ab.configPasserelleOui : ab.configPasserelleNon}
                     </span>
                   </div>
                 </div>
 
                 {paiementEnAttente.providerTransactionId && (
                   <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                    ID transaction passerelle :{' '}
+                    {ab.idTxPasserelle}{' '}
                     <code className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono">
                       {paiementEnAttente.providerTransactionId}
                     </code>
@@ -399,7 +411,7 @@ export function PageAbonnement() {
                 {estProprietaire && gateway.devSimulationAllowed && (
                   <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Environnement de développement actif (simulation désactivée en production HTTP 403) :
+                      {ab.envDevActif}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
                       <BoutonPrincipal
@@ -410,18 +422,18 @@ export function PageAbonnement() {
                           })
                         }
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Simuler paiement réussi (dev)
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {ab.simulerPaiementReussi}
                       </BoutonPrincipal>
                       <BoutonSecondaire
                         onClick={() =>
                           void confirmerPaiementDevAction({
                             transactionReference: paiementEnAttente.transactionReference,
                             outcome: 'ECHOUE',
-                            reason: 'Refus simulé en environnement de développement',
+                            reason: ab.refusSimuleDev,
                           })
                         }
                       >
-                        <X className="w-3.5 h-3.5" /> Simuler échec paiement (dev)
+                        <X className="w-3.5 h-3.5" /> {ab.simulerPaiementEchec}
                       </BoutonSecondaire>
                     </div>
                   </div>
@@ -431,8 +443,7 @@ export function PageAbonnement() {
               estProprietaire && (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-slate-600 dark:text-slate-300">
-                    Aucune tentative de paiement en attente active. Initiez une session pour obtenir une référence de
-                    transaction sécurisée.
+                    {ab.aucuneTentativeActive}
                   </p>
                   <BoutonPrincipal
                     onClick={() =>
@@ -446,7 +457,7 @@ export function PageAbonnement() {
                       })
                     }
                   >
-                    <CreditCard className="w-3.5 h-3.5" /> Initier une tentative de paiement
+                    <CreditCard className="w-3.5 h-3.5" /> {ab.initierPaiement}
                   </BoutonPrincipal>
                 </div>
               )
@@ -459,41 +470,41 @@ export function PageAbonnement() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <Carte
           className="lg:col-span-5"
-          title="Détails de l'abonnement actif"
+          title={ab.detailsAbonnementTitre}
           action={abonnement && <BadgeStatut status={abonnement.status} />}
         >
           <div className="space-y-3 text-xs">
             <dl className="space-y-2">
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500 dark:text-slate-400">Entreprise</dt>
+                <dt className="text-slate-500 dark:text-slate-400">{ab.entrepriseLabel}</dt>
                 <dd className="font-semibold text-slate-900 dark:text-slate-100">{entreprise.settings.name}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500 dark:text-slate-400">Code du forfait</dt>
+                <dt className="text-slate-500 dark:text-slate-400">{ab.codeForfaitLabel}</dt>
                 <dd className="font-mono text-slate-900 dark:text-slate-100">{abonnement?.planCode || 'pro'}</dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500 dark:text-slate-400">Modalité</dt>
+                <dt className="text-slate-500 dark:text-slate-400">{ab.modaliteLabel}</dt>
                 <dd className="font-medium text-slate-900 dark:text-slate-100">
-                  {libelleModalite(abonnement?.modality)}
+                  {libelleModalite(ab, abonnement?.modality)}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500 dark:text-slate-400">Fréquence</dt>
+                <dt className="text-slate-500 dark:text-slate-400">{ab.frequenceLabel}</dt>
                 <dd className="font-medium text-slate-900 dark:text-slate-100">
-                  {libelleCycle(abonnement?.billingCycle)}
+                  {libelleCycle(ab, abonnement?.billingCycle)}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-slate-500 dark:text-slate-400">Renouvellement automatique</dt>
+                <dt className="text-slate-500 dark:text-slate-400">{ab.renouvellementAutoLabel}</dt>
                 <dd className="font-medium text-slate-900 dark:text-slate-100">
                   {planActuel?.isFree
-                    ? 'Non applicable (gratuit)'
+                    ? ab.nonApplicableGratuit
                     : abonnement?.cancelAtPeriodEnd
-                      ? 'Annulé en fin de période'
+                      ? ab.annuleFinPeriode
                       : abonnement?.autoRenew
-                        ? 'Actif'
-                        : 'Désactivé'}
+                        ? ab.actif
+                        : ab.desactive}
                 </dd>
               </div>
             </dl>
@@ -504,8 +515,8 @@ export function PageAbonnement() {
                   onClick={() => void basculerRenouvellementAuto(!abonnement.cancelAtPeriodEnd)}
                 >
                   {abonnement.cancelAtPeriodEnd
-                    ? 'Réactiver le renouvellement automatique'
-                    : 'Annuler le renouvellement automatique'}
+                    ? ab.reactiverRenouvellement
+                    : ab.annulerRenouvellement}
                 </BoutonSecondaire>
               </div>
             )}
@@ -514,8 +525,8 @@ export function PageAbonnement() {
 
         <Carte
           className="lg:col-span-7"
-          title="Périmètre fonctionnel de votre forfait"
-          subtitle="État des modules activés pour votre dossier actif"
+          title={ab.perimetreTitre}
+          subtitle={ab.perimetreSousTitre}
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             {modulesAcces.map((m) => (
@@ -526,11 +537,11 @@ export function PageAbonnement() {
                 <span className="text-slate-700 dark:text-slate-200">{m.nom}</span>
                 {m.actif ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold shrink-0">
-                    <Check className="w-3.5 h-3.5" /> Inclus
+                    <Check className="w-3.5 h-3.5" /> {ab.inclus}
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-medium shrink-0">
-                    <Lock className="w-3.5 h-3.5" /> Verrouillé
+                    <Lock className="w-3.5 h-3.5" /> {ab.verrouille}
                   </span>
                 )}
               </div>
@@ -542,8 +553,8 @@ export function PageAbonnement() {
       {/* Changer de forfait ou fréquence */}
       {estProprietaire && (
         <Carte
-          title="Changer de forfait ou de fréquence de facturation"
-          subtitle="Le serveur recalcule automatiquement le devis et préserve l'ensemble de vos données comptables."
+          title={ab.changerForfaitTitre}
+          subtitle={ab.changerForfaitSousTitre}
         >
           <div className="space-y-4">
             <SelecteurForfaitSouscription
@@ -562,7 +573,7 @@ export function PageAbonnement() {
             <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
               <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                Aucune donnée comptable n'est supprimée lors d'un changement ou d'une rétrogradation.
+                {ab.noteConservationDonnees}
               </span>
               <BoutonPrincipal
                 disabled={
@@ -574,12 +585,12 @@ export function PageAbonnement() {
                 onClick={() => void gererChangementForfait()}
               >
                 {actionEnCours
-                  ? 'Traitement en cours…'
+                  ? ab.traitementEnCours
                   : selectedPlanCode === 'gratuit_limite'
-                    ? 'Passer au forfait Gratuit limité'
+                    ? ab.passerGratuitLimite
                     : selectedModality === 'essai'
-                      ? "Démarrer l'essai gratuit"
-                      : 'Valider et passer au paiement'}
+                      ? ab.demarrerEssaiGratuit
+                      : ab.validerPasserPaiement}
               </BoutonPrincipal>
             </div>
           </div>
@@ -589,21 +600,21 @@ export function PageAbonnement() {
       {/* Configuration des tarifs administrateur / propriétaire */}
       {estProprietaire && (
         <Carte
-          title="Configuration des tarifs commerciaux (Formule Pro PME)"
-          subtitle="Les montants définis ici servent de référence serveur pour tous les devis et paiements. Laissez à 0 tant que la grille tarifaire n'est pas publiée."
+          title={ab.configTarifsTitre}
+          subtitle={ab.configTarifsSousTitre}
           action={<Settings className="w-4 h-4 text-slate-400" />}
         >
           <form onSubmit={gererEnregistrementTarifs} className="space-y-4 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label htmlFor="tarif-mensuel" className="block font-semibold mb-1">
-                  Tarif mensuel ({tarifDevise})
+                  {t('abonnementPage.tarifMensuelLabel', { dev: tarifDevise })}
                 </label>
                 <input
                   id="tarif-mensuel"
                   type="number"
                   min={0}
-                  step="0.01"
+                  step={obtenirDecimalesDevise(tarifDevise) === 0 ? '1' : obtenirDecimalesDevise(tarifDevise) === 3 ? '0.001' : '0.01'}
                   value={tarifMensuelUnite}
                   onChange={(e) => setTarifMensuelUnite(e.target.value)}
                   className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -611,13 +622,13 @@ export function PageAbonnement() {
               </div>
               <div>
                 <label htmlFor="tarif-annuel" className="block font-semibold mb-1">
-                  Tarif annuel ({tarifDevise})
+                  {t('abonnementPage.tarifAnnuelLabel', { dev: tarifDevise })}
                 </label>
                 <input
                   id="tarif-annuel"
                   type="number"
                   min={0}
-                  step="0.01"
+                  step={obtenirDecimalesDevise(tarifDevise) === 0 ? '1' : obtenirDecimalesDevise(tarifDevise) === 3 ? '0.001' : '0.01'}
                   value={tarifAnnuelUnite}
                   onChange={(e) => setTarifAnnuelUnite(e.target.value)}
                   className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -625,7 +636,7 @@ export function PageAbonnement() {
               </div>
               <div>
                 <label htmlFor="tarif-devise" className="block font-semibold mb-1">
-                  Devise de facturation
+                  {ab.deviseFacturationLabel}
                 </label>
                 <select
                   id="tarif-devise"
@@ -633,15 +644,16 @@ export function PageAbonnement() {
                   onChange={(e) => setTarifDevise(e.target.value as CodeDevise)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="HTG">HTG</option>
-                  <option value="USD">USD</option>
-                  <option value="EUR">EUR</option>
-                  <option value="CAD">CAD</option>
+                  {listerDevises().map((d) => (
+                    <option key={d.code} value={d.code}>
+                      {libelleDeviseSelonLangue(d.code, langue)}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
                 <label htmlFor="tarif-essai" className="block font-semibold mb-1">
-                  Durée d'essai (jours)
+                  {ab.dureeEssaiJoursLabel}
                 </label>
                 <input
                   id="tarif-essai"
@@ -659,18 +671,18 @@ export function PageAbonnement() {
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 {apercuEconomieAnnuelle ? (
                   <span>
-                    Économie annuelle réelle calculée :{' '}
+                    {ab.economieAnnuelleCalculee}{' '}
                     <strong className="font-mono text-emerald-700 dark:text-emerald-400">
                       {formaterMontantAbonnement(apercuEconomieAnnuelle.cents, tarifDevise)} (-
                       {apercuEconomieAnnuelle.percent} %)
                     </strong>
                   </span>
                 ) : (
-                  <span>Aucune remise annuelle calculée tant que annuel n'est pas inférieur à 12 × mensuel.</span>
+                  <span>{ab.aucuneRemiseAnnuelle}</span>
                 )}
               </div>
               <BoutonPrincipal type="submit" disabled={tarifEnCours}>
-                {tarifEnCours ? 'Enregistrement…' : 'Enregistrer les tarifs'}
+                {tarifEnCours ? ab.enregistrement : ab.enregistrerTarifs}
               </BoutonPrincipal>
             </div>
           </form>
@@ -681,22 +693,22 @@ export function PageAbonnement() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <Carte
           className="lg:col-span-6"
-          title="Historique des paiements"
-          subtitle={`${paiements.length} transaction(s) enregistrée(s)`}
+          title={ab.historiquePaiementsTitre}
+          subtitle={t('abonnementPage.historiquePaiementsSousTitre', { count: paiements.length })}
         >
           {paiements.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-              Aucun paiement d'abonnement enregistré pour ce dossier.
+              {ab.aucunPaiementEnregistre}
             </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <th className="py-2 pr-3 font-medium">Référence</th>
-                    <th className="py-2 pr-3 font-medium">Cycle</th>
-                    <th className="py-2 pr-3 font-medium text-right">Montant</th>
-                    <th className="py-2 font-medium">Statut</th>
+                    <th className="py-2 pr-3 font-medium">{ab.colReference}</th>
+                    <th className="py-2 pr-3 font-medium">{ab.colCycle}</th>
+                    <th className="py-2 pr-3 font-medium text-right">{ab.colMontant}</th>
+                    <th className="py-2 font-medium">{ab.colStatut}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -708,7 +720,7 @@ export function PageAbonnement() {
                           {formaterDateTimeFr(p.createdAt)}
                         </div>
                       </td>
-                      <td className="py-2 pr-3">{libelleCycle(p.billingCycle)}</td>
+                      <td className="py-2 pr-3">{libelleCycle(ab, p.billingCycle)}</td>
                       <td className="py-2 pr-3 text-right font-mono tabular-nums font-semibold">
                         {formaterMontantAbonnement(p.amountCents, p.currency)}
                       </td>
@@ -725,12 +737,12 @@ export function PageAbonnement() {
 
         <Carte
           className="lg:col-span-6"
-          title="Journal des événements d'abonnement"
-          subtitle={`${historique.length} événement(s) tracé(s)`}
+          title={ab.journalEvenementsTitre}
+          subtitle={t('abonnementPage.journalEvenementsSousTitre', { count: historique.length })}
         >
           {historique.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-              Aucun événement d'abonnement consigné.
+              {ab.aucunEvenement}
             </p>
           ) : (
             <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1 text-xs">
@@ -748,9 +760,15 @@ export function PageAbonnement() {
                     </span>
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap gap-2">
-                    <span>Par {ev.actorName}</span>
-                    {ev.newPlanCode && <span>· Forfait : {ev.newPlanCode}</span>}
-                    {ev.newStatus && <span>· Statut : {ev.newStatus}</span>}
+                    <span>{t('abonnementPage.parActeur', { nom: ev.actorName })}</span>
+                    {ev.newPlanCode && <span>{t('abonnementPage.evtForfait', { code: ev.newPlanCode })}</span>}
+                    {ev.newStatus && (
+                      <span>
+                        {t('abonnementPage.evtStatut', {
+                          statut: (dict.statuts as Record<string, string>)[ev.newStatus] || ev.newStatus,
+                        })}
+                      </span>
+                    )}
                     {ev.amountCents > 0 && (
                       <span className="font-mono tabular-nums">
                         · {formaterMontantAbonnement(ev.amountCents, ev.currency)}

@@ -7,12 +7,25 @@ import { FileUp } from 'lucide-react';
 import { EntetePage, TableauDonnees } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { identifiantSuivantMoteur } from '../moteur/moteurComptable';
-import { formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { utiliserTraduction } from '../traductions';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
 
 export function PageDocuments() {
   const { obtenirEntrepriseActive, ajouterPieceJointe } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const dp = dict.documentsPage;
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
   const [yearFilter, setYearFilter] = useState('tous');
+
+  const fiscalYears = Array.from(
+    new Set([
+      'tous',
+      company.settings.fiscalYearLabel,
+      ...company.attachments.map((a) => a.fiscalYear).filter(Boolean),
+    ])
+  );
 
   const docs = company.attachments.filter((a) =>
     yearFilter === 'tous' ? true : a.fiscalYear === yearFilter
@@ -24,20 +37,20 @@ export function PageDocuments() {
       fileName: file.name,
       fileType: file.type || 'application/pdf',
       sizeBytes: file.size,
-      fiscalYear: '2026-2027',
+      fiscalYear: company.settings.fiscalYearLabel || `${todayIso.slice(0, 4)}`,
       uploadedAt: new Date().toISOString(),
-      uploadedBy: 'Utilisateur actuel',
-      extractedVendor: 'Extraction simulée',
-      extractedDate: '2026-11-22',
-      extractedAmountCents: versCentimes(12_500),
+      uploadedBy: dp.utilisateurActuel,
+      extractedVendor: dp.extractionSimulee,
+      extractedDate: todayIso,
+      extractedAmountCents: versCentimes(12_500, baseCurrency),
     });
   };
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Pièces jointes & bibliothèque documentaire"
-        subtitle="Reçus numérisés, factures fournisseurs, contrats et justificatifs classés par exercice"
+        title={dp.titre}
+        subtitle={dp.sousTitre}
         actions={
           <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer">
             <input
@@ -48,13 +61,13 @@ export function PageDocuments() {
                 if (f) handleUpload(f);
               }}
             />
-            <FileUp className="w-4 h-4" /> Importer un justificatif
+            <FileUp className="w-4 h-4" /> {dp.importerJustificatif}
           </label>
         }
       />
 
-      <div className="flex gap-2">
-        {['tous', '2026-2027', '2025-2026'].map((yr) => (
+      <div className="flex flex-wrap gap-2">
+        {fiscalYears.map((yr) => (
           <button
             key={yr}
             type="button"
@@ -65,33 +78,33 @@ export function PageDocuments() {
                 : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
             }`}
           >
-            {yr === 'tous' ? 'Tous les exercices' : `Exercice ${yr}`}
+            {yr === 'tous' ? dp.tousExercices : t('documentsPage.exercicePrefix', { yr })}
           </button>
         ))}
       </div>
 
       <TableauDonnees
         data={docs}
-        searchPlaceholder="Rechercher un fichier ou fournisseur extrait…"
+        searchPlaceholder={dp.rechercherPlaceholder}
         searchFilter={(d, q) =>
           d.fileName.toLowerCase().includes(q) || (d.extractedVendor || '').toLowerCase().includes(q)
         }
         columns={[
-          { key: 'name', header: 'Fichier', render: (d) => <span className="font-semibold text-xs">{d.fileName}</span> },
-          { key: 'yr', header: 'Exercice', render: (d) => <span className="font-mono text-xs">{d.fiscalYear}</span> },
-          { key: 'date', header: 'Ajouté le', render: (d) => <span className="font-mono text-xs">{formaterDateFr(d.uploadedAt)}</span> },
+          { key: 'name', header: dp.colFichier, render: (d) => <span className="font-semibold text-xs">{d.fileName}</span> },
+          { key: 'yr', header: dp.colExercice, render: (d) => <span className="font-mono text-xs">{d.fiscalYear}</span> },
+          { key: 'date', header: dp.colAjouteLe, render: (d) => <span className="font-mono text-xs">{formaterDateFr(d.uploadedAt)}</span> },
           {
             key: 'link',
-            header: 'Transaction liée',
-            render: (d) => <span className="font-mono text-xs">{d.linkedLabel || 'Non rattaché'}</span>,
+            header: dp.colTransactionLiee,
+            render: (d) => <span className="font-mono text-xs">{d.linkedLabel || dp.nonRattache}</span>,
           },
           {
             key: 'ocr',
-            header: 'Données extraites (simulées)',
+            header: dp.colDonneesExtraites,
             render: (d) =>
               d.extractedAmountCents ? (
                 <span className="text-xs text-slate-600 dark:text-slate-300">
-                  {d.extractedVendor} · {formaterMontant(d.extractedAmountCents, 'HTG')}
+                  {d.extractedVendor} · {formaterMontant(d.extractedAmountCents, baseCurrency)}
                 </span>
               ) : (
                 <span className="text-xs text-slate-400">—</span>

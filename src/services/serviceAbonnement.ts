@@ -4,6 +4,7 @@
 // configuration administrateur (base / environnement).
 // ============================================================================
 
+import { obtenirDictionnaire, traduire } from '../traductions';
 import type {
   AbonnementEntreprise,
   CodeDevise,
@@ -14,6 +15,7 @@ import type {
   ModaliteSouscription,
   PlanAbonnement,
 } from '../types/comptabilite';
+import { formaterMontant } from '../utilitaires/monnaie';
 
 export const JOURS_ALERTE_PRE_EXPIRATION = 5;
 
@@ -27,9 +29,16 @@ function lirePrixEnvCentimes(nom: string, defaut = 0): number {
   return defaut;
 }
 
-export function construirePlansAbonnementParDefaut(nowIso = new Date().toISOString()): PlanAbonnement[] {
+export function construirePlansAbonnementParDefaut(
+  nowIso = new Date().toISOString(),
+  defaultCurrency: CodeDevise = 'USD'
+): PlanAbonnement[] {
   const proMensuel = lirePrixEnvCentimes('CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS', 0);
   const proAnnuel = lirePrixEnvCentimes('CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS', 0);
+  const envDevise =
+    typeof process !== 'undefined' && process.env?.CLAIRLIVRE_SUBSCRIPTION_CURRENCY
+      ? process.env.CLAIRLIVRE_SUBSCRIPTION_CURRENCY.trim().toUpperCase()
+      : defaultCurrency;
 
   return [
     {
@@ -37,7 +46,7 @@ export function construirePlansAbonnementParDefaut(nowIso = new Date().toISOStri
       name: 'Gratuit limité',
       description: 'Démarrage comptable essentiel en partie double pour un utilisateur unique.',
       tagline: 'Démarrage simplifié sans facturation',
-      currency: 'HTG',
+      currency: envDevise,
       monthlyPriceCents: 0,
       annualPriceCents: 0,
       allowsMonthly: false,
@@ -72,7 +81,7 @@ export function construirePlansAbonnementParDefaut(nowIso = new Date().toISOStri
       description:
         'Gestion comptable complète : multi-devises, rapprochement bancaire, paie, projets, stocks avancés et portail comptable.',
       tagline: 'Multi-devises, paie, projets, stocks & collaboration équipe',
-      currency: 'HTG',
+      currency: envDevise,
       monthlyPriceCents: proMensuel,
       annualPriceCents: proAnnuel,
       allowsMonthly: true,
@@ -84,7 +93,7 @@ export function construirePlansAbonnementParDefaut(nowIso = new Date().toISOStri
       displayOrder: 2,
       features: [
         'Tout le forfait Gratuit limité',
-        'Multi-devises (HTG, USD, EUR, CAD) et réévaluation',
+        'Multi-devises ISO (USD, EUR, CAD, HTG, XOF...) et réévaluation',
         'Rapprochement bancaire, règles et chèques',
         'Stocks avancés (CMUP/FIFO), bons de commande et réceptions',
         'Paie mensuelle, employés et notes de frais',
@@ -198,7 +207,7 @@ export function calculerDevisSouscription(parametres: {
   const nowIso = parametres.nowIso || new Date().toISOString();
 
   if (!plan.isActive) {
-    return { ok: false, error: `Le forfait « ${plan.name} » n'est pas disponible actuellement.` };
+    return { ok: false, error: traduire('serviceAbonnement.planIndisponible', { nom: plan.name }) };
   }
 
   if (plan.isFree) {
@@ -227,11 +236,11 @@ export function calculerDevisSouscription(parametres: {
   }
 
   if (modality === 'gratuit') {
-    return { ok: false, error: `Le forfait payant « ${plan.name} » nécessite un essai ou un achat.` };
+    return { ok: false, error: traduire('serviceAbonnement.planPayantReq', { nom: plan.name }) };
   }
 
   if (modality === 'essai' && !plan.trialEligible) {
-    return { ok: false, error: `Le forfait « ${plan.name} » ne propose pas de période d'essai.` };
+    return { ok: false, error: traduire('serviceAbonnement.planSansEssai', { nom: plan.name }) };
   }
 
   const cycleResolu: FrequenceFacturation =
@@ -246,13 +255,13 @@ export function calculerDevisSouscription(parametres: {
             : 'aucun';
 
   if (cycleResolu === 'aucun') {
-    return { ok: false, error: `Aucune fréquence de facturation active pour « ${plan.name} ».` };
+    return { ok: false, error: traduire('serviceAbonnement.aucuneFrequence', { nom: plan.name }) };
   }
   if (billingCycle === 'mensuel' && !plan.allowsMonthly) {
-    return { ok: false, error: `La facturation mensuelle n'est pas activée pour « ${plan.name} ».` };
+    return { ok: false, error: traduire('serviceAbonnement.mensuelleDesactivee', { nom: plan.name }) };
   }
   if (billingCycle === 'annuel' && !plan.allowsAnnual) {
-    return { ok: false, error: `La facturation annuelle n'est pas activée pour « ${plan.name} ».` };
+    return { ok: false, error: traduire('serviceAbonnement.annuelleDesactivee', { nom: plan.name }) };
   }
 
   const unitPriceCents =
@@ -386,10 +395,10 @@ export function creerAbonnementInitial(parametres: {
     actorName: parametres.actorName,
     reason:
       status === 'gratuit'
-        ? `Création sur le forfait ${plan.name}`
+        ? traduire('serviceAbonnement.raisonGratuit', { nom: plan.name })
         : status === 'essai'
-          ? `Démarrage de l'essai gratuit ${devis.trialDays} jours (${plan.name})`
-          : `Souscription ${plan.name} (${devis.billingCycle}) en attente de confirmation de paiement`,
+          ? traduire('serviceAbonnement.raisonEssai', { jours: devis.trialDays, nom: plan.name })
+          : traduire('serviceAbonnement.raisonAchat', { nom: plan.name, cycle: devis.billingCycle }),
     createdAt: nowIso,
   };
 
@@ -529,8 +538,10 @@ export function evaluerExpirationAbonnement(parametres: {
           newCycle: subscription.billingCycle,
           amountCents: 0,
           currency: subscription.currencySnapshot,
-          actorName: 'Système ClairLivre',
-          reason: `Période d'essai de ${subscription.trialDaysSnapshot} jours expirée (données conservées)`,
+          actorName: obtenirDictionnaire().serviceAbonnement.systemeActeur,
+          reason: traduire('serviceAbonnement.essaiExpireRaison', {
+            jours: subscription.trialDaysSnapshot,
+          }),
           createdAt: nowIso,
         },
       };
@@ -566,8 +577,8 @@ export function evaluerExpirationAbonnement(parametres: {
           newCycle: subscription.billingCycle,
           amountCents: 0,
           currency: subscription.currencySnapshot,
-          actorName: 'Système ClairLivre',
-          reason: "Fin de la période d'abonnement suite à l'annulation du renouvellement",
+          actorName: obtenirDictionnaire().serviceAbonnement.systemeActeur,
+          reason: obtenirDictionnaire().serviceAbonnement.finPeriodeRaison,
           createdAt: nowIso,
         },
       };
@@ -599,8 +610,13 @@ export function obtenirAlertePreExpiration(
       daysRemaining: jours,
       message:
         jours === 0
-          ? "Votre essai gratuit de 30 jours arrive à échéance aujourd'hui. Souscrivez pour conserver vos fonctionnalités Pro."
-          : `Votre essai gratuit expire dans ${jours} jour${jours > 1 ? 's' : ''}. Choisissez une fréquence de facturation pour éviter toute interruption.`,
+          ? obtenirDictionnaire().serviceAbonnement.alerteAujourdHui
+          : traduire(
+              jours > 1
+                ? 'serviceAbonnement.alerteJoursPluriel'
+                : 'serviceAbonnement.alerteJoursSingulier',
+              { jours }
+            ),
     };
   }
   return { isWarning: false, daysRemaining: jours, message: null };
@@ -627,15 +643,13 @@ export function verifierAccesFonctionnalite(
   if (sub.status === 'expire' || sub.status === 'annule') {
     return {
       allowed: false,
-      reason:
-        "Votre abonnement ou période d'essai a expiré. Vos données sont conservées : passez à un forfait actif pour utiliser cette fonctionnalité Pro.",
+      reason: obtenirDictionnaire().serviceAbonnement.gateExpire,
     };
   }
   if (sub.status === 'en_attente_paiement' && !sub.pendingUpgradePlanCode) {
     return {
       allowed: false,
-      reason:
-        'Votre souscription est en attente de confirmation de paiement. Finalisez le paiement ou choisissez le forfait gratuit.',
+      reason: obtenirDictionnaire().serviceAbonnement.gateAttentePaiement,
     };
   }
   const plan = trouverPlanParCode(plans, sub.planCode);
@@ -646,7 +660,7 @@ export function verifierAccesFonctionnalite(
   if (!autorise) {
     return {
       allowed: false,
-      reason: `Fonctionnalité réservée au forfait supérieur (non incluse dans « ${plan.name} »).`,
+      reason: traduire('serviceAbonnement.gatePlanInsuffisant', { nom: plan.name }),
     };
   }
   return { allowed: true };
@@ -669,8 +683,7 @@ export function verifierLimiteUtilisateurs(
       allowed: false,
       currentActiveUsers: actifs,
       maxUsers,
-      reason:
-        "Votre période d'essai ou abonnement est expiré : renouvelez votre forfait avant d'ajouter un nouvel utilisateur.",
+      reason: obtenirDictionnaire().serviceAbonnement.gateUsersExpire,
     };
   }
   if (maxUsers !== null && actifs >= maxUsers) {
@@ -678,19 +691,15 @@ export function verifierLimiteUtilisateurs(
       allowed: false,
       currentActiveUsers: actifs,
       maxUsers,
-      reason: `Le forfait « ${plan?.name || sub.planNameSnapshot} » est limité à ${maxUsers} utilisateur actif. Passez à Pro PME pour inviter votre équipe.`,
+      reason: traduire('serviceAbonnement.gateUsersLimite', {
+        nom: plan?.name || sub.planNameSnapshot,
+        max: maxUsers,
+      }),
     };
   }
   return { allowed: true, currentActiveUsers: actifs, maxUsers };
 }
 
 export function formaterMontantAbonnement(centimes: number, devise: CodeDevise): string {
-  const valeur = (centimes || 0) / 100;
-  const formate = new Intl.NumberFormat('fr-FR', {
-    minimumFractionDigits: valeur % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  })
-    .format(valeur)
-    .replace(/[\u202F\u2009\u2007]/g, '\u00A0');
-  return `${formate}\u00A0${devise}`;
+  return formaterMontant(centimes || 0, devise);
 }

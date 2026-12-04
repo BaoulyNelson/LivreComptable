@@ -9,6 +9,7 @@ import type {
   DonneesCompteResultat,
   DonneesFluxTresorerie,
 } from '../moteur/moteurComptable';
+import { obtenirDictionnaire, traduire } from '../traductions';
 import type {
   BulletinPaie,
   Client,
@@ -84,7 +85,7 @@ export async function analyserTableurImporte(fichier: File): Promise<{
   const tampon = await fichier.arrayBuffer();
   const classeur = XLSX.read(tampon, { type: 'array' });
   const premiereFeuille = classeur.SheetNames[0];
-  if (!premiereFeuille) throw new Error('Le fichier ne contient aucune feuille lisible.');
+  if (!premiereFeuille) throw new Error(obtenirDictionnaire().exportsPdf.erreurAucuneFeuille);
   const feuille = classeur.Sheets[premiereFeuille];
   const lignesBrutes = XLSX.utils.sheet_to_json<Record<string, unknown>>(feuille, { defval: '' });
   const headers = lignesBrutes.length > 0 ? Object.keys(lignesBrutes[0]) : [];
@@ -139,35 +140,43 @@ export function genererPdfDocumentVente(parametres: {
   pdf.setTextColor(15, 23, 42);
   ecrireTextePdf(pdf, company.name, decalageLogoX, 22);
 
+  const d = obtenirDictionnaire().exportsPdf;
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(71, 85, 105);
   ecrireTextePdf(pdf, `${company.address} · ${company.city}, ${company.country}`, decalageLogoX, 28);
-  ecrireTextePdf(pdf, `Tél : ${company.phone} · ${company.email} · NIF : ${company.nif}`, decalageLogoX, 33);
+  const libelleIdFiscal = company.taxIdLabel || d.idFiscalDefaut;
+  const libelleTaxe = company.indirectTaxLabel || d.taxeDefaut;
+  ecrireTextePdf(
+    pdf,
+    `${d.telCourt} ${company.phone} · ${company.email} · ${libelleIdFiscal} : ${company.nif}`,
+    decalageLogoX,
+    33
+  );
 
   const libellesType: Record<DocumentVente['type'], string> = {
-    facture: 'FACTURE',
-    prefacture: 'PRÉFACTURE / PROFORMA',
-    devis: 'DEVIS / ESTIMATION',
-    commande: 'BON DE COMMANDE',
-    note_credit: 'NOTE DE CRÉDIT',
-    recu_vente: 'REÇU DE VENTE',
-    bon_livraison: 'BON DE LIVRAISON',
+    facture: d.typesVente.facture,
+    prefacture: d.typesVente.prefacture,
+    devis: d.typesVente.devis,
+    commande: d.typesVente.commande,
+    note_credit: d.typesVente.note_credit,
+    recu_vente: d.typesVente.recu_vente,
+    bon_livraison: d.typesVente.bon_livraison,
   };
 
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(16);
   pdf.setTextColor(5, 150, 105);
-  ecrireTextePdf(pdf, libellesType[doc.type] || 'DOCUMENT', 194, 22, { align: 'right' });
+  ecrireTextePdf(pdf, libellesType[doc.type] || d.typesVente.document, 194, 22, { align: 'right' });
 
   pdf.setFontSize(10);
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, `N° ${doc.number}`, 194, 28, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.numDoc', { num: doc.number }), 194, 28, { align: 'right' });
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(pdf, `Date : ${formaterDateFr(doc.date)}`, 194, 33, { align: 'right' });
-  ecrireTextePdf(pdf, `Échéance : ${formaterDateFr(doc.dueDate)}`, 194, 38, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.dateColon', { date: formaterDateFr(doc.date) }), 194, 33, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.echeanceColon', { date: formaterDateFr(doc.dueDate) }), 194, 38, { align: 'right' });
 
   // Bloc Client
   pdf.setDrawColor(226, 232, 240);
@@ -176,14 +185,19 @@ export function genererPdfDocumentVente(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(9);
   pdf.setTextColor(100, 116, 139);
-  ecrireTextePdf(pdf, 'DESTINATAIRE / CLIENT', 20, 52);
+  ecrireTextePdf(pdf, d.destinataireClient, 20, 52);
   pdf.setFontSize(11);
   pdf.setTextColor(15, 23, 42);
   ecrireTextePdf(pdf, customer.name, 20, 58);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(pdf, `${customer.address}, ${customer.city} · NIF : ${customer.nif || '—'}`, 20, 64);
+  ecrireTextePdf(
+    pdf,
+    `${customer.address}, ${customer.city} · ${libelleIdFiscal} : ${customer.nif || '—'}`,
+    20,
+    64
+  );
 
   // Tableau des lignes
   let y = 80;
@@ -192,11 +206,11 @@ export function genererPdfDocumentVente(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(8.5);
   pdf.setTextColor(51, 65, 85);
-  ecrireTextePdf(pdf, 'Description', 19, y + 5.5);
-  ecrireTextePdf(pdf, 'Qté', 112, y + 5.5, { align: 'right' });
-  ecrireTextePdf(pdf, 'P.U. HT', 142, y + 5.5, { align: 'right' });
-  ecrireTextePdf(pdf, 'TCA', 164, y + 5.5, { align: 'right' });
-  ecrireTextePdf(pdf, 'Total TTC', 191, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colDescription, 19, y + 5.5);
+  ecrireTextePdf(pdf, d.colQte, 112, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colPuHt, 142, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, libelleTaxe, 164, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colTotalTtc, 191, y + 5.5, { align: 'right' });
 
   y += 11;
   pdf.setFont('helvetica', 'normal');
@@ -224,27 +238,27 @@ export function genererPdfDocumentVente(parametres: {
   const xVal = 191;
   pdf.setFontSize(9.5);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(pdf, 'Sous-total HT :', xLibelle, y, { align: 'right' });
+  ecrireTextePdf(pdf, d.sousTotalHtColon, xLibelle, y, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(doc.subtotalCents, doc.currency), xVal, y, { align: 'right' });
   y += 6;
-  ecrireTextePdf(pdf, 'Taxes (TCA) :', xLibelle, y, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.taxesColon', { label: libelleTaxe }), xLibelle, y, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(doc.taxTotalCents, doc.currency), xVal, y, { align: 'right' });
   y += 7;
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(11);
   pdf.setTextColor(5, 150, 105);
-  ecrireTextePdf(pdf, 'Total TTC :', xLibelle, y, { align: 'right' });
+  ecrireTextePdf(pdf, d.totalTtcColon, xLibelle, y, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(doc.totalCents, doc.currency), xVal, y, { align: 'right' });
   y += 6;
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(pdf, 'Déjà réglé :', xLibelle, y, { align: 'right' });
+  ecrireTextePdf(pdf, d.dejaRegleColon, xLibelle, y, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(doc.paidCents, doc.currency), xVal, y, { align: 'right' });
   y += 6;
   pdf.setFont('helvetica', 'bold');
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, 'Net à payer :', xLibelle, y, { align: 'right' });
+  ecrireTextePdf(pdf, d.netAPayerColon, xLibelle, y, { align: 'right' });
   ecrireTextePdf(
     pdf,
     formaterMontant(Math.max(0, doc.totalCents - (doc.withholdingCents || 0) - doc.paidCents), doc.currency),
@@ -271,47 +285,62 @@ export function genererPdfBulletinPaie(parametres: {
   employeeCode: string;
 }): void {
   const { payslip, company, employeeRole, employeeCode } = parametres;
+  const d = obtenirDictionnaire().exportsPdf;
   const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
   pdf.setFillColor(5, 150, 105);
   pdf.rect(0, 0, 210, 6, 'F');
 
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(16);
-  ecrireTextePdf(pdf, 'BULLETIN DE PAIE', 16, 20);
+  ecrireTextePdf(pdf, d.bulletinTitre, 16, 20);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(10);
-  ecrireTextePdf(pdf, `Période : ${payslip.periodLabel}`, 194, 20, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.periodeColon', { periode: payslip.periodLabel }), 194, 20, { align: 'right' });
 
+  const devise = company.primaryCurrency;
+  const libelleIdFiscal = company.taxIdLabel || d.idFiscalDefaut;
   pdf.setFontSize(9.5);
-  ecrireTextePdf(pdf, `${company.name} · NIF : ${company.nif}`, 16, 28);
+  ecrireTextePdf(pdf, `${company.name} · ${libelleIdFiscal} : ${company.nif}`, 16, 28);
   ecrireTextePdf(pdf, `${company.address}, ${company.city}`, 16, 33);
 
   pdf.setDrawColor(226, 232, 240);
   pdf.setFillColor(248, 250, 252);
   pdf.roundedRect(16, 40, 178, 22, 2, 2, 'FD');
   pdf.setFont('helvetica', 'bold');
-  ecrireTextePdf(pdf, `Employé : ${payslip.employeeName} (${employeeCode})`, 20, 48);
+  ecrireTextePdf(pdf, traduire('exportsPdf.employeColon', { nom: payslip.employeeName, code: employeeCode }), 20, 48);
   pdf.setFont('helvetica', 'normal');
-  ecrireTextePdf(pdf, `Poste : ${employeeRole}`, 20, 55);
+  ecrireTextePdf(pdf, traduire('exportsPdf.posteColon', { role: employeeRole }), 20, 55);
 
   const lignes: [string, string][] = [
-    ['Salaire de base mensuel', formaterMontant(payslip.baseSalaryCents, 'HTG')],
-    ['Indemnité de transport', formaterMontant(payslip.allowanceCents, 'HTG')],
-    ['Heures supplémentaires', formaterMontant(payslip.overtimeCents, 'HTG')],
-    ['Primes & gratifications', formaterMontant(payslip.bonusCents, 'HTG')],
-    ['SALAIRE BRUT TOTAL', formaterMontant(payslip.grossSalaryCents, 'HTG')],
-    ['Retenue ONA Salarié (6 %)', `- ${formaterMontant(payslip.onaEmployeeCents, 'HTG')}`],
-    ['Impôt sur le revenu (IRI)', `- ${formaterMontant(payslip.iriTaxCents, 'HTG')}`],
-    ['Autres retenues', `- ${formaterMontant(payslip.otherDeductionsCents, 'HTG')}`],
-    ['NET À PAYER', formaterMontant(payslip.netPayableCents, 'HTG')],
-    ['Cotisation patronale ONA (6 %)', formaterMontant(payslip.onaEmployerCents, 'HTG')],
-    ['Cotisation patronale OFATMA (2 %)', formaterMontant(payslip.ofatmaEmployerCents, 'HTG')],
-    ['Coût total employeur', formaterMontant(payslip.totalEmployerCostCents, 'HTG')],
+    [d.paieSalaireBase, formaterMontant(payslip.baseSalaryCents, devise)],
+    [d.paieIndemniteTransport, formaterMontant(payslip.allowanceCents, devise)],
+    [d.paieHeuresSup, formaterMontant(payslip.overtimeCents, devise)],
+    [d.paiePrimes, formaterMontant(payslip.bonusCents, devise)],
+    [d.paieSalaireBrutTotal, formaterMontant(payslip.grossSalaryCents, devise)],
+    [
+      payslip.employeeSocialLabel || d.paieCotisSalarieDefaut,
+      `- ${formaterMontant(payslip.onaEmployeeCents, devise)}`,
+    ],
+    [
+      payslip.incomeTaxLabel || d.paieImpotRevenuDefaut,
+      `- ${formaterMontant(payslip.iriTaxCents, devise)}`,
+    ],
+    [d.paieAutresRetenues, `- ${formaterMontant(payslip.otherDeductionsCents, devise)}`],
+    [d.paieNetAPayer, formaterMontant(payslip.netPayableCents, devise)],
+    [
+      payslip.employerPensionLabel || d.paieCotisPatronaleRetraiteDefaut,
+      formaterMontant(payslip.onaEmployerCents, devise),
+    ],
+    [
+      payslip.employerHealthLabel || d.paieCotisPatronaleSanteDefaut,
+      formaterMontant(payslip.ofatmaEmployerCents, devise),
+    ],
+    [d.paieCoutTotalEmployeur, formaterMontant(payslip.totalEmployerCostCents, devise)],
   ];
 
   let y = 74;
   for (const [libelle, val] of lignes) {
-    const estTotal = libelle === 'SALAIRE BRUT TOTAL' || libelle === 'NET À PAYER';
+    const estTotal = libelle === d.paieSalaireBrutTotal || libelle === d.paieNetAPayer;
     pdf.setFont('helvetica', estTotal ? 'bold' : 'normal');
     pdf.setFontSize(estTotal ? 10.5 : 9.5);
     ecrireTextePdf(pdf, libelle, 20, y);
@@ -320,7 +349,7 @@ export function genererPdfBulletinPaie(parametres: {
   }
 
   pdf.save(
-    `Bulletin_${payslip.employeeName.replace(/\s+/g, '_')}_${payslip.periodLabel.replace(/\s+/g, '_')}.pdf`
+    `${d.bulletinFichierPrefix}_${payslip.employeeName.replace(/\s+/g, '_')}_${payslip.periodLabel.replace(/\s+/g, '_')}.pdf`
   );
 }
 
@@ -379,6 +408,7 @@ export function genererPdfReleveClient(parametres: {
   asOfDate?: string;
 }): void {
   const { customer, company, documents, payments } = parametres;
+  const d = obtenirDictionnaire().exportsPdf;
   const dateRef = parametres.asOfDate || '2026-11-22';
   const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
 
@@ -388,13 +418,13 @@ export function genererPdfReleveClient(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(17);
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, 'RELEVÉ DE SITUATION CLIENT', 16, 22);
+  ecrireTextePdf(pdf, d.releveTitre, 16, 22);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9.5);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(pdf, `${company.name} · NIF : ${company.nif}`, 16, 28);
+  ecrireTextePdf(pdf, `${company.name} · ${company.taxIdLabel || d.idFiscalDefaut} : ${company.nif}`, 16, 28);
   ecrireTextePdf(pdf, `${company.address}, ${company.city} · ${company.phone}`, 16, 33);
-  ecrireTextePdf(pdf, `Arrêté au ${formaterDateFr(dateRef)}`, 194, 22, { align: 'right' });
+  ecrireTextePdf(pdf, traduire('exportsPdf.arreteAu', { date: formaterDateFr(dateRef) }), 194, 22, { align: 'right' });
 
   pdf.setDrawColor(226, 232, 240);
   pdf.setFillColor(248, 250, 252);
@@ -408,7 +438,7 @@ export function genererPdfReleveClient(parametres: {
   pdf.setTextColor(71, 85, 105);
   ecrireTextePdf(
     pdf,
-    `${customer.address}, ${customer.city} · ${customer.email} · Devise : ${customer.currency}`,
+    `${customer.address}, ${customer.city} · ${customer.email} · ${traduire('exportsPdf.deviseColon', { devise: customer.currency })}`,
     20,
     55
   );
@@ -424,30 +454,30 @@ export function genererPdfReleveClient(parametres: {
   const mouvements: MouvementReleve[] = [];
   documents
     .filter(
-      (d) =>
-        d.customerId === customer.id &&
-        d.status !== 'brouillon' &&
-        d.status !== 'annulée' &&
-        (d.type === 'facture' || d.type === 'note_credit' || d.type === 'recu_vente')
+      (docItem) =>
+        docItem.customerId === customer.id &&
+        docItem.status !== 'brouillon' &&
+        docItem.status !== 'annulée' &&
+        (docItem.type === 'facture' || docItem.type === 'note_credit' || docItem.type === 'recu_vente')
     )
-    .forEach((d) => {
-      const net = Math.max(0, d.totalCents - (d.withholdingCents || 0));
-      if (d.type === 'note_credit') {
+    .forEach((docItem) => {
+      const net = Math.max(0, docItem.totalCents - (docItem.withholdingCents || 0));
+      if (docItem.type === 'note_credit') {
         mouvements.push({
-          date: d.date,
-          ref: d.number,
-          libelle: 'Note de crédit / Avoir',
+          date: docItem.date,
+          ref: docItem.number,
+          libelle: d.releveNoteCredit,
           debitCents: 0,
           creditCents: net,
         });
       } else {
         mouvements.push({
-          date: d.date,
-          ref: d.number,
+          date: docItem.date,
+          ref: docItem.number,
           libelle:
-            d.type === 'recu_vente'
-              ? 'Reçu de vente comptoir'
-              : `Facture (Éch. ${formaterDateFr(d.dueDate)})`,
+            docItem.type === 'recu_vente'
+              ? d.releveRecuComptoir
+              : traduire('exportsPdf.releveFactureEch', { date: formaterDateFr(docItem.dueDate) }),
           debitCents: net,
           creditCents: 0,
         });
@@ -460,7 +490,7 @@ export function genererPdfReleveClient(parametres: {
       mouvements.push({
         date: p.date,
         ref: p.number,
-        libelle: `Encaissement (${p.method.replace('_', ' ')})`,
+        libelle: traduire('exportsPdf.releveEncaissement', { methode: p.method.replace('_', ' ') }),
         debitCents: 0,
         creditCents: p.amountCents,
       });
@@ -474,12 +504,12 @@ export function genererPdfReleveClient(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(8.5);
   pdf.setTextColor(51, 65, 85);
-  ecrireTextePdf(pdf, 'Date', 19, y + 5.5);
-  ecrireTextePdf(pdf, 'Pièce', 42, y + 5.5);
-  ecrireTextePdf(pdf, 'Libellé', 72, y + 5.5);
-  ecrireTextePdf(pdf, 'Débit', 142, y + 5.5, { align: 'right' });
-  ecrireTextePdf(pdf, 'Crédit', 167, y + 5.5, { align: 'right' });
-  ecrireTextePdf(pdf, 'Solde cumulé', 191, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colDate, 19, y + 5.5);
+  ecrireTextePdf(pdf, d.colPiece, 42, y + 5.5);
+  ecrireTextePdf(pdf, d.colLibelle, 72, y + 5.5);
+  ecrireTextePdf(pdf, d.colDebit, 142, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colCredit, 167, y + 5.5, { align: 'right' });
+  ecrireTextePdf(pdf, d.colSoldeCumule, 191, y + 5.5, { align: 'right' });
 
   y += 12;
   let soldeCumule = 0;
@@ -528,17 +558,17 @@ export function genererPdfReleveClient(parametres: {
   pdf.roundedRect(110, y, 84, 24, 2, 2, 'FD');
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
-  ecrireTextePdf(pdf, 'Total facturé :', 148, y + 7, { align: 'right' });
+  ecrireTextePdf(pdf, d.totalFactureColon, 148, y + 7, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(totalDebit, customer.currency), 190, y + 7, { align: 'right' });
-  ecrireTextePdf(pdf, 'Total encaissé / avoirs :', 148, y + 13, { align: 'right' });
+  ecrireTextePdf(pdf, d.totalEncaisseColon, 148, y + 13, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(totalCredit, customer.currency), 190, y + 13, { align: 'right' });
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(10.5);
   pdf.setTextColor(5, 150, 105);
-  ecrireTextePdf(pdf, 'Solde net dû :', 148, y + 20, { align: 'right' });
+  ecrireTextePdf(pdf, d.soldeNetDuColon, 148, y + 20, { align: 'right' });
   ecrireTextePdf(pdf, formaterMontant(soldeCumule, customer.currency), 190, y + 20, { align: 'right' });
 
-  pdf.save(`Releve_${customer.code}_${dateRef}.pdf`);
+  pdf.save(`${d.releveFichierPrefix}_${customer.code}_${dateRef}.pdf`);
 }
 
 /** Génère un dossier complet Rapport de gestion PDF A4 multi-pages (Couverture + Synthèse + Résultat + Bilan + Flux). */
@@ -552,6 +582,7 @@ export function genererPdfRapportGestion(parametres: {
   cashFlow: DonneesFluxTresorerie;
 }): void {
   const { company, authorName, startDate, endDate, pnl, balanceSheet, cashFlow } = parametres;
+  const d = obtenirDictionnaire().exportsPdf;
   const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
   const devise = company.primaryCurrency;
 
@@ -561,35 +592,52 @@ export function genererPdfRapportGestion(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(22);
   pdf.setTextColor(255, 255, 255);
-  ecrireTextePdf(pdf, 'RAPPORT DE GESTION FINANCIÈRE', 18, 22);
+  ecrireTextePdf(pdf, d.rapportGestionTitre, 18, 22);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(11);
-  ecrireTextePdf(pdf, `${company.name} · Exercice ${company.fiscalYearLabel}`, 18, 32);
+  ecrireTextePdf(
+    pdf,
+    traduire('exportsPdf.exerciceLabel', { nom: company.name, exercice: company.fiscalYearLabel }),
+    18,
+    32
+  );
 
   pdf.setTextColor(15, 23, 42);
   pdf.setFontSize(10);
   ecrireTextePdf(
     pdf,
-    `Période couverte : du ${formaterDateFr(startDate)} au ${formaterDateFr(endDate)}`,
+    traduire('exportsPdf.periodeCouverte', {
+      debut: formaterDateFr(startDate),
+      fin: formaterDateFr(endDate),
+    }),
     18,
     56
   );
-  ecrireTextePdf(pdf, `Préparé par : ${authorName} · NIF : ${company.nif}`, 18, 62);
   ecrireTextePdf(
     pdf,
-    `Date d'édition : ${formaterDateFr(new Date().toISOString().slice(0, 10))}`,
+    traduire('exportsPdf.preparePar', {
+      auteur: authorName,
+      idLabel: company.taxIdLabel || d.idFiscalDefaut,
+      nif: company.nif,
+    }),
+    18,
+    62
+  );
+  ecrireTextePdf(
+    pdf,
+    traduire('exportsPdf.dateEdition', { date: formaterDateFr(new Date().toISOString().slice(0, 10)) }),
     18,
     68
   );
 
   // Cartes KPI exécutives
   const kpis: [string, string][] = [
-    ['Chiffre d’affaires total', formaterMontant(pnl.totalRevenueCents, devise)],
-    ['Marge brute', formaterMontant(pnl.grossProfitCents, devise)],
-    ['Résultat net de la période', formaterMontant(pnl.netIncomeCents, devise)],
-    ['Total de l’actif (Bilan)', formaterMontant(balanceSheet.totalAssetsCents, devise)],
-    ['Capitaux propres', formaterMontant(balanceSheet.totalEquityCents, devise)],
-    ['Trésorerie de clôture', formaterMontant(cashFlow.endingCashCents, devise)],
+    [d.kpiChiffreAffaires, formaterMontant(pnl.totalRevenueCents, devise)],
+    [d.kpiMargeBrute, formaterMontant(pnl.grossProfitCents, devise)],
+    [d.kpiResultatNet, formaterMontant(pnl.netIncomeCents, devise)],
+    [d.kpiTotalActif, formaterMontant(balanceSheet.totalAssetsCents, devise)],
+    [d.kpiCapitauxPropres, formaterMontant(balanceSheet.totalEquityCents, devise)],
+    [d.kpiTresorerieCloture, formaterMontant(cashFlow.endingCashCents, devise)],
   ];
 
   let ky = 84;
@@ -612,13 +660,7 @@ export function genererPdfRapportGestion(parametres: {
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(71, 85, 105);
-  ecrireTextePdf(
-    pdf,
-    'Sommaire du dossier : Page 2 — Compte de résultat détaillé · Page 3 — Bilan comptable · Page 4 — Tableau des flux de trésorerie.',
-    18,
-    180,
-    { maxWidth: 174 }
-  );
+  ecrireTextePdf(pdf, d.sommaireDossier, 18, 180, { maxWidth: 174 });
 
   // PAGE 2 : COMPTE DE RÉSULTAT
   pdf.addPage();
@@ -627,11 +669,16 @@ export function genererPdfRapportGestion(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(14);
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, '1. COMPTE DE RÉSULTAT', 16, 18);
+  ecrireTextePdf(pdf, d.secCompteResultat, 16, 18);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(100, 116, 139);
-  ecrireTextePdf(pdf, `Du ${formaterDateFr(startDate)} au ${formaterDateFr(endDate)}`, 16, 24);
+  ecrireTextePdf(
+    pdf,
+    traduire('exportsPdf.duAu', { debut: formaterDateFr(startDate), fin: formaterDateFr(endDate) }),
+    16,
+    24
+  );
 
   let y = 34;
   const ecrireLigneEtat = (libelle: string, montantCents: number, gras = false) => {
@@ -648,15 +695,15 @@ export function genererPdfRapportGestion(parametres: {
   };
 
   pnl.revenueRows.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('TOTAL PRODUITS D’EXPLOITATION', pnl.totalRevenueCents, true);
+  ecrireLigneEtat(d.totalProduitsExploitation, pnl.totalRevenueCents, true);
   y += 2;
   pnl.cogsRows.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('MARGE BRUTE', pnl.grossProfitCents, true);
+  ecrireLigneEtat(d.margeBruteMaj, pnl.grossProfitCents, true);
   y += 2;
   pnl.expenseRows.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('TOTAL CHARGES D’EXPLOITATION', pnl.totalExpensesCents, true);
+  ecrireLigneEtat(d.totalChargesExploitation, pnl.totalExpensesCents, true);
   y += 2;
-  ecrireLigneEtat('RÉSULTAT NET DE LA PÉRIODE', pnl.netIncomeCents, true);
+  ecrireLigneEtat(d.resultatNetPeriodeMaj, pnl.netIncomeCents, true);
 
   // PAGE 3 : BILAN COMPTABLE
   pdf.addPage();
@@ -665,24 +712,29 @@ export function genererPdfRapportGestion(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(14);
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, '2. BILAN COMPTABLE', 16, 18);
+  ecrireTextePdf(pdf, d.secBilanComptable, 16, 18);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(100, 116, 139);
-  ecrireTextePdf(pdf, `Situation arrêtée au ${formaterDateFr(endDate)}`, 16, 24);
+  ecrireTextePdf(
+    pdf,
+    traduire('exportsPdf.situationArreteeAu', { date: formaterDateFr(endDate) }),
+    16,
+    24
+  );
 
   y = 34;
   balanceSheet.currentAssets.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
   balanceSheet.fixedAssets.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('TOTAL ACTIF', balanceSheet.totalAssetsCents, true);
+  ecrireLigneEtat(d.totalActifMaj, balanceSheet.totalAssetsCents, true);
   y += 3;
   balanceSheet.currentLiabilities.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
   balanceSheet.nonCurrentLiabilities.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('TOTAL PASSIF EXTERNE', balanceSheet.totalLiabilitiesCents, true);
+  ecrireLigneEtat(d.totalPassifExterneMaj, balanceSheet.totalLiabilitiesCents, true);
   y += 2;
   balanceSheet.equityRows.forEach((r) => ecrireLigneEtat(`${r.code} ${r.name}`, r.netBalanceCents));
-  ecrireLigneEtat('Résultat net cumulé', balanceSheet.currentNetIncomeCents);
-  ecrireLigneEtat('TOTAL PASSIF & CAPITAUX PROPRES', balanceSheet.totalLiabilitiesAndEquityCents, true);
+  ecrireLigneEtat(d.resultatNetCumule, balanceSheet.currentNetIncomeCents);
+  ecrireLigneEtat(d.totalPassifCapitauxMaj, balanceSheet.totalLiabilitiesAndEquityCents, true);
 
   // PAGE 4 : TABLEAU DES FLUX DE TRÉSORERIE
   pdf.addPage();
@@ -691,25 +743,30 @@ export function genererPdfRapportGestion(parametres: {
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(14);
   pdf.setTextColor(15, 23, 42);
-  ecrireTextePdf(pdf, '3. FLUX DE TRÉSORERIE', 16, 18);
+  ecrireTextePdf(pdf, d.secFluxTresorerie, 16, 18);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(9);
   pdf.setTextColor(100, 116, 139);
-  ecrireTextePdf(pdf, `Du ${formaterDateFr(startDate)} au ${formaterDateFr(endDate)}`, 16, 24);
+  ecrireTextePdf(
+    pdf,
+    traduire('exportsPdf.duAu', { debut: formaterDateFr(startDate), fin: formaterDateFr(endDate) }),
+    16,
+    24
+  );
 
   y = 34;
-  ecrireLigneEtat('Trésorerie d’ouverture', cashFlow.openingCashCents);
-  ecrireLigneEtat('Résultat net', cashFlow.netIncomeCents);
-  ecrireLigneEtat('Dotations aux amortissements', cashFlow.depreciationAddBackCents);
-  ecrireLigneEtat('Variation des créances clients', cashFlow.arChangeCents);
-  ecrireLigneEtat('Variation des stocks', cashFlow.inventoryChangeCents);
-  ecrireLigneEtat('Variation des dettes fournisseurs & fiscales', cashFlow.apAndTaxChangeCents);
-  ecrireLigneEtat('Flux net d’exploitation', cashFlow.operatingCashFlowCents, true);
+  ecrireLigneEtat(d.tresorerieOuverture, cashFlow.openingCashCents);
+  ecrireLigneEtat(d.resultatNet, cashFlow.netIncomeCents);
+  ecrireLigneEtat(d.dotationsAmortissements, cashFlow.depreciationAddBackCents);
+  ecrireLigneEtat(d.variationCreances, cashFlow.arChangeCents);
+  ecrireLigneEtat(d.variationStocks, cashFlow.inventoryChangeCents);
+  ecrireLigneEtat(d.variationDettes, cashFlow.apAndTaxChangeCents);
+  ecrireLigneEtat(d.fluxNetExploitation, cashFlow.operatingCashFlowCents, true);
   y += 2;
-  ecrireLigneEtat('Flux d’investissement', cashFlow.investingCashFlowCents);
-  ecrireLigneEtat('Flux de financement', cashFlow.financingCashFlowCents);
-  ecrireLigneEtat('Variation nette de trésorerie', cashFlow.netCashChangeCents, true);
-  ecrireLigneEtat('TRÉSORERIE DE CLÔTURE', cashFlow.endingCashCents, true);
+  ecrireLigneEtat(d.fluxInvestissement, cashFlow.investingCashFlowCents);
+  ecrireLigneEtat(d.fluxFinancement, cashFlow.financingCashFlowCents);
+  ecrireLigneEtat(d.variationNetteTresorerie, cashFlow.netCashChangeCents, true);
+  ecrireLigneEtat(d.tresorerieClotureMaj, cashFlow.endingCashCents, true);
 
-  pdf.save(`Rapport_Gestion_${company.name.replace(/\s+/g, '_')}_${endDate}.pdf`);
+  pdf.save(`${d.rapportFichierPrefix}_${company.name.replace(/\s+/g, '_')}_${endDate}.pdf`);
 }

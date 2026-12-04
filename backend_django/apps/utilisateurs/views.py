@@ -18,8 +18,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.noyau.devises import normaliser_code_devise
 from apps.noyau.models import Entreprise, EspaceSnapshot, JournalAudit, PeriodeFiscale, PlateformeConfig
+from apps.noyau.packs_pays import resoudre_geo_depuis_requete, resoudre_pack_pays
 from apps.noyau.serializers import AbonnementEntrepriseSerializer, PaiementAbonnementSerializer
+from apps.noyau.utils_timezone import (
+    calculer_periode_fiscale_initiale,
+    normaliser_langue,
+    resoudre_langue_requete,
+)
 from apps.noyau.services_abonnement import (
     assurer_forfaits_par_defaut,
     calculer_devis_souscription,
@@ -151,6 +158,91 @@ def _enregistrer_audit_utilisateur(
     )
 
 
+def _creer_entreprise_multi_pays(
+    *,
+    data: dict,
+    request,
+    cfg: PlateformeConfig,
+    email: str,
+    nom_societe: str,
+) -> tuple[Entreprise, int]:
+    """Construit une entreprise SQL complète à partir des choix client et du pack pays résolu."""
+    geo = resoudre_geo_depuis_requete(request)
+    company_cc = (
+        data.get("company_country_code")
+        or data.get("companyCountryCode")
+        or data.get("country_code")
+        or data.get("countryCode")
+        or ""
+    ).strip().upper()
+    pack_hint = (
+        data.get("country_pack_code")
+        or data.get("countryPackCode")
+        or company_cc
+        or (data.get("country") or "").strip()
+        or geo["countryPackCode"]
+    )
+    pack = resoudre_pack_pays(pack_hint)
+
+    country_code = company_cc or pack.get("countryCode") or geo["countryCode"]
+    country_name = (data.get("country") or "").strip() or pack.get("countryName") or geo["countryName"]
+    city = (data.get("city") or "").strip() or pack.get("defaultCity") or ""
+    primary_currency = normaliser_code_devise(
+        data.get("primary_currency") or "",
+        repli=pack.get("primaryCurrency") or cfg.default_currency or geo["defaultCurrency"] or "USD",
+    )
+    mois_raw = data.get("fiscal_year_start_month")
+    try:
+        mois = int(mois_raw) if mois_raw is not None else int(pack.get("fiscalYearStartMonth") or 1)
+    except (TypeError, ValueError):
+        mois = int(pack.get("fiscalYearStartMonth") or 1)
+    if mois < 1 or mois > 12:
+        mois = 1
+
+    langue = normaliser_langue(
+        data.get("language") or resoudre_langue_requete(request) or pack.get("defaultLanguage"),
+        repli=pack.get("defaultLanguage") or "fr",
+    )
+    timezone_ent = (data.get("timezone") or "").strip() or pack.get("defaultTimezone") or geo["defaultTimezone"] or "UTC"
+    locale_ent = (data.get("locale") or "").strip() or pack.get("defaultLocale") or geo["defaultLocale"] or "fr-FR"
+    date_fmt = (data.get("date_format") or data.get("dateFormat") or "").strip() or pack.get("dateFormat") or "DD/MM/YYYY"
+    accounting_std = (
+        data.get("accounting_standard") or data.get("accountingStandard") or ""
+    ).strip() or pack.get("accountingStandard") or "IFRS_SME"
+    tax_id_label = (data.get("tax_id_label") or data.get("taxIdLabel") or "").strip() or pack.get("taxIdLabel") or "Tax ID / NIF"
+    indirect_tax_label = (
+        data.get("indirect_tax_label") or data.get("indirectTaxLabel") or ""
+    ).strip() or pack.get("indirectTaxName") or "TVA"
+    tax_authority_name = (
+        data.get("tax_authority_name") or data.get("taxAuthorityName") or ""
+    ).strip() or pack.get("taxAuthorityName") or "Administration fiscale"
+
+    entreprise = Entreprise(
+        name=nom_societe,
+        sector=data.get("sector", Entreprise.Secteur.COMMERCE),
+        country_code=country_code[:8],
+        country=country_name[:80],
+        city=city[:80],
+        primary_currency=primary_currency,
+        nif=(data.get("nif") or "").strip()[:60],
+        locale=locale_ent[:16],
+        language=langue[:8],
+        timezone=timezone_ent[:64],
+        date_format=date_fmt[:16],
+        country_pack_code=str(pack.get("code") or "INTL_IFRS")[:32],
+        accounting_standard=accounting_std[:32],
+        tax_id_label=tax_id_label[:40],
+        indirect_tax_label=indirect_tax_label[:40],
+        tax_authority_name=tax_authority_name[:80],
+        fiscal_year_start_month=mois,
+        email=email,
+    )
+    libelle_periode, _, _ = calculer_periode_fiscale_initiale(mois, entreprise=entreprise)
+    entreprise.fiscal_year_label = libelle_periode
+    entreprise.save()
+    return entreprise, mois
+
+
 class ConnexionJwtView(APIView):
     """Connexion par adresse e-mail ou nom d'utilisateur + mot de passe (sans création automatique)."""
 
@@ -225,7 +317,12 @@ class ConnexionTelephoneView(APIView):
         serializer = ConnexionTelephoneSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         phone_brut = serializer.validated_data["phone"]
-        region = serializer.validated_data.get("country_code") or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
+        region = (
+            serializer.validated_data.get("countryCode")
+            or serializer.validated_data.get("country_code")
+            or getattr(settings, "DEFAULT_PHONE_REGION", "")
+            or ""
+        ).strip().upper() or None
         password = serializer.validated_data["password"]
 
         try:
@@ -273,6 +370,7 @@ class ConnexionTelephoneView(APIView):
                 phone_e164=phone_e164,
                 purpose=CodeVerificationSMS.Objectif.CONNEXION,
                 request_ip=ip,
+                language=resoudre_langue_requete(request, utilisateur=utilisateur),
             )
         except ErreurLimiteDebit as exc:
             return Response(
@@ -404,6 +502,7 @@ class RenvoyerOtpTelephoneView(APIView):
                 phone_e164=defi_actuel.phone_e164,
                 purpose=CodeVerificationSMS.Objectif.CONNEXION,
                 request_ip=ip,
+                language=resoudre_langue_requete(request, utilisateur=utilisateur),
             )
         except ErreurLimiteDebit as exc:
             return Response(
@@ -444,7 +543,12 @@ class ProfilTelephoneDemanderOtpView(APIView):
         serializer = ProfilTelephoneDemanderOtpSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         phone_brut = serializer.validated_data["phone"]
-        region = serializer.validated_data.get("country_code") or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
+        region = (
+            serializer.validated_data.get("countryCode")
+            or serializer.validated_data.get("country_code")
+            or getattr(settings, "DEFAULT_PHONE_REGION", "")
+            or ""
+        ).strip().upper() or None
 
         try:
             phone_e164 = normaliser_telephone_e164(phone_brut, region_par_defaut=region)
@@ -470,6 +574,7 @@ class ProfilTelephoneDemanderOtpView(APIView):
                 phone_e164=phone_e164,
                 purpose=CodeVerificationSMS.Objectif.VERIFICATION_PROFIL,
                 request_ip=ip,
+                language=resoudre_langue_requete(request, utilisateur=utilisateur),
             )
         except ErreurLimiteDebit as exc:
             return Response(
@@ -587,8 +692,9 @@ class InscriptionEspaceView(APIView):
         region = (
             data.get("countryCode")
             or data.get("country_code")
-            or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
-        ).strip().upper()
+            or getattr(settings, "DEFAULT_PHONE_REGION", "")
+            or ""
+        ).strip().upper() or None
 
         if Utilisateur.objects.filter(email__iexact=email).exists():
             return Response(
@@ -653,15 +759,12 @@ class InscriptionEspaceView(APIView):
             )
         )
 
-        entreprise = Entreprise.objects.create(
-            name=data["company_name"].strip(),
-            sector=data["sector"],
-            country=data["country"].strip(),
-            city=data["city"].strip(),
-            primary_currency=data["primary_currency"],
-            nif=data.get("nif", ""),
-            fiscal_year_start_month=data["fiscal_year_start_month"],
+        entreprise, mois = _creer_entreprise_multi_pays(
+            data=data,
+            request=request,
+            cfg=cfg,
             email=email,
+            nom_societe=data["company_name"].strip(),
         )
         utilisateur = Utilisateur.objects.create_user(
             email=email,
@@ -672,6 +775,7 @@ class InscriptionEspaceView(APIView):
             phone_e164=phone_e164,
             phone_verified=False,
             two_factor_enabled=data["two_factor_enabled"],
+            preferred_language=entreprise.language,
             password_updated_at=timezone.now(),
             last_active_company=entreprise,
         )
@@ -697,12 +801,12 @@ class InscriptionEspaceView(APIView):
             customer_email=email,
             idempotency_key=idem_key,
         )
-        mois = data["fiscal_year_start_month"]
+        nom_periode, date_deb, date_fin = calculer_periode_fiscale_initiale(mois, entreprise=entreprise)
         PeriodeFiscale.objects.create(
             entreprise=entreprise,
-            name="Exercice 2026-2027" if mois == 10 else "Exercice 2026",
-            start_date="2026-10-01" if mois == 10 else "2026-01-01",
-            end_date="2027-09-30" if mois == 10 else "2026-12-31",
+            name=nom_periode,
+            start_date=date_deb,
+            end_date=date_fin,
         )
         JournalAudit.enregistrer_scelle(
             entreprise=entreprise,
@@ -865,8 +969,9 @@ class AccepterInvitationView(APIView):
             region = (
                 data.get("countryCode")
                 or data.get("country_code")
-                or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
-            ).strip().upper()
+                or getattr(settings, "DEFAULT_PHONE_REGION", "")
+                or ""
+            ).strip().upper() or None
             phone_e164 = None
             if phone_brut:
                 try:
@@ -884,6 +989,9 @@ class AccepterInvitationView(APIView):
             except DjangoValidationError as exc:
                 return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
+            lang_inv = normaliser_langue(
+                data.get("language") or resoudre_langue_requete(request, entreprise=inv.entreprise if inv else None)
+            )
             utilisateur = Utilisateur.objects.create_user(
                 email=email,
                 username=username or email,
@@ -893,6 +1001,7 @@ class AccepterInvitationView(APIView):
                 phone_e164=phone_e164,
                 phone_verified=False,
                 two_factor_enabled=data["two_factor_enabled"],
+                preferred_language=lang_inv,
                 password_updated_at=timezone.now(),
                 last_active_company=inv.entreprise if inv else None,
             )
@@ -1312,8 +1421,9 @@ class ConnexionGoogleView(APIView):
             region = (
                 data.get("countryCode")
                 or data.get("country_code")
-                or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
-            ).strip().upper()
+                or getattr(settings, "DEFAULT_PHONE_REGION", "")
+                or ""
+            ).strip().upper() or None
             phone_e164 = None
             if phone_brut:
                 try:
@@ -1364,16 +1474,12 @@ class ConnexionGoogleView(APIView):
                 )
             )
 
-            mois = data.get("fiscal_year_start_month") or 10
-            entreprise = Entreprise.objects.create(
-                name=nom_societe,
-                sector=data.get("sector", Entreprise.Secteur.COMMERCE),
-                country=(data.get("country") or "Haïti").strip(),
-                city=(data.get("city") or "Port-au-Prince").strip(),
-                primary_currency=data.get("primary_currency") or cfg.default_currency,
-                nif=(data.get("nif") or "").strip(),
-                fiscal_year_start_month=mois,
+            entreprise, mois = _creer_entreprise_multi_pays(
+                data=data,
+                request=request,
+                cfg=cfg,
                 email=email,
+                nom_societe=nom_societe,
             )
             utilisateur = Utilisateur.objects.create_user(
                 email=email,
@@ -1383,6 +1489,7 @@ class ConnexionGoogleView(APIView):
                 phone_e164=phone_e164,
                 phone_verified=False,
                 two_factor_enabled=bool(data.get("two_factor_enabled", False)),
+                preferred_language=entreprise.language,
                 auth_provider=Utilisateur.FournisseurAuth.GOOGLE,
                 google_sub=google_sub,
                 google_email=email,
@@ -1410,11 +1517,12 @@ class ConnexionGoogleView(APIView):
                 customer_email=email,
                 idempotency_key=idem_key,
             )
+            nom_periode, date_deb, date_fin = calculer_periode_fiscale_initiale(mois, entreprise=entreprise)
             PeriodeFiscale.objects.create(
                 entreprise=entreprise,
-                name="Exercice 2026-2027" if mois == 10 else "Exercice 2026",
-                start_date="2026-10-01" if mois == 10 else "2026-01-01",
-                end_date="2027-09-30" if mois == 10 else "2026-12-31",
+                name=nom_periode,
+                start_date=date_deb,
+                end_date=date_fin,
             )
             JournalAudit.enregistrer_scelle(
                 entreprise=entreprise,
@@ -1484,8 +1592,9 @@ class ConnexionGoogleView(APIView):
             region = (
                 data.get("countryCode")
                 or data.get("country_code")
-                or getattr(settings, "DEFAULT_PHONE_REGION", "HT")
-            ).strip().upper()
+                or getattr(settings, "DEFAULT_PHONE_REGION", "")
+                or ""
+            ).strip().upper() or None
             phone_e164 = None
             if phone_brut:
                 try:
@@ -1505,6 +1614,7 @@ class ConnexionGoogleView(APIView):
                 phone_e164=phone_e164,
                 phone_verified=False,
                 two_factor_enabled=bool(data.get("two_factor_enabled", False)),
+                preferred_language=resoudre_langue_requete(request, entreprise=inv.entreprise),
                 auth_provider=Utilisateur.FournisseurAuth.GOOGLE,
                 google_sub=google_sub,
                 google_email=email,
@@ -1600,7 +1710,7 @@ class DefinirMotDePasseView(APIView):
         )
 
 
-def _rechercher_utilisateur_par_identifiant(identifiant: str, country_code: str = "HT") -> Utilisateur | None:
+def _rechercher_utilisateur_par_identifiant(identifiant: str, country_code: str | None = None) -> Utilisateur | None:
     ident = (identifiant or "").strip()
     if not ident:
         return None
@@ -1630,7 +1740,11 @@ class MotDePasseOublieDemanderView(APIView):
         serializer.is_valid(raise_exception=True)
         identifiant = serializer.validated_data["identifier"]
         canal = serializer.validated_data.get("channel") or "auto"
-        country_code = serializer.validated_data.get("country_code") or "HT"
+        country_code = (
+            serializer.validated_data.get("country_code")
+            or getattr(settings, "DEFAULT_PHONE_REGION", "")
+            or ""
+        ).strip().upper() or None
 
         try:
             verifier_limite("pwd_reset_ip", ip, 12, fenetre_secondes=900)
@@ -1676,6 +1790,7 @@ class MotDePasseOublieDemanderView(APIView):
                 utilisateur=utilisateur,
                 channel=canal_resolu,
                 request_ip=ip,
+                language=resoudre_langue_requete(request, utilisateur=utilisateur),
             )
         except ErreurLimiteDebit as exc:
             return Response(
@@ -1750,6 +1865,7 @@ class MotDePasseOublieRenvoyerView(APIView):
                 utilisateur=defi_actuel.utilisateur,
                 channel=defi_actuel.channel,
                 request_ip=ip,
+                language=resoudre_langue_requete(request, utilisateur=defi_actuel.utilisateur),
             )
         except ErreurLimiteDebit as exc:
             return Response(
@@ -2051,6 +2167,7 @@ class AdminReinitialiserMotDePasseMembreView(APIView):
                     utilisateur=cible,
                     channel=data.get("channel") or "auto",
                     request_ip=extraire_ip_cliente(request),
+                    language=resoudre_langue_requete(request, utilisateur=cible, entreprise=entreprise),
                 )
             except ErreurLimiteDebit as exc:
                 return Response(

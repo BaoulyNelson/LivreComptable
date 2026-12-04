@@ -33,24 +33,30 @@ import {
   EntetePage,
 } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
-import { FR } from '../traductions/fr';
+import { LANGUES_SUPPORTEES, utiliserTraduction } from '../traductions';
+import type { CodeLangue } from '../types/comptabilite';
 import {
   estimerTailleDataUrlKo,
   preparerPhotoProfilDataUrl,
 } from '../utilitaires/imageProfil';
-import { formaterDateFr, formaterMontant } from '../utilitaires/monnaie';
+import { formaterDateFr, formaterMontant, formaterMontantCompact } from '../utilitaires/monnaie';
 import {
+  detecterPaysParDefautNavigateur,
   extraireChiffresTelephone,
   normaliserTelephoneE164,
   validerNomUtilisateur,
 } from '../utilitaires/telephone';
 import { evaluerRobustesseMotDePasse } from '../utilitaires/validationMotDePasse';
 
-function decomposerTelephoneInitial(brut?: string): { country: CountryCode; digits: string } {
+function decomposerTelephoneInitial(
+  brut?: string,
+  paysRepli?: string
+): { country: CountryCode; digits: string } {
+  const repli = ((paysRepli || '').toUpperCase() || detecterPaysParDefautNavigateur()) as CountryCode;
   const texte = (brut || '').trim();
-  if (!texte) return { country: 'HT', digits: '' };
+  if (!texte) return { country: repli, digits: '' };
   const normalise = texte.startsWith('00') ? `+${texte.slice(2)}` : texte;
-  const parsed = parsePhoneNumberFromString(normalise, normalise.startsWith('+') ? undefined : 'HT');
+  const parsed = parsePhoneNumberFromString(normalise, normalise.startsWith('+') ? undefined : repli);
   if (parsed && parsed.country) {
     return {
       country: parsed.country,
@@ -58,7 +64,7 @@ function decomposerTelephoneInitial(brut?: string): { country: CountryCode; digi
     };
   }
   return {
-    country: 'HT',
+    country: repli,
     digits: extraireChiffresTelephone(texte),
   };
 }
@@ -77,10 +83,14 @@ export function PageProfil() {
     demanderVerificationTelephoneProfil,
     confirmerVerificationTelephoneProfil,
     definirMotDePasse,
+    definirLangueInterface,
     definirRoute,
     definirModaleDeconnexionOuverte,
     afficherNotification,
   } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const pr = dict.profilPage;
+  const roles = dict.rolesComplets as Record<string, string>;
 
   const estSuperuserSansDossier = isSuperuser && attachedCompaniesCount === 0;
   const superuserConnecte = isSuperuser
@@ -89,7 +99,11 @@ export function PageProfil() {
   const entreprise = obtenirEntrepriseActive();
   const utilisateur = obtenirUtilisateurConnecte();
   const inputFichierRef = useRef<HTMLInputElement | null>(null);
-  const telInitial = decomposerTelephoneInitial(utilisateur?.phoneE164 || utilisateur?.phone);
+  const paysRepliProfil = entreprise.settings.countryCode || detecterPaysParDefautNavigateur();
+  const telInitial = decomposerTelephoneInitial(
+    utilisateur?.phoneE164 || utilisateur?.phone,
+    paysRepliProfil
+  );
 
   const [nom, setNom] = useState(
     (estSuperuserSansDossier ? superuserConnecte?.name : utilisateur?.name) || ''
@@ -102,6 +116,9 @@ export function PageProfil() {
   );
   const [fonction, setFonction] = useState(
     (estSuperuserSansDossier ? superuserConnecte?.jobTitle : utilisateur?.jobTitle) || ''
+  );
+  const [languePreferee, setLanguePreferee] = useState<CodeLangue>(
+    utilisateur?.preferredLanguage || entreprise.settings.language || 'fr'
   );
   const [paysTelephone, setPaysTelephone] = useState<CountryCode>(telInitial.country);
   const [numeroTelephone, setNumeroTelephone] = useState(telInitial.digits);
@@ -148,11 +165,15 @@ export function PageProfil() {
       return;
     }
     if (!utilisateur) return;
-    const tel = decomposerTelephoneInitial(utilisateur.phoneE164 || utilisateur.phone);
+    const tel = decomposerTelephoneInitial(
+      utilisateur.phoneE164 || utilisateur.phone,
+      entreprise.settings.countryCode || detecterPaysParDefautNavigateur()
+    );
     setNom(utilisateur.name || '');
     setCourriel(utilisateur.email || '');
     setNomUtilisateur(utilisateur.username || '');
     setFonction(utilisateur.jobTitle || '');
+    setLanguePreferee(utilisateur.preferredLanguage || entreprise.settings.language || 'fr');
     setPaysTelephone(tel.country);
     setNumeroTelephone(tel.digits);
     setBiographie(utilisateur.bio || '');
@@ -166,7 +187,7 @@ export function PageProfil() {
     setConfirmationMotDePasse('');
     setErreurMotDePasse(null);
     setRevoquerAutresSessions(false);
-  }, [estSuperuserSansDossier, superuserConnecte?.id, utilisateur?.id, entreprise.settings.id]);
+  }, [estSuperuserSansDossier, superuserConnecte?.id, utilisateur?.id, entreprise.settings.id, entreprise.settings.countryCode, entreprise.settings.language]);
 
   const activiteUtilisateur = useMemo(() => {
     if (!utilisateur) return [];
@@ -196,18 +217,15 @@ export function PageProfil() {
     e.preventDefault();
     setErreurMotDePasse(null);
     if (aMotDePasseLocal && !motDePasseActuel) {
-      setErreurMotDePasse('Saisissez votre mot de passe actuel.');
+      setErreurMotDePasse(pr.errMdpActuelRequis);
       return;
     }
     if (!evalMdpProfil.valide) {
-      setErreurMotDePasse(
-        evalMdpProfil.erreurs[0] ||
-          'Choisissez un mot de passe d’au moins 8 caractères qui respecte les critères de sécurité.'
-      );
+      setErreurMotDePasse(evalMdpProfil.erreurs[0] || pr.errMdpCriteres);
       return;
     }
     if (nouveauMotDePasse !== confirmationMotDePasse) {
-      setErreurMotDePasse('Les deux mots de passe saisis ne correspondent pas.');
+      setErreurMotDePasse(pr.errMdpCorrespondance);
       return;
     }
     setEnregistrementMotDePasse(true);
@@ -218,7 +236,7 @@ export function PageProfil() {
         revokeOtherSessions: revoquerAutresSessions,
       });
       if (!res.ok) {
-        setErreurMotDePasse(res.error || 'Impossible de mettre à jour le mot de passe.');
+        setErreurMotDePasse(res.error || pr.errMdpMaj);
         return;
       }
       setMotDePasseActuel('');
@@ -232,13 +250,13 @@ export function PageProfil() {
 
   const blocCarteMotDePasse = compteCibleMdp ? (
     <Carte
-      title={aMotDePasseLocal ? 'Modifier votre mot de passe' : 'Définir un mot de passe'}
+      title={aMotDePasseLocal ? pr.carteMdpModifierTitre : pr.carteMdpDefinirTitre}
       subtitle={
         aMotDePasseLocal
-          ? 'Un mot de passe personnel est configuré. Renseignez votre mot de passe actuel pour le modifier.'
+          ? pr.carteMdpSubModifier
           : compteCibleMdp.authProvider === 'google'
-            ? "Compte créé via Google sans mot de passe local : définissez-en un pour pouvoir aussi vous connecter par courriel."
-            : 'Aucun mot de passe personnel défini : définissez un mot de passe pour sécuriser la connexion locale.'
+            ? pr.carteMdpSubGoogle
+            : pr.carteMdpSubLocal
       }
       action={
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -249,11 +267,11 @@ export function PageProfil() {
                 : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70'
             }`}
           >
-            {aMotDePasseLocal ? 'Mot de passe configuré' : 'À définir'}
+            {aMotDePasseLocal ? pr.mdpConfigureBadge : pr.mdpADefinirBadge}
           </span>
           {dateMajMdp && (
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Mis à jour le {formaterDateFr(dateMajMdp)}
+              {t(pr.misAJourLe, { date: formaterDateFr(dateMajMdp) })}
             </span>
           )}
         </div>
@@ -264,7 +282,7 @@ export function PageProfil() {
           {aMotDePasseLocal && (
             <div>
               <label htmlFor="profil-mdp-actuel" className="block text-xs font-semibold mb-1">
-                Ancien mot de passe *
+                {pr.ancienMdpLabel}
               </label>
               <ChampMotDePasse
                 id="profil-mdp-actuel"
@@ -278,7 +296,7 @@ export function PageProfil() {
           )}
           <div>
             <label htmlFor="profil-mdp" className="block text-xs font-semibold mb-1">
-              Nouveau mot de passe (8+ car.) *
+              {pr.nouveauMdpLabel}
             </label>
             <ChampMotDePasse
               id="profil-mdp"
@@ -292,7 +310,7 @@ export function PageProfil() {
           </div>
           <div>
             <label htmlFor="profil-mdp-confirm" className="block text-xs font-semibold mb-1">
-              Confirmer le mot de passe *
+              {pr.confirmerMdpLabel}
             </label>
             <ChampMotDePasse
               id="profil-mdp-confirm"
@@ -322,7 +340,7 @@ export function PageProfil() {
               onChange={(e) => setRevoquerAutresSessions(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Déconnecter mes autres sessions actives</span>
+            <span>{pr.deconnecterAutresSessions}</span>
           </label>
           <BoutonSecondaire
             type="submit"
@@ -331,10 +349,10 @@ export function PageProfil() {
           >
             <KeyRound className="w-3.5 h-3.5" />
             {enregistrementMotDePasse
-              ? 'Enregistrement…'
+              ? pr.enregistrement
               : aMotDePasseLocal
-                ? 'Mettre à jour le mot de passe'
-                : 'Définir un mot de passe'}
+                ? pr.majMdpBtn
+                : pr.definirMdpBtn}
           </BoutonSecondaire>
         </div>
 
@@ -357,8 +375,8 @@ export function PageProfil() {
         await majProfilSuperuserPlateforme({ avatarDataUrl: dataUrl });
       } catch (err) {
         afficherNotification({
-          title: 'Photo non importée',
-          description: err instanceof Error ? err.message : 'Erreur lors du traitement de l’image.',
+          title: pr.errPhotoTitre,
+          description: err instanceof Error ? err.message : pr.errPhotoDesc,
           variant: 'erreur',
         });
       } finally {
@@ -377,8 +395,8 @@ export function PageProfil() {
       e.preventDefault();
       if (!nom.trim()) {
         afficherNotification({
-          title: 'Nom requis',
-          description: 'Le nom complet est obligatoire.',
+          title: pr.errNomRequisTitre,
+          description: pr.errNomRequisDesc,
           variant: 'erreur',
         });
         return;
@@ -393,19 +411,19 @@ export function PageProfil() {
     return (
       <div className="space-y-6">
         <EntetePage
-          title="Mon profil superutilisateur"
-          subtitle="Photo de profil et identité de votre compte d'administration générale de la plateforme"
+          title={pr.suTitre}
+          subtitle={pr.suSousTitre}
           actions={
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <BoutonSecondaire onClick={() => definirRoute('admin-plateforme')}>
-                <Shield className="w-3.5 h-3.5" /> Console plateforme
+                <Shield className="w-3.5 h-3.5" /> {pr.consolePlateforme}
               </BoutonSecondaire>
               <button
                 type="button"
                 onClick={() => definirModaleDeconnexionOuverte(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-red-200 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" /> Se déconnecter
+                <LogOut className="w-3.5 h-3.5" /> {pr.seDeconnecter}
               </button>
             </div>
           }
@@ -414,8 +432,8 @@ export function PageProfil() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <Carte
             className="lg:col-span-4"
-            title="Photo de profil"
-            subtitle="Affichée dans la barre supérieure et l'accès console"
+            title={pr.photoProfilTitre}
+            subtitle={pr.photoProfilSuSousTitre}
           >
             <div className="flex flex-col items-center text-center">
               <div
@@ -443,8 +461,8 @@ export function PageProfil() {
                   type="button"
                   onClick={() => inputFichierRef.current?.click()}
                   disabled={traitementImage}
-                  title="Changer la photo de profil"
-                  aria-label="Changer la photo de profil"
+                  title={pr.changerPhotoAria}
+                  aria-label={pr.changerPhotoAria}
                   className="absolute bottom-1 right-1 w-8 h-8 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer disabled:opacity-50"
                 >
                   <Camera className="w-4 h-4" />
@@ -466,7 +484,7 @@ export function PageProfil() {
                 {superuserConnecte.name}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                {superuserConnecte.jobTitle || superuserConnecte.role || 'Superutilisateur plateforme'}
+                {superuserConnecte.jobTitle || superuserConnecte.role || pr.suRoleDefaut}
               </p>
 
               <div className="mt-5 w-full flex flex-wrap items-center justify-center gap-2">
@@ -476,28 +494,28 @@ export function PageProfil() {
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {traitementImage
-                    ? 'Traitement…'
+                    ? pr.traitement
                     : superuserConnecte.avatarDataUrl
-                      ? 'Changer la photo'
-                      : 'Ajouter une photo'}
+                      ? pr.changerPhotoBtn
+                      : pr.ajouterPhotoBtn}
                 </BoutonPrincipal>
                 {superuserConnecte.avatarDataUrl && (
                   <BoutonSecondaire onClick={() => void supprimerPhotoSuperuser()}>
-                    <Trash2 className="w-3.5 h-3.5" /> Supprimer
+                    <Trash2 className="w-3.5 h-3.5" /> {pr.supprimerBtn}
                   </BoutonSecondaire>
                 )}
               </div>
 
               <p className="mt-3 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-                Glissez une image ici ou importez un fichier JPG, PNG ou WebP. Recadrage carré automatique en 256×256 px
-                {superuserConnecte.avatarDataUrl ? ` (${taillePhotoSuKo} Ko enregistrés)` : ''}.
+                {pr.aidePhoto1}
+                {superuserConnecte.avatarDataUrl ? ` ${t(pr.koEnregistres, { ko: taillePhotoSuKo })}` : ''}.
               </p>
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 shrink-0" /> Courriel
+                  <Mail className="w-3.5 h-3.5 shrink-0" /> {pr.courrielLabel}
                 </span>
                 <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
                   {superuserConnecte.email}
@@ -506,7 +524,7 @@ export function PageProfil() {
               {superuserConnecte.username && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                    <AtSign className="w-3.5 h-3.5 shrink-0" /> Identifiant
+                    <AtSign className="w-3.5 h-3.5 shrink-0" /> {pr.identifiantLabel}
                   </span>
                   <span className="font-mono text-slate-900 dark:text-slate-100 truncate">
                     {superuserConnecte.username}
@@ -518,14 +536,14 @@ export function PageProfil() {
 
           <div className="lg:col-span-8 space-y-6">
             <Carte
-              title="Informations du compte superutilisateur"
-              subtitle="Nom affiché, fonction et présentation"
+              title={pr.suInfosTitre}
+              subtitle={pr.suInfosSousTitre}
             >
               <form onSubmit={sauvegarderProfilSuperuser} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Nom complet
+                      {pr.nomCompletLabel}
                     </label>
                     <input
                       type="text"
@@ -537,13 +555,13 @@ export function PageProfil() {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Fonction / Titre
+                      {pr.fonctionTitreLabel}
                     </label>
                     <input
                       type="text"
                       value={fonction}
                       onChange={(e) => setFonction(e.target.value)}
-                      placeholder="Ex: Administrateur général plateforme"
+                      placeholder={pr.fonctionSuPlaceholder}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
@@ -551,7 +569,7 @@ export function PageProfil() {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Courriel associé
+                    {pr.courrielAssocieLabel}
                   </label>
                   <input
                     type="email"
@@ -563,20 +581,20 @@ export function PageProfil() {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Biographie / note interne
+                    {pr.bioSuLabel}
                   </label>
                   <textarea
                     rows={3}
                     value={biographie}
                     onChange={(e) => setBiographie(e.target.value)}
-                    placeholder="Présentation ou note de supervision..."
+                    placeholder={pr.bioSuPlaceholder}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
 
                 <div className="flex justify-end pt-2">
                   <BoutonPrincipal type="submit">
-                    <Check className="w-4 h-4" /> Enregistrer les modifications
+                    <Check className="w-4 h-4" /> {pr.enregistrerModifications}
                   </BoutonPrincipal>
                 </div>
               </form>
@@ -593,16 +611,16 @@ export function PageProfil() {
     return (
       <div className="space-y-6">
         <EntetePage
-          title="Mon profil"
-          subtitle="Aucun compte utilisateur actif trouvé pour cette entreprise."
+          title={pr.titre}
+          subtitle={pr.aucunCompteSousTitre}
         />
-        <Carte title="Aucun profil sélectionné">
+        <Carte title={pr.aucunProfilTitre}>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Créez ou activez un compte dans la section Utilisateurs &amp; audit pour gérer votre profil.
+            {pr.aucunProfilDesc}
           </p>
           <div className="mt-4">
             <BoutonPrincipal onClick={() => definirRoute('utilisateurs')}>
-              Aller vers Utilisateurs &amp; audit
+              {pr.allerUtilisateurs}
             </BoutonPrincipal>
           </div>
         </Carte>
@@ -617,8 +635,8 @@ export function PageProfil() {
       mettreAJourProfilUtilisateur(utilisateur.id, { avatarDataUrl: dataUrl });
     } catch (err) {
       afficherNotification({
-        title: 'Photo non importée',
-        description: err instanceof Error ? err.message : 'Erreur lors du traitement de l’image.',
+        title: pr.errPhotoTitre,
+        description: err instanceof Error ? err.message : pr.errPhotoDesc,
         variant: 'erreur',
       });
     } finally {
@@ -637,8 +655,8 @@ export function PageProfil() {
     e.preventDefault();
     if (!nom.trim() || !courriel.trim()) {
       afficherNotification({
-        title: 'Champs requis manquants',
-        description: 'Le nom complet et le courriel sont obligatoires.',
+        title: pr.errChampsRequisTitre,
+        description: pr.errChampsRequisDesc,
         variant: 'erreur',
       });
       return;
@@ -649,7 +667,7 @@ export function PageProfil() {
       const checkUser = validerNomUtilisateur(nomUtilisateur);
       if (!checkUser.ok) {
         afficherNotification({
-          title: "Nom d'utilisateur invalide",
+          title: pr.errUsernameInvalide,
           description: checkUser.error,
           variant: 'erreur',
         });
@@ -662,8 +680,8 @@ export function PageProfil() {
       );
       if (doublonUser) {
         afficherNotification({
-          title: "Nom d'utilisateur déjà pris",
-          description: 'Choisissez un autre nom d’utilisateur.',
+          title: pr.errUsernamePrisTitre,
+          description: pr.errUsernamePrisDesc,
           variant: 'erreur',
         });
         return;
@@ -676,7 +694,7 @@ export function PageProfil() {
       const normTel = normaliserTelephoneE164(numeroTelephone, paysTelephone);
       if (!normTel.ok) {
         afficherNotification({
-          title: 'Numéro de téléphone invalide',
+          title: pr.errTelInvalide,
           description: normTel.error,
           variant: 'erreur',
         });
@@ -687,8 +705,8 @@ export function PageProfil() {
       );
       if (doublonTel) {
         afficherNotification({
-          title: 'Numéro déjà utilisé',
-          description: 'Ce numéro de téléphone est déjà associé à un autre compte.',
+          title: pr.errTelPrisTitre,
+          description: pr.errTelPrisDesc,
           variant: 'erreur',
         });
         return;
@@ -705,7 +723,9 @@ export function PageProfil() {
       phoneE164: phoneE164Valide,
       bio: biographie.trim() || undefined,
       twoFactorEnabled: deuxFacteurs,
+      preferredLanguage: languePreferee,
     });
+    definirLangueInterface(languePreferee);
   };
 
   const lancerVerificationTelephoneSms = async () => {
@@ -722,7 +742,7 @@ export function PageProfil() {
         countryCode: paysTelephone,
       });
       if (!res.ok || !res.challengeId) {
-        setErreurVerifTel(res.error || "Impossible d'envoyer le code SMS.");
+        setErreurVerifTel(res.error || pr.errEnvoiSms);
         return;
       }
       const maintenant = Date.now();
@@ -752,7 +772,7 @@ export function PageProfil() {
         code: codeOtpProfil,
       });
       if (!res.ok) {
-        setErreurVerifTel(res.error || 'Code de vérification invalide.');
+        setErreurVerifTel(res.error || pr.errCodeSmsInvalide);
         return;
       }
       setDefiVerifTel(null);
@@ -764,28 +784,28 @@ export function PageProfil() {
 
   const abonnement = entreprise.subscription;
   const libelleFormule = abonnement
-    ? `${abonnement.planNameSnapshot} (${(FR.statuts as Record<string, string>)[abonnement.status] || abonnement.status})`
+    ? `${abonnement.planNameSnapshot} (${(dict.statuts as Record<string, string>)[abonnement.status] || abonnement.status})`
     : utilisateur.planTier === 'essai_30j'
-      ? 'Formule Pro PME (Essai 30 jours)'
+      ? pr.formuleEssai30
       : utilisateur.planTier === 'pro'
-        ? 'Formule Pro PME'
+        ? pr.formuleProPme
         : utilisateur.planTier === 'gratuit_limite'
-          ? 'Gratuit limité'
+          ? pr.formuleGratuitLimite
           : utilisateur.planTier === 'invitation'
-            ? 'Accès sur invitation'
-            : 'Compte de démonstration';
+            ? pr.formuleInvitation
+            : pr.formuleDemo;
 
   const taillePhotoKo = estimerTailleDataUrlKo(utilisateur.avatarDataUrl);
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Mon profil"
-        subtitle="Photo de profil, coordonnées personnelles et préférences de sécurité du compte connecté"
+        title={pr.titre}
+        subtitle={pr.sousTitre}
         actions={
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <label htmlFor="select-utilisateur-connecte" className="text-slate-500 dark:text-slate-400">
-              Utilisateur connecté :
+              {pr.utilisateurConnecte}
             </label>
             <select
               id="select-utilisateur-connecte"
@@ -795,19 +815,19 @@ export function PageProfil() {
             >
               {entreprise.users.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.name} ({u.role})
+                  {u.name} ({roles[u.role] || u.role})
                 </option>
               ))}
             </select>
             <BoutonSecondaire onClick={() => definirRoute('utilisateurs')}>
-              <Shield className="w-3.5 h-3.5" /> Rôles &amp; audit
+              <Shield className="w-3.5 h-3.5" /> {pr.rolesEtAudit}
             </BoutonSecondaire>
             <button
               type="button"
               onClick={() => definirModaleDeconnexionOuverte(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg border border-red-200 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" /> Se déconnecter
+              <LogOut className="w-3.5 h-3.5" /> {pr.seDeconnecter}
             </button>
           </div>
         }
@@ -817,8 +837,8 @@ export function PageProfil() {
         {/* Colonne gauche : Photo de profil & résumé identité */}
         <Carte
           className="lg:col-span-4"
-          title="Photo de profil"
-          subtitle="Affichée dans la barre supérieure et le registre d'équipe"
+          title={pr.photoProfilTitre}
+          subtitle={pr.photoProfilSousTitre}
         >
           <div className="flex flex-col items-center text-center">
             <div
@@ -846,8 +866,8 @@ export function PageProfil() {
                 type="button"
                 onClick={() => inputFichierRef.current?.click()}
                 disabled={traitementImage}
-                title="Changer la photo de profil"
-                aria-label="Changer la photo de profil"
+                title={pr.changerPhotoAria}
+                aria-label={pr.changerPhotoAria}
                 className="absolute bottom-1 right-1 w-8 h-8 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer disabled:opacity-50"
               >
                 <Camera className="w-4 h-4" />
@@ -869,13 +889,13 @@ export function PageProfil() {
               {utilisateur.name}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {utilisateur.jobTitle || utilisateur.role}
+              {utilisateur.jobTitle || roles[utilisateur.role] || utilisateur.role}
             </p>
 
             <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-              <span>{utilisateur.role}</span>
+              <span>{roles[utilisateur.role] || utilisateur.role}</span>
               <span aria-hidden="true">·</span>
-              <span>{utilisateur.twoFactorEnabled ? '2FA activée' : '2FA désactivée'}</span>
+              <span>{utilisateur.twoFactorEnabled ? pr.twoFaActivee : pr.twoFaDesactivee}</span>
             </div>
 
             <div className="mt-5 w-full flex flex-wrap items-center justify-center gap-2">
@@ -885,28 +905,28 @@ export function PageProfil() {
               >
                 <Upload className="w-3.5 h-3.5" />
                 {traitementImage
-                  ? 'Traitement…'
+                  ? pr.traitement
                   : utilisateur.avatarDataUrl
-                    ? 'Changer la photo'
-                    : 'Ajouter une photo'}
+                    ? pr.changerPhotoBtn
+                    : pr.ajouterPhotoBtn}
               </BoutonPrincipal>
               {utilisateur.avatarDataUrl && (
                 <BoutonSecondaire onClick={supprimerPhoto}>
-                  <Trash2 className="w-3.5 h-3.5" /> Supprimer
+                  <Trash2 className="w-3.5 h-3.5" /> {pr.supprimerBtn}
                 </BoutonSecondaire>
               )}
             </div>
 
             <p className="mt-3 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-              Glissez une image ici ou importez un fichier JPG, PNG ou WebP. Recadrage carré automatique en 256×256 px
-              {utilisateur.avatarDataUrl ? ` (${taillePhotoKo} Ko enregistrés)` : ''}.
+              {pr.aidePhoto1}
+              {utilisateur.avatarDataUrl ? ` ${t(pr.koEnregistres, { ko: taillePhotoKo })}` : ''}.
             </p>
           </div>
 
           <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 shrink-0" /> Courriel
+                <Mail className="w-3.5 h-3.5 shrink-0" /> {pr.courrielLabel}
               </span>
               <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
                 {utilisateur.email}
@@ -915,7 +935,7 @@ export function PageProfil() {
             {utilisateur.username && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <AtSign className="w-3.5 h-3.5 shrink-0" /> Identifiant
+                  <AtSign className="w-3.5 h-3.5 shrink-0" /> {pr.identifiantLabel}
                 </span>
                 <span className="font-mono text-slate-900 dark:text-slate-100 truncate">
                   {utilisateur.username}
@@ -925,50 +945,50 @@ export function PageProfil() {
             {(utilisateur.phoneE164 || utilisateur.phone) && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <Phone className="w-3.5 h-3.5 shrink-0" /> Téléphone
+                  <Phone className="w-3.5 h-3.5 shrink-0" /> {pr.telephoneLabel}
                 </span>
                 <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                   {utilisateur.phoneE164 || utilisateur.phone}
                   {utilisateur.phoneVerified ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-label="Vérifié" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-label={pr.verifieAria} />
                   ) : (
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-label="Non vérifié" />
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-label={pr.nonVerifieAria} />
                   )}
                 </span>
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 shrink-0" /> Dernière session
+                <UserCheck className="w-3.5 h-3.5 shrink-0" /> {pr.derniereSessionLabel}
               </span>
               <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {formaterDateFr(utilisateur.lastLoginAt)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Forfait dossier</span>
+              <span className="text-slate-500 dark:text-slate-400">{pr.forfaitDossierLabel}</span>
               <span className="font-medium text-slate-900 dark:text-slate-100 text-right">{libelleFormule}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Abonnement</span>
+              <span className="text-slate-500 dark:text-slate-400">{pr.abonnementLabel}</span>
               <button
                 type="button"
                 onClick={() => definirRoute('abonnement')}
                 className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
               >
-                <CreditCard className="w-3.5 h-3.5 shrink-0" /> Gérer l'abonnement
+                <CreditCard className="w-3.5 h-3.5 shrink-0" /> {pr.gererAbonnement}
               </button>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Connexion</span>
+              <span className="text-slate-500 dark:text-slate-400">{pr.connexionLabel}</span>
               <span className="font-medium text-slate-900 dark:text-slate-100">
                 {utilisateur.authProvider === 'google'
                   ? `Google (${utilisateur.googleEmail || utilisateur.email})`
-                  : 'Identifiant local'}
+                  : pr.identifiantLocal}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Statut du compte</span>
+              <span className="text-slate-500 dark:text-slate-400">{pr.statutCompteLabel}</span>
               <BadgeStatut status={utilisateur.isActive ? 'actif' : 'brouillon'} />
             </div>
           </div>
@@ -977,14 +997,14 @@ export function PageProfil() {
         {/* Colonne droite : Informations éditables & activité récente */}
         <div className="lg:col-span-8 space-y-6">
           <Carte
-            title="Informations personnelles & sécurité"
-            subtitle="Les modifications sont enregistrées localement et tracées dans la piste d'audit"
+            title={pr.infosPersoTitre}
+            subtitle={pr.infosPersoSousTitre}
           >
             <form onSubmit={sauvegarderInformations} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="profil-nom" className="block text-xs font-semibold mb-1">
-                    Nom complet *
+                    {pr.nomCompletReq}
                   </label>
                   <input
                     id="profil-nom"
@@ -997,7 +1017,7 @@ export function PageProfil() {
                 </div>
                 <div>
                   <label htmlFor="profil-courriel" className="block text-xs font-semibold mb-1">
-                    Courriel professionnel *
+                    {pr.courrielProReq}
                   </label>
                   <input
                     id="profil-courriel"
@@ -1010,45 +1030,62 @@ export function PageProfil() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label htmlFor="profil-username" className="block text-xs font-semibold mb-1">
-                    Nom d'utilisateur (connexion sans e-mail)
+                    {pr.usernameLabel}
                   </label>
                   <input
                     id="profil-username"
                     type="text"
                     value={nomUtilisateur}
                     onChange={(e) => setNomUtilisateur(e.target.value)}
-                    placeholder="Ex : nadege (3 à 50 car., sans @)"
+                    placeholder={pr.usernamePlaceholder}
                     className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
                 <div>
                   <label htmlFor="profil-fonction" className="block text-xs font-semibold mb-1">
-                    Fonction / Poste
+                    {pr.fonctionPosteLabel}
                   </label>
                   <input
                     id="profil-fonction"
                     type="text"
                     value={fonction}
                     onChange={(e) => setFonction(e.target.value)}
-                    placeholder="Ex : Directrice financière, Chef comptable"
+                    placeholder={pr.fonctionPlaceholder}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
+                </div>
+                <div>
+                  <label htmlFor="profil-langue" className="block text-xs font-semibold mb-1">
+                    {pr.langueInterfaceLabel}
+                  </label>
+                  <select
+                    id="profil-langue"
+                    value={languePreferee}
+                    onChange={(e) => setLanguePreferee(e.target.value as CodeLangue)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {LANGUES_SUPPORTEES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.label} ({l.shortLabel})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
               <div>
                 <label htmlFor="profil-bio" className="block text-xs font-semibold mb-1">
-                  Signature / Note professionnelle
+                  {pr.bioLabel}
                 </label>
                 <textarea
                   id="profil-bio"
                   rows={3}
                   value={biographie}
                   onChange={(e) => setBiographie(e.target.value)}
-                  placeholder="Ex : Responsable de la validation des paiements fournisseurs et de la clôture mensuelle."
+                  placeholder={pr.bioPlaceholder}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -1064,24 +1101,24 @@ export function PageProfil() {
                   <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>
                     <strong className="text-slate-800 dark:text-slate-200">
-                      Authentification à deux facteurs (2FA simulée)
+                      {pr.twoFaTitre}
                     </strong>
                     <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                      Renforce la protection simulée lors des validations comptables.
+                      {pr.twoFaDesc}
                     </span>
                   </span>
                 </label>
 
                 <BoutonPrincipal type="submit">
-                  <Check className="w-4 h-4" /> Enregistrer le profil
+                  <Check className="w-4 h-4" /> {pr.enregistrerProfil}
                 </BoutonPrincipal>
               </div>
             </form>
           </Carte>
 
           <Carte
-            title="Numéro de téléphone & vérification par SMS"
-            subtitle="Requis pour activer la connexion par numéro de téléphone avec code OTP à usage unique"
+            title={pr.telVerifTitre}
+            subtitle={pr.telVerifSousTitre}
           >
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-xs">
@@ -1090,7 +1127,7 @@ export function PageProfil() {
                     <>
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        Numéro vérifié : <span className="font-mono">{utilisateur.phoneE164}</span>
+                        {pr.numeroVerifiePrefix} <span className="font-mono">{utilisateur.phoneE164}</span>
                       </span>
                     </>
                   ) : (
@@ -1098,15 +1135,15 @@ export function PageProfil() {
                       <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
                       <span className="font-semibold text-slate-700 dark:text-slate-300">
                         {utilisateur.phoneE164 || utilisateur.phone
-                          ? `Numéro enregistré (${utilisateur.phoneE164 || utilisateur.phone}) — cliquez sur « Vérifier par SMS » pour activer la connexion par téléphone.`
-                          : 'Aucun numéro de téléphone vérifié'}
+                          ? t(pr.numeroEnregistreNonVerifie, { tel: utilisateur.phoneE164 || utilisateur.phone || '' })
+                          : pr.aucunNumeroVerifie}
                       </span>
                     </>
                   )}
                 </div>
                 {utilisateur.phoneVerifiedAt && utilisateur.phoneVerified && (
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Vérifié le {formaterDateFr(utilisateur.phoneVerifiedAt)}
+                    {t(pr.verifieLe, { date: formaterDateFr(utilisateur.phoneVerifiedAt) })}
                   </span>
                 )}
               </div>
@@ -1115,12 +1152,12 @@ export function PageProfil() {
                 <div className="flex-1">
                   <ChampTelephoneInternational
                     id="profil-tel"
-                    label="Numéro de téléphone mobile"
+                    label={pr.telMobileLabel}
                     countryCode={paysTelephone}
                     value={numeroTelephone}
                     onChangeCountry={setPaysTelephone}
                     onChangeValue={setNumeroTelephone}
-                    hint="Modifier le numéro réinitialise son statut de vérification jusqu'à validation par SMS."
+                    hint={pr.telHint}
                   />
                 </div>
                 <div className="sm:pb-5">
@@ -1130,7 +1167,7 @@ export function PageProfil() {
                     onClick={() => void lancerVerificationTelephoneSms()}
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
-                    {verifTelEnCours ? 'Envoi…' : 'Vérifier par SMS'}
+                    {verifTelEnCours ? pr.envoiEnCours : pr.verifierParSms}
                   </BoutonSecondaire>
                 </div>
               </div>
@@ -1141,17 +1178,19 @@ export function PageProfil() {
                   className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-3"
                 >
                   <div className="text-xs text-slate-700 dark:text-slate-200">
-                    Saisissez le code à 6 chiffres envoyé par SMS au{' '}
+                    {pr.saisirCodeSmsPrefix}{' '}
                     <strong className="font-mono">{defiVerifTel.maskedPhone}</strong>.{' '}
                     <span className="font-mono text-slate-500 dark:text-slate-400">
                       (
                       {Math.max(0, Math.ceil((defiVerifTel.expiresAtMs - maintenantMs) / 1000)) > 0
-                        ? `valide ${Math.floor(
-                            Math.max(0, Math.ceil((defiVerifTel.expiresAtMs - maintenantMs) / 1000)) / 60
-                          )}:${String(
-                            Math.max(0, Math.ceil((defiVerifTel.expiresAtMs - maintenantMs) / 1000)) % 60
-                          ).padStart(2, '0')}`
-                        : 'expiré'}
+                        ? t(pr.valideDuree, {
+                            duree: `${Math.floor(
+                              Math.max(0, Math.ceil((defiVerifTel.expiresAtMs - maintenantMs) / 1000)) / 60
+                            )}:${String(
+                              Math.max(0, Math.ceil((defiVerifTel.expiresAtMs - maintenantMs) / 1000)) % 60
+                            ).padStart(2, '0')}`,
+                          })
+                        : pr.expire}
                       )
                     </span>
                   </div>
@@ -1169,7 +1208,7 @@ export function PageProfil() {
                       className="w-40 px-3 py-2 text-sm font-mono tracking-[0.3em] text-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <BoutonPrincipal type="submit" disabled={verifTelEnCours || codeOtpProfil.length !== 6}>
-                      <Check className="w-4 h-4" /> Confirmer le code
+                      <Check className="w-4 h-4" /> {pr.confirmerCodeBtn}
                     </BoutonPrincipal>
                     <button
                       type="button"
@@ -1181,11 +1220,13 @@ export function PageProfil() {
                       className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 px-2 py-1 cursor-pointer"
                     >
                       {Math.max(0, Math.ceil((defiVerifTel.resendAvailableAtMs - maintenantMs) / 1000)) > 0
-                        ? `Renvoyer (${Math.max(
-                            0,
-                            Math.ceil((defiVerifTel.resendAvailableAtMs - maintenantMs) / 1000)
-                          )}s)`
-                        : 'Renvoyer le code'}
+                        ? t(pr.renvoyerDans, {
+                            sec: Math.max(
+                              0,
+                              Math.ceil((defiVerifTel.resendAvailableAtMs - maintenantMs) / 1000)
+                            ),
+                          })
+                        : pr.renvoyerCode}
                     </button>
                     <button
                       type="button"
@@ -1196,7 +1237,7 @@ export function PageProfil() {
                       }}
                       className="text-xs text-slate-500 hover:underline px-2 py-1 cursor-pointer"
                     >
-                      Annuler
+                      {pr.annuler}
                     </button>
                   </div>
                 </form>
@@ -1213,20 +1254,20 @@ export function PageProfil() {
           {blocCarteMotDePasse}
 
           <Carte
-            title="Connexion avec Google (simulation locale)"
-            subtitle="Associez une adresse Google pour vous reconnecter en un clic depuis l'écran d'accueil"
+            title={pr.googleTitre}
+            subtitle={pr.googleSousTitre}
           >
             <div className="flex flex-col sm:flex-row sm:items-end gap-3">
               <div className="flex-1">
                 <label htmlFor="profil-google-email" className="block text-xs font-semibold mb-1">
-                  Adresse Google associée
+                  {pr.adresseGoogleLabel}
                 </label>
                 <input
                   id="profil-google-email"
                   type="email"
                   value={googleEmailAssocie}
                   onChange={(e) => setGoogleEmailAssocie(e.target.value)}
-                  placeholder="prenom.nom@gmail.com"
+                  placeholder={pr.adresseGooglePlaceholder}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -1236,8 +1277,8 @@ export function PageProfil() {
                     const emailNet = googleEmailAssocie.trim().toLowerCase();
                     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
                       afficherNotification({
-                        title: 'Adresse Google invalide',
-                        description: 'Saisissez une adresse courriel valide.',
+                        title: pr.errGoogleInvalideTitre,
+                        description: pr.errGoogleInvalideDesc,
                         variant: 'erreur',
                       });
                       return;
@@ -1248,7 +1289,7 @@ export function PageProfil() {
                     });
                   }}
                 >
-                  Associer ce compte Google
+                  {pr.associerGoogleBtn}
                 </BoutonSecondaire>
                 {utilisateur.authProvider === 'google' && (
                   <BoutonSecondaire
@@ -1259,7 +1300,7 @@ export function PageProfil() {
                       });
                     }}
                   >
-                    Dissocier
+                    {pr.dissocierBtn}
                   </BoutonSecondaire>
                 )}
               </div>
@@ -1267,45 +1308,52 @@ export function PageProfil() {
           </Carte>
 
           <Carte
-            title="Activité récente de cet utilisateur"
-            subtitle="Indicateurs et dernières opérations tracées dans le dossier actif"
+            title={pr.activiteTitre}
+            subtitle={pr.activiteSousTitre}
           >
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Actions auditées</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">{pr.actionsAuditees}</div>
                 <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {activiteUtilisateur.length}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Écritures comptables</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">{pr.ecrituresComptables}</div>
                 <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {nbEcrituresCreees}
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Plafond d'approbation</div>
-                <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              <div className="min-w-0">
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{pr.plafondApprobation}</div>
+                <div
+                  title={
+                    utilisateur.approvalLimitCents
+                      ? formaterMontant(utilisateur.approvalLimitCents, entreprise.settings.primaryCurrency)
+                      : undefined
+                  }
+                  className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 truncate"
+                >
                   {utilisateur.approvalLimitCents
-                    ? formaterMontant(utilisateur.approvalLimitCents, entreprise.settings.primaryCurrency)
-                    : 'Illimité'}
+                    ? formaterMontantCompact(utilisateur.approvalLimitCents, entreprise.settings.primaryCurrency)
+                    : pr.illimite}
                 </div>
               </div>
             </div>
 
             {activiteUtilisateur.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                Aucune opération enregistrée récemment pour ce compte utilisateur.
+                {pr.aucuneOperationRecente}
               </div>
             ) : (
               <div className="overflow-x-auto pt-3">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="py-2 text-left">Date</th>
-                      <th className="py-2 text-left">Action</th>
-                      <th className="py-2 text-left">Objet</th>
-                      <th className="py-2 text-left">Détail</th>
+                      <th className="py-2 text-left">{pr.colDate}</th>
+                      <th className="py-2 text-left">{pr.colAction}</th>
+                      <th className="py-2 text-left">{pr.colObjet}</th>
+                      <th className="py-2 text-left">{pr.colDetail}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">

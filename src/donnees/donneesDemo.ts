@@ -87,22 +87,36 @@ function ajouterJours(dateIso: string, jours: number): string {
 }
 
 export function construireEntrepriseDemoPrincipale(): DossierEntreprise {
-  const accounts = construirePlanComptableParDefaut();
-  const taxRates = construireTaxesParDefaut();
+  const accounts = construirePlanComptableParDefaut({
+    primaryCurrency: 'HTG',
+    secondaryCurrency: 'USD',
+    packCode: 'HT_PCGH',
+  });
+  const taxRates = construireTaxesParDefaut('HT_PCGH');
 
   const settings: ParametresEntreprise = {
     id: 'comp_caraibe',
     name: 'Caraïbe Distribution & Services S.A.',
     sector: 'commerce',
     country: 'Haïti',
+    countryCode: 'HT',
     city: 'Port-au-Prince',
     address: '42, Rue Panaméricaine, Pétion-Ville, HT6140',
     phone: '+509 2813-4500',
     email: 'comptabilite@caraibedist.ht',
     nif: '004-812-394-1',
+    taxIdLabel: 'NIF',
     registreCommerce: 'RC-PAP-2019-B-4418',
     primaryCurrency: 'HTG',
     secondaryCurrencies: ['USD', 'EUR', 'CAD'],
+    locale: 'fr-HT',
+    language: 'fr',
+    timezone: 'America/Port-au-Prince',
+    dateFormat: 'DD/MM/YYYY',
+    countryPackCode: 'HT_PCGH',
+    accountingStandard: 'PCGH',
+    indirectTaxLabel: 'TCA',
+    taxAuthorityName: 'DGI',
     fiscalYearStartMonth: 10,
     fiscalYearLabel: '1er octobre au 30 septembre',
     costingMethod: 'CMUP',

@@ -8,9 +8,11 @@ import type {
   AbonnementEntreprise,
   ApercuAdminPlateforme,
   CodeDevise,
+  CodeLangue,
   ConfigPlateforme,
   DevisSouscription,
   EntrepriseResumePlateforme,
+  FormatDatePreference,
   FrequenceFacturation,
   HistoriqueAbonnement,
   InvitationUtilisateur,
@@ -21,6 +23,7 @@ import type {
   TypeRole,
   UtilisateurResumePlateforme,
 } from '../types/comptabilite';
+import { detecterPaysParDefautNavigateur } from '../utilitaires/telephone';
 import type { InstantaneEspace } from './serviceDonnees';
 
 const BASE_API = (
@@ -181,6 +184,38 @@ function extraireMessageErreurApi(data: unknown, fallback: string): string {
 }
 
 export const clientApi = {
+  async obtenirGeoDefaults(): Promise<{
+    ok: boolean;
+    countryCode: string;
+    countryName: string;
+    currency: CodeDevise;
+    timezone: string;
+    locale: string;
+    language: CodeLangue;
+    countryPackCode: string;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      countryCode?: string;
+      countryName?: string;
+      currency?: CodeDevise;
+      timezone?: string;
+      locale?: string;
+      language?: CodeLangue;
+      countryPackCode?: string;
+    }>('/api/v1/geo-defaults/', { method: 'GET' });
+    return {
+      ok: res.ok && Boolean(res.data.countryCode),
+      countryCode: (res.data.countryCode || detecterPaysParDefautNavigateur()).toUpperCase(),
+      countryName: res.data.countryName || '',
+      currency: res.data.currency || 'USD',
+      timezone: res.data.timezone || 'UTC',
+      locale: res.data.locale || 'fr-FR',
+      language: res.data.language || 'fr',
+      countryPackCode: res.data.countryPackCode || 'INTL_IFRS',
+    };
+  },
+
   async chargerEspaceEtSession(companyId?: string | null): Promise<ReponseEspaceApi> {
     const cid = (companyId || '').trim();
     const qs = cid ? `?entreprise=${encodeURIComponent(cid)}` : '';
@@ -431,9 +466,19 @@ export const clientApi = {
     companyName: string;
     sector: ParametresEntreprise['sector'];
     country: string;
+    companyCountryCode?: string;
     city: string;
     primaryCurrency: CodeDevise;
     nif?: string;
+    taxIdLabel?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
     fiscalYearStartMonth?: number;
     planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
     planCode?: string;
@@ -446,8 +491,15 @@ export const clientApi = {
       ...parametres,
       full_name: parametres.fullName,
       country_code: parametres.countryCode,
+      company_country_code: parametres.companyCountryCode,
       company_name: parametres.companyName,
       primary_currency: parametres.primaryCurrency,
+      tax_id_label: parametres.taxIdLabel,
+      date_format: parametres.dateFormat,
+      country_pack_code: parametres.countryPackCode,
+      accounting_standard: parametres.accountingStandard,
+      indirect_tax_label: parametres.indirectTaxLabel,
+      tax_authority_name: parametres.taxAuthorityName,
       fiscal_year_start_month: parametres.fiscalYearStartMonth,
       plan_tier: parametres.planTier,
       plan_code: parametres.planCode,
@@ -643,9 +695,19 @@ export const clientApi = {
     companyName?: string;
     sector?: ParametresEntreprise['sector'];
     country?: string;
+    companyCountryCode?: string;
     city?: string;
     primaryCurrency?: CodeDevise;
     nif?: string;
+    taxIdLabel?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
     fiscalYearStartMonth?: number;
     planTier?: 'essai_30j' | 'gratuit_limite' | 'pro';
     planCode?: string;
@@ -659,8 +721,15 @@ export const clientApi = {
       ...parametres,
       id_token: parametres.idToken,
       country_code: parametres.countryCode,
+      company_country_code: parametres.companyCountryCode,
       company_name: parametres.companyName,
       primary_currency: parametres.primaryCurrency,
+      tax_id_label: parametres.taxIdLabel,
+      date_format: parametres.dateFormat,
+      country_pack_code: parametres.countryPackCode,
+      accounting_standard: parametres.accountingStandard,
+      indirect_tax_label: parametres.indirectTaxLabel,
+      tax_authority_name: parametres.taxAuthorityName,
       fiscal_year_start_month: parametres.fiscalYearStartMonth,
       plan_tier: parametres.planTier,
       plan_code: parametres.planCode,
@@ -760,13 +829,13 @@ export const clientApi = {
     channel?: 'auto' | 'email' | 'sms';
     countryCode?: string;
   }): Promise<ReponseAuthApi> {
+    const codePays = (parametres.countryCode || detecterPaysParDefautNavigateur() || '').trim().toUpperCase();
     const res = await appelApi<ReponseAuthApi & { detail?: string }>('/api/v1/auth/mot-de-passe/oublie/', {
       method: 'POST',
       body: JSON.stringify({
         identifier: parametres.identifier.trim(),
         channel: parametres.channel || 'auto',
-        countryCode: parametres.countryCode || 'HT',
-        country_code: parametres.countryCode || 'HT',
+        ...(codePays ? { countryCode: codePays, country_code: codePays } : {}),
       }),
     });
     if (!res.ok) {
@@ -1265,6 +1334,17 @@ export const clientApi = {
     primaryCurrency: CodeDevise;
     nif: string;
     country?: string;
+    countryCode?: string;
+    locale?: string;
+    language?: CodeLangue;
+    timezone?: string;
+    dateFormat?: FormatDatePreference;
+    countryPackCode?: string;
+    accountingStandard?: string;
+    taxIdLabel?: string;
+    indirectTaxLabel?: string;
+    taxAuthorityName?: string;
+    fiscalYearStartMonth?: number;
   }): Promise<{
     ok: boolean;
     companyId?: string;

@@ -18,10 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
-import { FR } from '../../traductions/fr';
+import { utiliserTraduction } from '../../traductions';
 
 export function BadgeStatut({ status }: { status: string }) {
-  const libelle = (FR.statuts as Record<string, string>)[status] || status.replace(/_/g, ' ');
+  const { dict } = utiliserTraduction();
+  const libelle =
+    (dict.statuts as Record<string, string>)[status] ||
+    (dict.communs.statutsExtra as Record<string, string>)[status] ||
+    status.replace(/_/g, ' ');
   const tonalite = (() => {
     switch (status) {
       case 'payée':
@@ -117,12 +121,14 @@ export function EntetePage({
 export function CarteStatistique({
   label,
   value,
+  valueTitle,
   meta,
   tone = 'neutral',
   onClick,
 }: {
   label: string;
   value: string;
+  valueTitle?: string;
   meta?: string;
   tone?: 'neutral' | 'positive' | 'warning' | 'danger';
   onClick?: () => void;
@@ -136,21 +142,33 @@ export function CarteStatistique({
           ? 'text-red-600 dark:text-red-400'
           : 'text-slate-900 dark:text-slate-100';
 
+  const tailleValeur =
+    value.length > 18
+      ? 'text-sm sm:text-base'
+      : value.length > 13
+        ? 'text-base sm:text-lg'
+        : 'text-xl sm:text-2xl';
+
   const Composant = onClick ? 'button' : 'div';
   return (
     <Composant
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`text-left w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 transition-colors ${
+      className={`text-left w-full min-w-0 overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 transition-colors ${
         onClick ? 'hover:border-emerald-500/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500' : ''
       }`}
     >
-      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</div>
-      <div className={`mt-1.5 text-xl sm:text-2xl font-bold font-mono tabular-nums tracking-tight ${couleurValeur}`}>
+      <div className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate" title={label}>
+        {label}
+      </div>
+      <div
+        title={valueTitle || value}
+        className={`mt-1.5 ${tailleValeur} font-bold font-mono tabular-nums tracking-tight leading-tight break-words ${couleurValeur}`}
+      >
         {value}
       </div>
       {meta && (
-        <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
+        <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate" title={meta}>
           {meta}
         </div>
       )}
@@ -208,14 +226,14 @@ export interface ColonneTableau<T> {
 export function TableauDonnees<T extends { id: string }>({
   data,
   columns,
-  searchPlaceholder = FR.actions.rechercher,
+  searchPlaceholder,
   searchFilter,
   pageSize = 12,
   selectable = false,
   bulkActions,
   onRowClick,
-  emptyTitle = 'Aucune donnée trouvée',
-  emptyDescription = 'Ajustez vos filtres ou créez un nouvel enregistrement.',
+  emptyTitle,
+  emptyDescription,
   emptyAction,
 }: {
   data: T[];
@@ -230,6 +248,10 @@ export function TableauDonnees<T extends { id: string }>({
   emptyDescription?: string;
   emptyAction?: React.ReactNode;
 }) {
+  const { langue, dict, t } = utiliserTraduction();
+  const placeholderRecherche = searchPlaceholder ?? dict.actions.rechercher;
+  const titreVide = emptyTitle ?? dict.communs.aucuneDonnee;
+  const descVide = emptyDescription ?? dict.communs.ajusterFiltres;
   const [requete, setRequete] = useState('');
   const [cleTri, setCleTri] = useState<string | null>(null);
   const [sensTri, setSensTri] = useState<'asc' | 'desc'>('desc');
@@ -254,10 +276,10 @@ export function TableauDonnees<T extends { id: string }>({
         return sensTri === 'asc' ? va - vb : vb - va;
       }
       return sensTri === 'asc'
-        ? String(va).localeCompare(String(vb), 'fr')
-        : String(vb).localeCompare(String(va), 'fr');
+        ? String(va).localeCompare(String(vb), langue)
+        : String(vb).localeCompare(String(va), langue);
     });
-  }, [filtres, cleTri, sensTri, columns]);
+  }, [filtres, cleTri, sensTri, columns, langue]);
 
   const totalPages = Math.max(1, Math.ceil(tries.length / pageSize));
   const pageSure = Math.min(page, totalPages);
@@ -306,7 +328,7 @@ export function TableauDonnees<T extends { id: string }>({
                   setRequete(e.target.value);
                   setPage(1);
                 }}
-                placeholder={searchPlaceholder}
+                placeholder={placeholderRecherche}
                 className="w-full pl-9 pr-3 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -317,13 +339,13 @@ export function TableauDonnees<T extends { id: string }>({
           {selection.size > 0 && bulkActions ? (
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
-                {selection.size} sélectionné(s)
+                {t('communs.selectionnes', undefined, { count: selection.size })}
               </span>
               {bulkActions(Array.from(selection), () => setSelection(new Set()))}
             </div>
           ) : (
             <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              {tries.length} ligne{tries.length > 1 ? 's' : ''}
+              {t(tries.length > 1 ? 'communs.lignePluriel' : 'communs.ligneSingulier', undefined, { count: tries.length })}
             </div>
           )}
         </div>
@@ -331,8 +353,8 @@ export function TableauDonnees<T extends { id: string }>({
 
       {lignesPage.length === 0 ? (
         <div className="py-12 px-6 text-center">
-          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">{emptyTitle}</p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{emptyDescription}</p>
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">{titreVide}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{descVide}</p>
           {emptyAction && <div className="mt-4">{emptyAction}</div>}
         </div>
       ) : (
@@ -344,7 +366,7 @@ export function TableauDonnees<T extends { id: string }>({
                   <th className="w-10 px-3 py-2.5 text-center">
                     <input
                       type="checkbox"
-                      aria-label="Tout sélectionner"
+                      aria-label={dict.communs.toutSelectionner}
                       checked={lignesPage.length > 0 && lignesPage.every((r) => selection.has(r.id))}
                       onChange={basculerToutSurPage}
                       className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
@@ -391,7 +413,7 @@ export function TableauDonnees<T extends { id: string }>({
                     <td className="px-3 py-2.5 text-center" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        aria-label="Sélectionner la ligne"
+                        aria-label={dict.communs.selectionnerLigne}
                         checked={selection.has(ligne.id)}
                         onChange={() => basculerUneLigne(ligne.id)}
                         className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
@@ -439,7 +461,7 @@ export function TableauDonnees<T extends { id: string }>({
       {totalPages > 1 && (
         <div className="flex items-center justify-between px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
           <span className="tabular-nums">
-            Page {pageSure} sur {totalPages} · {tries.length} éléments
+            {t('communs.pagination', undefined, { page: pageSure, total: totalPages, count: tries.length })}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -447,7 +469,7 @@ export function TableauDonnees<T extends { id: string }>({
               disabled={pageSure <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="p-1.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Page précédente"
+              aria-label={dict.communs.pagePrecedente}
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -456,7 +478,7 @@ export function TableauDonnees<T extends { id: string }>({
               disabled={pageSure >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="p-1.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Page suivante"
+              aria-label={dict.communs.pageSuivante}
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -482,6 +504,7 @@ export function Modale({
   maxWidthClass?: string;
   children: React.ReactNode;
 }) {
+  const { dict } = utiliserTraduction();
   if (!open) return null;
   return (
     <div
@@ -501,7 +524,7 @@ export function Modale({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label={FR.actions.fermer}
+            aria-label={dict.actions.fermer}
           >
             <X className="w-5 h-5" />
           </button>
@@ -513,6 +536,7 @@ export function Modale({
 }
 
 export function ConteneurNotifications() {
+  const { dict } = utiliserTraduction();
   const notifications = utiliserMagasinApplication((s) => s.toasts);
   const fermerNotification = utiliserMagasinApplication((s) => s.fermerNotification);
   const annulerDerniereAction = utiliserMagasinApplication((s) => s.annulerDerniereAction);
@@ -549,7 +573,7 @@ export function ConteneurNotifications() {
                 className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                {FR.actions.annulerAction}
+                {dict.actions.annulerAction}
               </button>
             )}
           </div>
@@ -557,7 +581,7 @@ export function ConteneurNotifications() {
             type="button"
             onClick={() => fermerNotification(t.id)}
             className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-            aria-label="Fermer la notification"
+            aria-label={dict.communs.fermerNotification}
           >
             <X className="w-4 h-4" />
           </button>
@@ -659,6 +683,7 @@ export function AvatarUtilisateur({
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
 }) {
+  const { t } = utiliserTraduction();
   const [erreurImage, setErreurImage] = useState(false);
 
   useEffect(() => {
@@ -687,7 +712,7 @@ export function AvatarUtilisateur({
     return (
       <img
         src={avatarDataUrl}
-        alt={`Photo de profil de ${name}`}
+        alt={t('communs.photoProfilDe', undefined, { name })}
         referrerPolicy="no-referrer"
         onError={() => setErreurImage(true)}
         className={`${tailleClasse} rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 ${className}`}
@@ -697,7 +722,7 @@ export function AvatarUtilisateur({
 
   return (
     <div
-      aria-label={`Initiales de ${name}`}
+      aria-label={t('communs.initialesDe', undefined, { name })}
       className={`${tailleClasse} rounded-full bg-emerald-600 text-white font-display font-bold flex items-center justify-center shrink-0 select-none ${className}`}
     >
       {initiales}

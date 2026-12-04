@@ -1,6 +1,7 @@
 import re
 from rest_framework import serializers
-from apps.noyau.models import CodeDevise, Entreprise
+from apps.noyau.devises import est_devise_valide_iso
+from apps.noyau.models import Entreprise
 from .models import InvitationUtilisateur, MembreEntreprise, Utilisateur
 from .services_telephone import normaliser_telephone_e164
 
@@ -43,6 +44,7 @@ class UtilisateurSerializer(serializers.ModelSerializer):
             "has_usable_password",
             "password_updated_at",
             "must_change_password",
+            "preferred_language",
             "is_staff",
             "is_superuser",
             "last_active_company",
@@ -152,16 +154,33 @@ class InscriptionEspaceSerializer(serializers.Serializer):
     email = serializers.EmailField()
     username = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     password = serializers.CharField(min_length=8, write_only=True)
     company_name = serializers.CharField(max_length=180)
     sector = serializers.ChoiceField(choices=Entreprise.Secteur.choices, default=Entreprise.Secteur.COMMERCE)
-    country = serializers.CharField(max_length=80, default="Haïti")
-    city = serializers.CharField(max_length=80, default="Port-au-Prince")
-    primary_currency = serializers.ChoiceField(choices=CodeDevise.choices, default=CodeDevise.HTG)
+    country = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    company_country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    companyCountryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    city = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    primary_currency = serializers.CharField(max_length=3, required=False, allow_blank=True, default="")
     nif = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
-    fiscal_year_start_month = serializers.IntegerField(min_value=1, max_value=12, default=10)
+    locale = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    language = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    timezone = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    date_format = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    dateFormat = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    country_pack_code = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    countryPackCode = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    accounting_standard = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    accountingStandard = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    tax_id_label = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    taxIdLabel = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    indirect_tax_label = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    indirectTaxLabel = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    tax_authority_name = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    taxAuthorityName = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    fiscal_year_start_month = serializers.IntegerField(min_value=1, max_value=12, required=False, default=None, allow_null=True)
     plan_tier = serializers.ChoiceField(
         choices=MembreEntreprise.Formule.choices,
         required=False,
@@ -197,6 +216,14 @@ class InscriptionEspaceSerializer(serializers.Serializer):
             return ""
         return valider_format_username(val)
 
+    def validate_primary_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not norm:
+            return ""
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
+
 
 class ConnexionSerializer(serializers.Serializer):
     identifier = serializers.CharField(max_length=160, required=False, allow_blank=True)
@@ -213,7 +240,8 @@ class ConnexionSerializer(serializers.Serializer):
 
 class ConnexionTelephoneSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=40)
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     password = serializers.CharField(write_only=True)
 
 
@@ -244,7 +272,8 @@ class RenvoyerOtpTelephoneSerializer(serializers.Serializer):
 
 class ProfilTelephoneDemanderOtpSerializer(serializers.Serializer):
     phone = serializers.CharField(max_length=40)
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
 
 
 class ProfilTelephoneVerifierOtpSerializer(VerifierOtpTelephoneSerializer):
@@ -275,8 +304,9 @@ class AccepterInvitationSerializer(serializers.Serializer):
     email = serializers.EmailField()
     username = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    language = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     password = serializers.CharField(min_length=6, write_only=True)
     two_factor_enabled = serializers.BooleanField(required=False, default=False)
     twoFactorEnabled = serializers.BooleanField(required=False, default=False)
@@ -308,15 +338,32 @@ class GoogleAuthSerializer(serializers.Serializer):
     flow = serializers.ChoiceField(choices=["login", "register", "invite"], default="login")
     invitation_code = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     company_name = serializers.CharField(max_length=180, required=False, allow_blank=True, default="")
     sector = serializers.ChoiceField(choices=Entreprise.Secteur.choices, default=Entreprise.Secteur.COMMERCE)
-    country = serializers.CharField(max_length=80, required=False, default="Haïti")
-    city = serializers.CharField(max_length=80, required=False, default="Port-au-Prince")
-    primary_currency = serializers.ChoiceField(choices=CodeDevise.choices, required=False, default=CodeDevise.HTG)
+    country = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    company_country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    companyCountryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    city = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    primary_currency = serializers.CharField(max_length=3, required=False, allow_blank=True, default="")
     nif = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")
-    fiscal_year_start_month = serializers.IntegerField(min_value=1, max_value=12, required=False, default=10)
+    locale = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    language = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
+    timezone = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
+    date_format = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    dateFormat = serializers.CharField(max_length=16, required=False, allow_blank=True, default="")
+    country_pack_code = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    countryPackCode = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    accounting_standard = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    accountingStandard = serializers.CharField(max_length=32, required=False, allow_blank=True, default="")
+    tax_id_label = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    taxIdLabel = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    indirect_tax_label = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    indirectTaxLabel = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    tax_authority_name = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    taxAuthorityName = serializers.CharField(max_length=80, required=False, allow_blank=True, default="")
+    fiscal_year_start_month = serializers.IntegerField(min_value=1, max_value=12, required=False, default=None, allow_null=True)
     plan_tier = serializers.ChoiceField(
         choices=MembreEntreprise.Formule.choices,
         required=False,
@@ -346,6 +393,14 @@ class GoogleAuthSerializer(serializers.Serializer):
     idempotencyKey = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     two_factor_enabled = serializers.BooleanField(required=False, default=False)
 
+    def validate_primary_currency(self, value: str) -> str:
+        norm = (value or "").strip().upper()
+        if not norm:
+            return ""
+        if not est_devise_valide_iso(norm):
+            raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
+        return norm
+
 
 class DefinirMotDePasseSerializer(serializers.Serializer):
     current_password = serializers.CharField(required=False, allow_blank=True, default="", write_only=True)
@@ -369,14 +424,14 @@ class DefinirMotDePasseSerializer(serializers.Serializer):
 class DemanderReinitialisationMotDePasseSerializer(serializers.Serializer):
     identifier = serializers.CharField(max_length=160)
     channel = serializers.ChoiceField(choices=["auto", "email", "sms"], required=False, default="auto")
-    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="HT")
+    country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
     countryCode = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
 
     def validate(self, attrs: dict) -> dict:
         attrs["identifier"] = (attrs.get("identifier") or "").strip()
         if not attrs["identifier"]:
             raise serializers.ValidationError({"identifier": "Veuillez saisir votre e-mail, identifiant ou téléphone."})
-        attrs["country_code"] = (attrs.get("countryCode") or attrs.get("country_code") or "HT").strip().upper()
+        attrs["country_code"] = (attrs.get("countryCode") or attrs.get("country_code") or "").strip().upper()
         return attrs
 
 

@@ -45,6 +45,7 @@ import {
   serviceDonnees,
   VERSION_SCHEMA_ACTUELLE,
 } from '../services/serviceDonnees';
+import { utiliserTraduction } from '../traductions';
 import type { CompteUtilisateur, TypeRole } from '../types/comptabilite';
 import {
   analyserTableurImporte,
@@ -52,7 +53,7 @@ import {
   exporterVersExcel,
   telechargerBlob,
 } from '../utilitaires/exportations';
-import { formaterDateFr, formaterMontant } from '../utilitaires/monnaie';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant } from '../utilitaires/monnaie';
 import {
   evaluerRobustesseMotDePasse,
   genererMotDePasseSecurise,
@@ -90,7 +91,14 @@ export function PageUtilisateurs() {
     marquerSauvegardeTelechargee,
     afficherNotification,
   } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const up = dict.utilisateursPage;
+  const roles = dict.rolesComplets as Record<string, string>;
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
+  const defaultTaxId =
+    company.taxRates.find((t) => !t.isWithholding)?.id || company.taxRates[0]?.id || '';
 
   const [tab, setTab] = useState('audit');
   const [modeAjout, setModeAjout] = useState<'inviter' | 'direct'>('inviter');
@@ -162,8 +170,8 @@ export function PageUtilisateurs() {
     telechargerBlob(blob, `clairlivre_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`);
     marquerSauvegardeTelechargee();
     afficherNotification({
-      title: 'Sauvegarde JSON téléchargée',
-      description: `Schéma v${VERSION_SCHEMA_ACTUELLE} avec somme de contrôle SHA-256.`,
+      title: up.sauvegardeTelechargeeTitre,
+      description: t(up.sauvegardeTelechargeeDesc, { version: VERSION_SCHEMA_ACTUELLE }),
       variant: 'succes',
     });
   };
@@ -174,16 +182,18 @@ export function PageUtilisateurs() {
       const { snapshot, migratedFrom, checksumVerified } = serviceDonnees.analyserSauvegardeJson(text);
       restaurerSauvegardeEspace(snapshot);
       afficherNotification({
-        title: 'Sauvegarde restaurée',
-        description: `${checksumVerified ? 'Empreinte SHA-256 vérifiée.' : 'Format historique sans enveloppe importé.'}${
-          migratedFrom !== null ? ` Migration v${migratedFrom} → v${VERSION_SCHEMA_ACTUELLE} effectuée.` : ''
+        title: up.sauvegardeRestaureeTitre,
+        description: `${checksumVerified ? up.empreinteVerifiee : up.formatHistorique}${
+          migratedFrom !== null
+            ? t(up.migrationEffectuee, { from: migratedFrom, to: VERSION_SCHEMA_ACTUELLE })
+            : ''
         }`,
         variant: 'succes',
       });
     } catch (err) {
       afficherNotification({
-        title: 'Restauration échouée',
-        description: err instanceof Error ? err.message : 'Erreur',
+        title: up.restaurationEchouee,
+        description: err instanceof Error ? err.message : up.erreurGenerique,
         variant: 'erreur',
       });
     }
@@ -200,24 +210,24 @@ export function PageUtilisateurs() {
           id: identifiantSuivantMoteur('cust_imp'),
           code: `CLI-IMP-${idx + 1}`,
           name: String(name),
-          email: String(r.Email || r.email || 'import@client.ht'),
-          phone: String(r.Telephone || r.phone || '+509 3700-0000'),
-          address: String(r.Adresse || r.city || 'Port-au-Prince'),
-          city: String(r.Ville || 'Port-au-Prince'),
+          email: String(r.Email || r.email || ''),
+          phone: String(r.Telephone || r.phone || ''),
+          address: String(r.Adresse || r.city || company.settings.city || ''),
+          city: String(r.Ville || company.settings.city || ''),
           paymentTermsDays: 30,
-          currency: 'HTG',
-          defaultTaxId: 'tax_tca10',
+          currency: baseCurrency,
+          defaultTaxId,
           category: 'commerce',
           isActive: true,
-          createdAt: '2026-11-22',
+          createdAt: todayIso,
         });
         added += 1;
       });
-      afficherNotification({ title: `${added} client(s) importé(s)`, variant: 'succes' });
+      afficherNotification({ title: t(up.clientsImportes, { count: added }), variant: 'succes' });
     } catch (err) {
       afficherNotification({
-        title: 'Import échoué',
-        description: err instanceof Error ? err.message : 'Erreur',
+        title: up.importEchoue,
+        description: err instanceof Error ? err.message : up.erreurGenerique,
         variant: 'erreur',
       });
     }
@@ -226,11 +236,11 @@ export function PageUtilisateurs() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Utilisateurs, rôles, sécurité & piste d'audit"
-        subtitle="Contrôle d'accès par rôle, journal immuable des opérations (avant/après), 2FA simulée et sauvegardes"
+        title={up.titre}
+        subtitle={up.sousTitre}
         actions={
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500">Tester le rôle actif :</span>
+            <span className="text-slate-500">{up.testerRole}</span>
             <select
               value={currentUserRole}
               onChange={(e) => definirRoleUtilisateurActuel(e.target.value as TypeRole)}
@@ -238,7 +248,7 @@ export function PageUtilisateurs() {
             >
               {LISTE_ROLES.map((r) => (
                 <option key={r} value={r}>
-                  {r}
+                  {roles[r] || r}
                 </option>
               ))}
             </select>
@@ -250,11 +260,11 @@ export function PageUtilisateurs() {
         activeTab={tab}
         onChange={setTab}
         tabs={[
-          { id: 'audit', label: "Piste d'audit complète", count: company.auditLogs.length },
-          { id: 'integrite', label: "Vérifier l'intégrité" },
-          { id: 'utilisateurs', label: 'Utilisateurs & 2FA', count: company.users.length },
-          { id: 'matrice', label: 'Matrice des 9 rôles' },
-          { id: 'sauvegarde', label: 'Sauvegarde & imports' },
+          { id: 'audit', label: up.tabAudit, count: company.auditLogs.length },
+          { id: 'integrite', label: up.tabIntegrite },
+          { id: 'utilisateurs', label: up.tabUtilisateurs, count: company.users.length },
+          { id: 'matrice', label: up.tabMatrice },
+          { id: 'sauvegarde', label: up.tabSauvegarde },
         ]}
       />
 
@@ -265,41 +275,41 @@ export function PageUtilisateurs() {
               onClick={() =>
                 exporterVersExcel(
                   'piste_audit.xlsx',
-                  'Audit',
+                  up.feuilleAudit,
                   company.auditLogs.map((a) => ({
-                    Date: a.timestamp,
-                    Utilisateur: a.userName,
-                    Role: a.userRole,
-                    Action: a.action,
-                    Entite: a.entityType,
-                    Reference: a.entityLabel,
-                    Apres: a.afterSummary || '',
+                    [up.excelCols.date]: a.timestamp,
+                    [up.excelCols.utilisateur]: a.userName,
+                    [up.excelCols.role]: roles[a.userRole] || a.userRole,
+                    [up.excelCols.action]: a.action,
+                    [up.excelCols.entite]: a.entityType,
+                    [up.excelCols.reference]: a.entityLabel,
+                    [up.excelCols.apres]: a.afterSummary || '',
                   }))
                 )
               }
             >
-              <Download className="w-3.5 h-3.5" /> Exporter Audit (Excel)
+              <Download className="w-3.5 h-3.5" /> {up.exporterAuditExcel}
             </BoutonSecondaire>
             <BoutonSecondaire
               onClick={() =>
                 exporterVersCsv(
                   'piste_audit.csv',
                   company.auditLogs.map((a) => ({
-                    Date: a.timestamp,
-                    Utilisateur: a.userName,
-                    Action: a.action,
-                    Reference: a.entityLabel,
+                    [up.excelCols.date]: a.timestamp,
+                    [up.excelCols.utilisateur]: a.userName,
+                    [up.excelCols.action]: a.action,
+                    [up.excelCols.reference]: a.entityLabel,
                   }))
                 )
               }
             >
-              <Download className="w-3.5 h-3.5" /> CSV
+              <Download className="w-3.5 h-3.5" /> {up.csvBtn}
             </BoutonSecondaire>
           </div>
 
           <TableauDonnees
             data={company.auditLogs}
-            searchPlaceholder="Filtrer par utilisateur, action ou pièce…"
+            searchPlaceholder={up.rechercherAudit}
             searchFilter={(a, q) =>
               a.userName.toLowerCase().includes(q) ||
               a.entityLabel.toLowerCase().includes(q) ||
@@ -308,7 +318,7 @@ export function PageUtilisateurs() {
             columns={[
               {
                 key: 'ts',
-                header: 'Horodatage',
+                header: up.colHorodatage,
                 render: (a) => (
                   <span className="font-mono text-xs">
                     {formaterDateFr(a.timestamp)} {a.timestamp.slice(11, 16)}
@@ -317,22 +327,22 @@ export function PageUtilisateurs() {
               },
               {
                 key: 'user',
-                header: 'Utilisateur & rôle',
+                header: up.colUserRole,
                 render: (a) => (
                   <div>
                     <div className="text-xs font-semibold">{a.userName}</div>
-                    <div className="text-[11px] text-slate-400">{a.userRole}</div>
+                    <div className="text-[11px] text-slate-400">{roles[a.userRole] || a.userRole}</div>
                   </div>
                 ),
               },
               {
                 key: 'act',
-                header: 'Action',
+                header: up.colAction,
                 render: (a) => <BadgeStatut status={a.action === 'extourne' ? 'extournée' : 'validée'} />,
               },
               {
                 key: 'ent',
-                header: 'Objet & référence',
+                header: up.colObjetRef,
                 render: (a) => (
                   <div className="text-xs">
                     <span className="text-slate-500">{a.entityType}</span> ·{' '}
@@ -342,7 +352,7 @@ export function PageUtilisateurs() {
               },
               {
                 key: 'diff',
-                header: 'Avant / Après',
+                header: up.colAvantApres,
                 render: (a) => (
                   <div className="text-[11px] text-slate-500">
                     {a.beforeSummary ? `${a.beforeSummary} → ` : ''}
@@ -372,46 +382,49 @@ export function PageUtilisateurs() {
               )}
               <div>
                 <div className="font-bold text-sm">
-                  {integrityReport.allPassed
-                    ? 'Intégrité vérifiée : chaînes SHA-256 et 7 réconciliations croisées conformes'
-                    : 'Anomalie détectée dans la chaîne de hachage ou les réconciliations'}
+                  {integrityReport.allPassed ? up.integriteOk : up.integriteKo}
                 </div>
-                <div className="mt-1 opacity-85">
-                  Grand livre : {integrityReport.journalChain.totalChecked} écriture(s) · Tête{' '}
-                  <span className="font-mono">{integrityReport.journalChain.headHash.slice(0, 14)}…</span> | Audit :{' '}
-                  {integrityReport.auditChain.totalChecked} entrée(s) · Tête{' '}
-                  <span className="font-mono">{integrityReport.auditChain.headHash.slice(0, 14)}…</span>
+                <div className="mt-1 opacity-85 font-mono">
+                  {t(up.integriteResume, {
+                    journalCount: integrityReport.journalChain.totalChecked,
+                    journalHash: integrityReport.journalChain.headHash.slice(0, 14),
+                    auditCount: integrityReport.auditChain.totalChecked,
+                    auditHash: integrityReport.auditChain.headHash.slice(0, 14),
+                  })}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap gap-2 shrink-0">
               <BoutonSecondaire onClick={handleSimulateTamper}>
-                <ShieldAlert className="w-3.5 h-3.5" /> Simuler une altération (test)
+                <ShieldAlert className="w-3.5 h-3.5" /> {up.simulerAlteration}
               </BoutonSecondaire>
               {tamperReport && (
-                <BoutonSecondaire onClick={() => setTamperReport(null)}>Fermer la simulation</BoutonSecondaire>
+                <BoutonSecondaire onClick={() => setTamperReport(null)}>{up.fermerSimulation}</BoutonSecondaire>
               )}
             </div>
           </div>
 
           {tamperReport && (
-            <Carte title="Résultat de la simulation d'altération (en mémoire uniquement, aucune donnée modifiée)">
+            <Carte title={up.resultatSimulationTitre}>
               <div className="space-y-2 text-xs">
                 <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-red-900 dark:text-red-200">
-                  <div className="font-bold">Altération immédiatement interceptée</div>
+                  <div className="font-bold">{up.alterationInterceptee}</div>
                   <ul className="mt-1.5 list-disc pl-4 space-y-1">
                     <li>
-                      Chaîne écritures : <strong>{tamperReport.journalChain.valid ? 'Valide' : 'ROMPUE'}</strong>
+                      {up.chaineEcritures}{' '}
+                      <strong>{tamperReport.journalChain.valid ? up.valide : up.rompue}</strong>
                       {tamperReport.journalChain.reason ? ` — ${tamperReport.journalChain.reason}` : ''}
                     </li>
                     <li>
-                      Chaîne piste d'audit : <strong>{tamperReport.auditChain.valid ? 'Valide' : 'ROMPUE'}</strong>
+                      {up.chaineAudit} <strong>{tamperReport.auditChain.valid ? up.valide : up.rompue}</strong>
                       {tamperReport.auditChain.reason ? ` — ${tamperReport.auditChain.reason}` : ''}
                     </li>
                     <li>
-                      Réconciliations croisées validées :{' '}
-                      {tamperReport.checks.filter((c) => c.passed).length}/{tamperReport.checks.length}
+                      {t(up.reconciliationsValidees, {
+                        ok: tamperReport.checks.filter((c) => c.passed).length,
+                        total: tamperReport.checks.length,
+                      })}
                     </li>
                   </ul>
                 </div>
@@ -420,20 +433,20 @@ export function PageUtilisateurs() {
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Carte title="Chaîne SHA-256 des écritures comptables">
+            <Carte title={up.carteChaineJournal}>
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Statut de la chaîne</span>
+                  <span className="text-slate-500">{up.statutChaine}</span>
                   <BadgeStatut status={integrityReport.journalChain.valid ? 'validée' : 'en_retard'} />
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Écritures chaînées</span>
+                  <span className="text-slate-500">{up.ecrituresChainees}</span>
                   <span className="font-mono tabular-nums font-semibold">
                     {integrityReport.journalChain.totalChecked}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-slate-500 shrink-0">Empreinte de tête</span>
+                  <span className="text-slate-500 shrink-0">{up.empreinteTete}</span>
                   <span className="font-mono text-[11px] truncate">{integrityReport.journalChain.headHash}</span>
                 </div>
                 {integrityReport.journalChain.reason && (
@@ -442,20 +455,20 @@ export function PageUtilisateurs() {
               </div>
             </Carte>
 
-            <Carte title="Chaîne SHA-256 de la piste d'audit">
+            <Carte title={up.carteChaineAudit}>
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Statut de la chaîne</span>
+                  <span className="text-slate-500">{up.statutChaine}</span>
                   <BadgeStatut status={integrityReport.auditChain.valid ? 'validée' : 'en_retard'} />
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Événements chaînés</span>
+                  <span className="text-slate-500">{up.evenementsChaines}</span>
                   <span className="font-mono tabular-nums font-semibold">
                     {integrityReport.auditChain.totalChecked}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <span className="text-slate-500 shrink-0">Empreinte de tête</span>
+                  <span className="text-slate-500 shrink-0">{up.empreinteTete}</span>
                   <span className="font-mono text-[11px] truncate">{integrityReport.auditChain.headHash}</span>
                 </div>
                 {integrityReport.auditChain.reason && (
@@ -465,16 +478,16 @@ export function PageUtilisateurs() {
             </Carte>
           </div>
 
-          <Carte title="Contrôles de réconciliation croisée en temps réel">
+          <Carte title={up.controlesReconciliationTitre}>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2 text-left">Contrôle</th>
-                    <th className="py-2 text-right">Source auxiliaire / Débit</th>
-                    <th className="py-2 text-right">Grand livre / Crédit</th>
-                    <th className="py-2 text-right">Écart</th>
-                    <th className="py-2 text-right">Statut</th>
+                    <th className="py-2 text-left">{up.colControle}</th>
+                    <th className="py-2 text-right">{up.colSourceAux}</th>
+                    <th className="py-2 text-right">{up.colGrandLivre}</th>
+                    <th className="py-2 text-right">{up.colEcart}</th>
+                    <th className="py-2 text-right">{up.colStatut}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -485,13 +498,13 @@ export function PageUtilisateurs() {
                         <div className="text-[11px] text-slate-400">{chk.details}</div>
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums">
-                        {formaterMontant(chk.leftCents, 'HTG')}
+                        {formaterMontant(chk.leftCents, baseCurrency)}
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums">
-                        {formaterMontant(chk.rightCents, 'HTG')}
+                        {formaterMontant(chk.rightCents, baseCurrency)}
                       </td>
                       <td className="py-2.5 text-right font-mono tabular-nums font-semibold">
-                        {formaterMontant(chk.diffCents, 'HTG')}
+                        {formaterMontant(chk.diffCents, baseCurrency)}
                       </td>
                       <td className="py-2.5 text-right">
                         <BadgeStatut status={chk.passed ? 'validée' : 'en_retard'} />
@@ -506,11 +519,7 @@ export function PageUtilisateurs() {
           <div className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100 text-xs flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
             <div>
-              <strong>Intégrité serveur API + SHA-256 :</strong> la chaîne de hachage SHA-256 détecte toute
-              modification d'une écriture, d'une ligne ou d'un journal d'audit isolé, ainsi que toute altération d'un
-              fichier de sauvegarde JSON. Toutefois, comme les données résident dans votre navigateur (sans serveur
-              d'horodatage ni stockage WORM externe), un utilisateur ayant accès aux outils de développement pourrait
-              recalculer toute la chaîne localement. Conservez vos sauvegardes JSON horodatées hors navigateur.
+              <strong>{up.infoIntegriteTitre}</strong> {up.infoIntegriteTexte}
             </div>
           </div>
         </div>
@@ -520,8 +529,8 @@ export function PageUtilisateurs() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <Carte
             className="lg:col-span-4"
-            title="Inviter ou ajouter un membre"
-            subtitle="Générez un code d'invitation ou créez un compte local directement"
+            title={up.inviterAjouterTitre}
+            subtitle={up.inviterAjouterSousTitre}
           >
             <div className="mb-3 grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/70 text-xs">
               <button
@@ -536,7 +545,7 @@ export function PageUtilisateurs() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Inviter par code
+                {up.modeInviter}
               </button>
               <button
                 type="button"
@@ -550,7 +559,7 @@ export function PageUtilisateurs() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Création directe
+                {up.modeDirect}
               </button>
             </div>
 
@@ -577,10 +586,7 @@ export function PageUtilisateurs() {
                     username: newUsername,
                   });
                   if (!evalMdp.valide) {
-                    setErreurCreationDirecte(
-                      evalMdp.erreurs[0] ||
-                        'Choisissez un mot de passe temporaire d’au moins 8 caractères qui respecte les critères de sécurité.'
-                    );
+                    setErreurCreationDirecte(evalMdp.erreurs[0] || up.errMdpTempCriteres);
                     return;
                   }
                   setCreationDirecteEnCours(true);
@@ -598,7 +604,7 @@ export function PageUtilisateurs() {
                       mustChangePassword: newMustChangePassword,
                     });
                     if (!res.ok) {
-                      setErreurCreationDirecte(res.error || 'Impossible de créer ce membre.');
+                      setErreurCreationDirecte(res.error || up.errCreerMembre);
                       return;
                     }
                     setDernierMdpTempCree({
@@ -619,39 +625,39 @@ export function PageUtilisateurs() {
               className="space-y-3 text-xs"
             >
               <div>
-                <label className="block font-semibold mb-1">Nom complet *</label>
+                <label className="block font-semibold mb-1">{up.nomCompletReq}</label>
                 <input
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Ex : Me Jean-Baptiste"
+                  placeholder={up.nomCompletPlaceholder}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Courriel *</label>
+                <label className="block font-semibold mb-1">{up.courrielReq}</label>
                 <input
                   required
                   type="email"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
-                  placeholder="collaborateur@cabinet.ht"
+                  placeholder={up.courrielPlaceholder}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
               {modeAjout === 'direct' && (
                 <div>
-                  <label className="block font-semibold mb-1">Nom d'utilisateur (optionnel)</label>
+                  <label className="block font-semibold mb-1">{up.usernameOpt}</label>
                   <input
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="Ex : jbaptiste"
+                    placeholder={up.usernamePlaceholder}
                     className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
               )}
               <div>
-                <label className="block font-semibold mb-1">Rôle attribué</label>
+                <label className="block font-semibold mb-1">{up.roleAttribue}</label>
                 <select
                   value={newRole}
                   onChange={(e) => setNewRole(e.target.value as TypeRole)}
@@ -659,7 +665,7 @@ export function PageUtilisateurs() {
                 >
                   {LISTE_ROLES.map((r) => (
                     <option key={r} value={r}>
-                      {r}
+                      {roles[r] || r}
                     </option>
                   ))}
                 </select>
@@ -669,14 +675,14 @@ export function PageUtilisateurs() {
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label htmlFor="direct-temp-mdp" className="font-semibold">
-                        Mot de passe temporaire initial (8+ car.) *
+                        {up.mdpTempInitial}
                       </label>
                       <button
                         type="button"
                         onClick={() => setNewTempPassword(genererMotDePasseSecurise())}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                       >
-                        <Sparkles className="w-3 h-3" /> Générer
+                        <Sparkles className="w-3 h-3" /> {up.genererBtn}
                       </button>
                     </div>
                     <ChampMotDePasse
@@ -686,7 +692,7 @@ export function PageUtilisateurs() {
                       minLength={8}
                       value={newTempPassword}
                       onChange={(e) => setNewTempPassword(e.target.value)}
-                      placeholder="Mot de passe initial sécurisé"
+                      placeholder={up.mdpTempPlaceholder}
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                   </div>
@@ -705,7 +711,7 @@ export function PageUtilisateurs() {
                       onChange={(e) => setNewMustChangePassword(e.target.checked)}
                       className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Exiger un changement à la prochaine connexion</span>
+                    <span>{up.exigerChangementConnexion}</span>
                   </label>
                 </div>
               )}
@@ -719,12 +725,12 @@ export function PageUtilisateurs() {
               <BoutonPrincipal type="submit" disabled={creationDirecteEnCours} className="w-full">
                 {modeAjout === 'inviter' ? (
                   <>
-                    <MailPlus className="w-3.5 h-3.5" /> Générer l'invitation
+                    <MailPlus className="w-3.5 h-3.5" /> {up.genererInvitationBtn}
                   </>
                 ) : (
                   <>
                     <UserPlus className="w-3.5 h-3.5" />
-                    {creationDirecteEnCours ? 'Création…' : "Créer l'accès directement"}
+                    {creationDirecteEnCours ? up.creationEnCours : up.creerAccesDirect}
                   </>
                 )}
               </BoutonPrincipal>
@@ -733,7 +739,7 @@ export function PageUtilisateurs() {
             {modeAjout === 'inviter' && dernierCodeInvite && (
               <div className="mt-4 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-2">
                 <div className="font-semibold text-emerald-900 dark:text-emerald-100">
-                  Code d'invitation prêt à partager
+                  {up.codeInvitePret}
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
@@ -749,11 +755,11 @@ export function PageUtilisateurs() {
                     className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold cursor-pointer"
                   >
                     {codeCopieId === 'latest' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                    {codeCopieId === 'latest' ? 'Copié' : 'Copier'}
+                    {codeCopieId === 'latest' ? up.copie : up.copier}
                   </button>
                 </div>
                 <p className="text-[11px] text-emerald-800 dark:text-emerald-200">
-                  Le destinataire pourra utiliser ce code sur l'accueil public dans l'onglet « Rejoindre sur invitation ».
+                  {up.codeInviteAide}
                 </p>
               </div>
             )}
@@ -762,18 +768,18 @@ export function PageUtilisateurs() {
               <div className="mt-4 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="font-semibold text-emerald-900 dark:text-emerald-100">
-                    Accès créé pour {dernierMdpTempCree.name}
+                    {t(up.accesCreePour, { nom: dernierMdpTempCree.name })}
                   </div>
                   <button
                     type="button"
                     onClick={() => setDernierMdpTempCree(null)}
                     className="text-[11px] text-slate-500 hover:underline cursor-pointer"
                   >
-                    Masquer
+                    {up.masquer}
                   </button>
                 </div>
                 <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                  Transmettez ce mot de passe temporaire une seule fois ({dernierMdpTempCree.email}) :
+                  {t(up.transmettreMdpUneFois, { email: dernierMdpTempCree.email })}
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono font-bold text-slate-900 dark:text-slate-100 break-all">
@@ -789,7 +795,7 @@ export function PageUtilisateurs() {
                     className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold shrink-0 cursor-pointer"
                   >
                     {codeCopieId === 'direct-temp' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                    {codeCopieId === 'direct-temp' ? 'Copié' : 'Copier'}
+                    {codeCopieId === 'direct-temp' ? up.copie : up.copier}
                   </button>
                 </div>
               </div>
@@ -802,7 +808,7 @@ export function PageUtilisateurs() {
               columns={[
                 {
                   key: 'name',
-                  header: 'Utilisateur',
+                  header: up.colUtilisateur,
                   render: (u) => (
                     <div className="flex items-center gap-2.5">
                       <AvatarUtilisateur name={u.name} avatarDataUrl={u.avatarDataUrl} size="sm" />
@@ -813,10 +819,14 @@ export function PageUtilisateurs() {
                     </div>
                   ),
                 },
-                { key: 'role', header: 'Rôle', render: (u) => <span className="text-xs font-medium">{u.role}</span> },
+                {
+                  key: 'role',
+                  header: up.colRole,
+                  render: (u) => <span className="text-xs font-medium">{roles[u.role] || u.role}</span>,
+                },
                 {
                   key: '2fa',
-                  header: '2FA (simulé)',
+                  header: up.col2FA,
                   render: (u) => (
                     <button
                       type="button"
@@ -824,14 +834,14 @@ export function PageUtilisateurs() {
                       className="inline-flex items-center gap-1 text-xs cursor-pointer"
                     >
                       <KeyRound className={`w-3.5 h-3.5 ${u.twoFactorEnabled ? 'text-emerald-600' : 'text-slate-400'}`} />
-                      {u.twoFactorEnabled ? 'Activée' : 'Désactivée'}
+                      {u.twoFactorEnabled ? up.twoFaActivee : up.twoFaDesactivee}
                     </button>
                   ),
                 },
-                { key: 'st', header: 'Statut', render: (u) => <BadgeStatut status={u.isActive ? 'actif' : 'brouillon'} /> },
+                { key: 'st', header: up.colStatut, render: (u) => <BadgeStatut status={u.isActive ? 'actif' : 'brouillon'} /> },
                 {
                   key: 'profil',
-                  header: 'Session & accès',
+                  header: up.colSessionAcces,
                   align: 'right',
                   render: (u) => (
                     <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -850,7 +860,7 @@ export function PageUtilisateurs() {
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <Lock className="w-3 h-3" /> Mot de passe
+                          <Lock className="w-3 h-3" /> {up.motDePasseBtn}
                         </button>
                       )}
                       <button
@@ -861,7 +871,7 @@ export function PageUtilisateurs() {
                         }}
                         className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        {u.id === currentUserId ? 'Mon profil' : 'Ouvrir profil'}
+                        {u.id === currentUserId ? up.monProfilBtn : up.ouvrirProfilBtn}
                       </button>
                     </div>
                   ),
@@ -870,19 +880,18 @@ export function PageUtilisateurs() {
             />
 
             <Carte
-              title="Invitations collaborateurs & comptables externes"
-              subtitle="Suivi des codes d'invitation générés pour rejoindre ce dossier d'entreprise"
+              title={up.invitationsTitre}
+              subtitle={up.invitationsSousTitre}
             >
               {(company.invitations || []).length === 0 ? (
                 <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Aucune invitation émise pour cette entreprise. Utilisez le formulaire à gauche pour inviter un
-                  comptable ou un membre de votre équipe.
+                  {up.aucuneInvitation}
                 </div>
               ) : (
                 <TableauDonnees
                   data={company.invitations || []}
                   pageSize={6}
-                  searchPlaceholder="Filtrer les invitations par nom, courriel ou code…"
+                  searchPlaceholder={up.filtrerInvitations}
                   searchFilter={(inv, q) =>
                     inv.recipientName.toLowerCase().includes(q) ||
                     inv.email.toLowerCase().includes(q) ||
@@ -891,7 +900,7 @@ export function PageUtilisateurs() {
                   columns={[
                     {
                       key: 'dest',
-                      header: 'Destinataire',
+                      header: up.colDestinataire,
                       render: (inv) => (
                         <div>
                           <div className="text-xs font-semibold">{inv.recipientName}</div>
@@ -901,19 +910,19 @@ export function PageUtilisateurs() {
                     },
                     {
                       key: 'role',
-                      header: 'Rôle',
-                      render: (inv) => <span className="text-xs font-medium">{inv.role}</span>,
+                      header: up.colRole,
+                      render: (inv) => <span className="text-xs font-medium">{roles[inv.role] || inv.role}</span>,
                     },
                     {
                       key: 'code',
-                      header: 'Code',
+                      header: up.colCode,
                       render: (inv) => (
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono text-xs font-semibold">{inv.code}</span>
                           {inv.status === 'en_attente' && (
                             <button
                               type="button"
-                              title="Copier le code"
+                              title={up.copierCodeTitle}
                               onClick={() => {
                                 navigator.clipboard?.writeText(inv.code);
                                 setCodeCopieId(inv.id);
@@ -933,7 +942,7 @@ export function PageUtilisateurs() {
                     },
                     {
                       key: 'exp',
-                      header: 'Expire le',
+                      header: up.colExpireLe,
                       render: (inv) => (
                         <span className="font-mono tabular-nums text-xs text-slate-500">
                           {formaterDateFr(inv.expiresAt)}
@@ -942,12 +951,12 @@ export function PageUtilisateurs() {
                     },
                     {
                       key: 'statut',
-                      header: 'Statut',
+                      header: up.colStatut,
                       render: (inv) => <BadgeStatut status={inv.status} />,
                     },
                     {
                       key: 'act',
-                      header: 'Action',
+                      header: up.colActionSimple,
                       align: 'right',
                       render: (inv) =>
                         inv.status === 'en_attente' ? (
@@ -956,7 +965,7 @@ export function PageUtilisateurs() {
                             onClick={() => revoquerInvitationUtilisateur(inv.id)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 dark:border-red-900/70 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
                           >
-                            <XCircle className="w-3 h-3" /> Révoquer
+                            <XCircle className="w-3 h-3" /> {up.revoquerBtn}
                           </button>
                         ) : (
                           <span className="text-[11px] text-slate-400">—</span>
@@ -971,41 +980,41 @@ export function PageUtilisateurs() {
       )}
 
       {tab === 'matrice' && (
-        <Carte title="Permissions par rôle">
+        <Carte title={up.matriceTitre}>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                  <th className="py-2 text-left">Rôle</th>
-                  <th className="py-2 text-center">Ventes</th>
-                  <th className="py-2 text-center">Achats</th>
-                  <th className="py-2 text-center">Grand livre &amp; Clôture</th>
-                  <th className="py-2 text-center">Utilisateurs &amp; Abonnement</th>
+                  <th className="py-2 text-left">{up.matriceColRole}</th>
+                  <th className="py-2 text-center">{up.matriceColVentes}</th>
+                  <th className="py-2 text-center">{up.matriceColAchats}</th>
+                  <th className="py-2 text-center">{up.matriceColGrandLivre}</th>
+                  <th className="py-2 text-center">{up.matriceColUtilisateurs}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {LISTE_ROLES.map((role) => (
                   <tr key={role}>
                     <td className="py-2.5 font-semibold flex items-center gap-1.5">
-                      <Shield className="w-3.5 h-3.5 text-emerald-600" /> {role}
+                      <Shield className="w-3.5 h-3.5 text-emerald-600" /> {roles[role] || role}
                     </td>
                     <td className="py-2.5 text-center">
                       {['Propriétaire', 'Administrateur', 'Comptable', 'Gestionnaire de ventes', 'Caissier'].includes(role)
-                        ? 'Complet'
-                        : 'Lecture'}
+                        ? up.permComplet
+                        : up.permLecture}
                     </td>
                     <td className="py-2.5 text-center">
                       {['Propriétaire', 'Administrateur', 'Comptable', "Gestionnaire d'achats", 'Employé'].includes(role)
-                        ? 'Saisie / Validation'
-                        : 'Lecture'}
+                        ? up.permSaisieValidation
+                        : up.permLecture}
                     </td>
                     <td className="py-2.5 text-center">
                       {['Propriétaire', 'Administrateur', 'Comptable', 'Comptable externe'].includes(role)
-                        ? 'Complet'
-                        : 'Aucun'}
+                        ? up.permComplet
+                        : up.permAucun}
                     </td>
                     <td className="py-2.5 text-center">
-                      {['Propriétaire', 'Administrateur'].includes(role) ? 'Complet' : 'Interdit'}
+                      {['Propriétaire', 'Administrateur'].includes(role) ? up.permComplet : up.permInterdit}
                     </td>
                   </tr>
                 ))}
@@ -1021,40 +1030,38 @@ export function PageUtilisateurs() {
             <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-100 text-xs flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
               <div>
-                <strong>Volume de l'instantané API élevé ({quotaInfo.percentUsed} %)</strong> — Exportez une
-                sauvegarde JSON complète et archivez les anciennes pièces jointes pour conserver des réponses rapides.
+                <strong>{t(up.alerteVolumeEleve, { pct: quotaInfo.percentUsed })}</strong> — {up.alerteVolumeDesc}
               </div>
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Carte title={`Sauvegarde & restauration complète (JSON v${VERSION_SCHEMA_ACTUELLE} + SHA-256)`}>
+            <Carte title={t(up.carteSauvegardeTitre, { version: VERSION_SCHEMA_ACTUELLE })}>
               <p className="text-xs text-slate-500 mb-3">
-                Exportez l'intégralité des entreprises, écritures, pièces et paramètres avec vérification cryptographique
-                SHA-256 et migration automatique des sauvegardes v1/v2.
+                {up.carteSauvegardeDesc}
               </p>
 
               <div className="mb-4 p-3 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Version du schéma</span>
+                  <span className="text-slate-500">{up.versionSchema}</span>
                   <span className="font-mono font-semibold">v{VERSION_SCHEMA_ACTUELLE}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Dernière sauvegarde téléchargée</span>
+                  <span className="text-slate-500">{up.derniereSauvegarde}</span>
                   <span className="font-mono">
-                    {workspace.lastBackupAt ? formaterDateFr(workspace.lastBackupAt) : 'Jamais effectuée'}
+                    {workspace.lastBackupAt ? formaterDateFr(workspace.lastBackupAt) : up.jamaisEffectuee}
                   </span>
                 </div>
                 {weeklyBackupNeeded && (
                   <div className="text-amber-700 dark:text-amber-400 font-medium">
-                    Rappel hebdomadaire : pensez à télécharger une copie JSON externe.
+                    {up.rappelHebdoSauvegarde}
                   </div>
                 )}
                 <div>
                   <div className="flex justify-between text-[11px] text-slate-500 mb-1">
-                    <span>Volume instantané API (50 Mo max)</span>
+                    <span>{up.volumeSnapshotApi}</span>
                     <span className="font-mono tabular-nums">
-                      {Math.round(quotaInfo.usedBytes / 1024)} Ko ({quotaInfo.percentUsed} %)
+                      {Math.round(quotaInfo.usedBytes / 1024)} KB ({quotaInfo.percentUsed} %)
                     </span>
                   </div>
                   <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
@@ -1074,7 +1081,7 @@ export function PageUtilisateurs() {
 
               <div className="flex flex-wrap gap-2">
                 <BoutonPrincipal onClick={handleBackupDownload}>
-                  <Download className="w-4 h-4" /> Télécharger sauvegarde JSON
+                  <Download className="w-4 h-4" /> {up.telechargerSauvegardeJson}
                 </BoutonPrincipal>
                 <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                   <input
@@ -1083,14 +1090,14 @@ export function PageUtilisateurs() {
                     className="hidden"
                     onChange={(e) => e.target.files?.[0] && handleBackupRestore(e.target.files[0])}
                   />
-                  <Upload className="w-4 h-4" /> Restaurer un fichier JSON
+                  <Upload className="w-4 h-4" /> {up.restaurerFichierJson}
                 </label>
               </div>
             </Carte>
 
-            <Carte title="Import de masse (Clients CSV / Excel)">
+            <Carte title={up.carteImportMasseTitre}>
               <p className="text-xs text-slate-500 mb-4">
-                Importez un fichier Excel ou CSV contenant une colonne « Nom » ou « Raison sociale ».
+                {up.carteImportMasseDesc}
               </p>
               <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                 <input
@@ -1099,7 +1106,7 @@ export function PageUtilisateurs() {
                   className="hidden"
                   onChange={(e) => e.target.files?.[0] && handleBulkImportCustomers(e.target.files[0])}
                 />
-                <FileUp className="w-4 h-4" /> Importer liste de clients
+                <FileUp className="w-4 h-4" /> {up.importerListeClients}
               </label>
             </Carte>
           </div>
@@ -1108,8 +1115,12 @@ export function PageUtilisateurs() {
       <Modale
         open={Boolean(membreModaleMdp)}
         onClose={fermerModaleMdpMembre}
-        title={membreModaleMdp ? `Gestion du mot de passe — ${membreModaleMdp.name}` : 'Gestion du mot de passe'}
-        subtitle={membreModaleMdp ? `${membreModaleMdp.email} · ${membreModaleMdp.role}` : undefined}
+        title={membreModaleMdp ? t(up.modaleMdpTitreNom, { nom: membreModaleMdp.name }) : up.modaleMdpTitre}
+        subtitle={
+          membreModaleMdp
+            ? `${membreModaleMdp.email} · ${roles[membreModaleMdp.role] || membreModaleMdp.role}`
+            : undefined
+        }
         maxWidthClass="max-w-lg"
       >
         {membreModaleMdp && (
@@ -1128,7 +1139,7 @@ export function PageUtilisateurs() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Mot de passe temporaire
+                {up.ongletMdpTemp}
               </button>
               <button
                 type="button"
@@ -1143,7 +1154,7 @@ export function PageUtilisateurs() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Envoyer un code OTP
+                {up.ongletEnvoyerOtp}
               </button>
             </div>
 
@@ -1158,10 +1169,7 @@ export function PageUtilisateurs() {
                     username: membreModaleMdp.username,
                   });
                   if (!evalMdp.valide) {
-                    setErreurReinitMembre(
-                      evalMdp.erreurs[0] ||
-                        'Choisissez un mot de passe temporaire d’au moins 8 caractères qui respecte les critères de sécurité.'
-                    );
+                    setErreurReinitMembre(evalMdp.erreurs[0] || up.errMdpTempCriteres);
                     return;
                   }
                   setReinitEnCours(true);
@@ -1174,7 +1182,7 @@ export function PageUtilisateurs() {
                       revokeSessions: revoquerSessionsMembre,
                     });
                     if (!res.ok) {
-                      setErreurReinitMembre(res.error || 'Impossible de réinitialiser le mot de passe.');
+                      setErreurReinitMembre(res.error || up.errReinitMdp);
                       return;
                     }
                     setConfirmationMdpTempMembre({
@@ -1192,14 +1200,14 @@ export function PageUtilisateurs() {
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label htmlFor="membre-mdp-temp" className="font-semibold">
-                      Nouveau mot de passe temporaire (8+ car.) *
+                      {up.nouveauMdpTempLabel}
                     </label>
                     <button
                       type="button"
                       onClick={() => setMdpTempMembre(genererMotDePasseSecurise())}
                       className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                     >
-                      <Sparkles className="w-3 h-3" /> Générer
+                      <Sparkles className="w-3 h-3" /> {up.genererBtn}
                     </button>
                   </div>
                   <ChampMotDePasse
@@ -1209,7 +1217,7 @@ export function PageUtilisateurs() {
                     minLength={8}
                     value={mdpTempMembre}
                     onChange={(e) => setMdpTempMembre(e.target.value)}
-                    placeholder="Saisissez ou générez un mot de passe"
+                    placeholder={up.saisirOuGenererMdp}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
@@ -1229,7 +1237,7 @@ export function PageUtilisateurs() {
                       onChange={(e) => setExigerChangementMembre(e.target.checked)}
                       className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Exiger un changement à la prochaine connexion</span>
+                    <span>{up.exigerChangementConnexion}</span>
                   </label>
                   <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer select-none">
                     <input
@@ -1238,7 +1246,7 @@ export function PageUtilisateurs() {
                       onChange={(e) => setRevoquerSessionsMembre(e.target.checked)}
                       className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Révoquer ses sessions actives</span>
+                    <span>{up.revoquerSessionsActives}</span>
                   </label>
                 </div>
 
@@ -1251,10 +1259,10 @@ export function PageUtilisateurs() {
                 {confirmationMdpTempMembre && (
                   <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-2">
                     <div className="font-semibold text-emerald-900 dark:text-emerald-100">
-                      Mot de passe temporaire enregistré pour {confirmationMdpTempMembre.name}
+                      {t(up.mdpTempEnregistrePour, { nom: confirmationMdpTempMembre.name })}
                     </div>
                     <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                      Communiquez ce mot de passe de manière sécurisée (affiché une seule fois) :
+                      {up.communiquezMdpSecurise}
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-bold text-slate-900 dark:text-slate-100 break-all">
@@ -1270,7 +1278,7 @@ export function PageUtilisateurs() {
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-[11px] font-semibold shrink-0 cursor-pointer"
                       >
                         {codeCopieId === 'modal-temp' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        {codeCopieId === 'modal-temp' ? 'Copié' : 'Copier'}
+                        {codeCopieId === 'modal-temp' ? up.copie : up.copier}
                       </button>
                     </div>
                   </div>
@@ -1278,11 +1286,11 @@ export function PageUtilisateurs() {
 
                 <div className="flex justify-end gap-2 pt-2">
                   <BoutonSecondaire type="button" onClick={fermerModaleMdpMembre}>
-                    Fermer
+                    {up.fermer}
                   </BoutonSecondaire>
                   <BoutonPrincipal type="submit" disabled={reinitEnCours}>
                     <KeyRound className="w-3.5 h-3.5" />
-                    {reinitEnCours ? 'Application…' : 'Appliquer le mot de passe'}
+                    {reinitEnCours ? up.application : up.appliquerMdp}
                   </BoutonPrincipal>
                 </div>
               </form>
@@ -1298,7 +1306,7 @@ export function PageUtilisateurs() {
                       channel: canalReinitMembre,
                     });
                     if (!res.ok) {
-                      setErreurReinitMembre(res.error || "Impossible d'envoyer le code de réinitialisation.");
+                      setErreurReinitMembre(res.error || up.errEnvoiReset);
                       return;
                     }
                     fermerModaleMdpMembre();
@@ -1309,12 +1317,11 @@ export function PageUtilisateurs() {
                 className="space-y-4"
               >
                 <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Un code de réinitialisation à usage unique (valide 15 minutes) sera envoyé au membre afin qu'il définisse
-                  lui-même un nouveau mot de passe.
+                  {up.infoOtpReset}
                 </p>
 
                 <div className="space-y-2">
-                  <div className="font-semibold text-slate-800 dark:text-slate-200">Canal d'envoi</div>
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">{up.canalEnvoi}</div>
                   <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
                     <input
                       type="radio"
@@ -1324,7 +1331,7 @@ export function PageUtilisateurs() {
                       onChange={() => setCanalReinitMembre('auto')}
                       className="text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Automatique (courriel en priorité, sinon SMS vérifié)</span>
+                    <span>{up.canalAuto}</span>
                   </label>
                   <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer">
                     <input
@@ -1335,7 +1342,7 @@ export function PageUtilisateurs() {
                       onChange={() => setCanalReinitMembre('email')}
                       className="text-emerald-600 focus:ring-emerald-500"
                     />
-                    <span>Courriel ({membreModaleMdp.email})</span>
+                    <span>{t(up.canalEmail, { email: membreModaleMdp.email })}</span>
                   </label>
                   <label
                     className={`flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 ${
@@ -1352,7 +1359,11 @@ export function PageUtilisateurs() {
                       className="text-emerald-600 focus:ring-emerald-500"
                     />
                     <span>
-                      SMS ({membreModaleMdp.phoneVerified ? membreModaleMdp.phoneE164 || membreModaleMdp.phone : 'aucun numéro vérifié'})
+                      {t(up.canalSms, {
+                        tel: membreModaleMdp.phoneVerified
+                          ? membreModaleMdp.phoneE164 || membreModaleMdp.phone || ''
+                          : up.aucunNumeroVerifie,
+                      })}
                     </span>
                   </label>
                 </div>
@@ -1365,11 +1376,11 @@ export function PageUtilisateurs() {
 
                 <div className="flex justify-end gap-2 pt-2">
                   <BoutonSecondaire type="button" onClick={fermerModaleMdpMembre}>
-                    Annuler
+                    {up.annuler}
                   </BoutonSecondaire>
                   <BoutonPrincipal type="submit" disabled={reinitEnCours}>
                     <Send className="w-3.5 h-3.5" />
-                    {reinitEnCours ? 'Envoi…' : 'Envoyer le code de réinitialisation'}
+                    {reinitEnCours ? up.envoi : up.envoyerCodeReset}
                   </BoutonPrincipal>
                 </div>
               </form>

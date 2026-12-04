@@ -25,6 +25,7 @@ import type {
   SaisieTemps,
 } from '../../types/comptabilite';
 import { verifierAccesFonctionnalite } from '../../services/serviceAbonnement';
+import { obtenirDictionnaire, traduire } from '../../traductions';
 import { pourcentageDeCentimes } from '../../utilitaires/monnaie';
 import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
 
@@ -74,7 +75,10 @@ export function creerActionsComptabiliteEtPaie(
           ),
         };
       });
-      ctx.lireEtat().afficherNotification({ title: `Compte ${compte.code} enregistré`, variant: 'succes' });
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.compteEnregistre', { code: compte.code }),
+        variant: 'succes',
+      });
     },
 
     fusionnerComptes: (sourceId, cibleId) => {
@@ -87,10 +91,10 @@ export function creerActionsComptabiliteEtPaie(
         je.lines.some((l) => l.accountId === sourceId)
       );
       if (possedeEcritures) {
+        const notifDict = obtenirDictionnaire().notifications;
         etat.afficherNotification({
-          title: 'Fusion refusée (immuabilité du grand livre)',
-          description:
-            "Ce compte possède déjà des écritures scellées. Passez une écriture de reclassement pour préserver la piste d'audit.",
+          title: notifDict.fusionRefuseeImmuabilite,
+          description: notifDict.fusionRefuseeDesc,
           variant: 'erreur',
         });
         return;
@@ -104,7 +108,7 @@ export function creerActionsComptabiliteEtPaie(
         ),
       }), true);
       etat.afficherNotification({
-        title: 'Comptes fusionnés avec succès',
+        title: obtenirDictionnaire().notifications.comptesFusionnesSucces,
         variant: 'succes',
         canUndo: true,
       });
@@ -134,14 +138,19 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Écriture ${je.entryNumber} validée`,
+          title: traduire('notifications.ecritureValidee', { num: je.entryNumber }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Écriture refusée', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.ecritureRefusee,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -150,9 +159,9 @@ export function creerActionsComptabiliteEtPaie(
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const orig = entreprise.journalEntries.find((j) => j.id === ecritureId);
-      if (!orig) return { ok: false, error: 'Écriture introuvable.' };
+      if (!orig) return { ok: false, error: obtenirDictionnaire().notifications.ecritureIntrouvable };
       if (orig.status === 'extournée') {
-        return { ok: false, error: 'Cette écriture a déjà été extournée.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.ecritureDejaExtournee };
       }
       try {
         const aujourdhui = '2026-11-22';
@@ -178,15 +187,20 @@ export function creerActionsComptabiliteEtPaie(
           };
         }, true);
         etat.afficherNotification({
-          title: `Écriture ${orig.entryNumber} extournée`,
-          description: `Contre-passation ${ext.entryNumber} générée.`,
+          title: traduire('notifications.ecritureExtournee', { num: orig.entryNumber }),
+          description: traduire('notifications.contrePassationGeneree', { num: ext.entryNumber }),
           variant: 'info',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Extourne impossible', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.extourneImpossible,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -211,7 +225,7 @@ export function creerActionsComptabiliteEtPaie(
         ),
       }));
       etat.afficherNotification({
-        title: 'Statut de la période fiscale mis à jour',
+        title: obtenirDictionnaire().notifications.statutPeriodeMaj,
         variant: 'info',
       });
     },
@@ -222,7 +236,7 @@ export function creerActionsComptabiliteEtPaie(
         fixedAssets: [immobilisation, ...c.fixedAssets],
       }));
       ctx.lireEtat().afficherNotification({
-        title: `Immobilisation ${immobilisation.name} ajoutée`,
+        title: traduire('notifications.immoAjoutee', { nom: immobilisation.name }),
         variant: 'succes',
       });
     },
@@ -231,13 +245,17 @@ export function creerActionsComptabiliteEtPaie(
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const immo = entreprise.fixedAssets.find((a) => a.id === immobilisationId);
-      if (!immo) return { ok: false, error: 'Immobilisation introuvable.' };
-      if (immo.status === 'cédée') return { ok: false, error: 'Immobilisation déjà cédée.' };
+      if (!immo) return { ok: false, error: obtenirDictionnaire().notifications.immoIntrouvable };
+      if (immo.status === 'cédée') {
+        return { ok: false, error: obtenirDictionnaire().notifications.immoDejaCedee };
+      }
       const amortissable = Math.max(
         0,
         immo.acquisitionCostCents - immo.residualValueCents - immo.accumulatedDepCents
       );
-      if (amortissable <= 0) return { ok: false, error: 'Immobilisation totalement amortie.' };
+      if (amortissable <= 0) {
+        return { ok: false, error: obtenirDictionnaire().notifications.immoTotalementAmortie };
+      }
       const mensuel = Math.min(
         amortissable,
         Math.round((immo.acquisitionCostCents - immo.residualValueCents) / (immo.usefulLifeYears * 12))
@@ -264,13 +282,17 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Amortissement mensuel comptabilisé (${immo.code})`,
+          title: traduire('notifications.amortissementComptabilise', { code: immo.code }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
 
@@ -278,7 +300,7 @@ export function creerActionsComptabiliteEtPaie(
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const immo = entreprise.fixedAssets.find((a) => a.id === assetId);
-      if (!immo) return { ok: false, error: 'Immobilisation introuvable.' };
+      if (!immo) return { ok: false, error: obtenirDictionnaire().notifications.immoIntrouvable };
       const compteBanque = bankAccountId
         ? entreprise.bankAccounts.find((b) => b.id === bankAccountId)
         : entreprise.bankAccounts[0];
@@ -305,14 +327,19 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Cession de ${immo.code} comptabilisée`,
+          title: traduire('notifications.cessionComptabilisee', { code: immo.code }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Cession refusée', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.cessionRefusee,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -325,7 +352,10 @@ export function creerActionsComptabiliteEtPaie(
           budgets: existe ? c.budgets.map((b) => (b.id === ligne.id ? ligne : b)) : [...c.budgets, ligne],
         };
       });
-      ctx.lireEtat().afficherNotification({ title: 'Budget enregistré', variant: 'succes' });
+      ctx.lireEtat().afficherNotification({
+        title: obtenirDictionnaire().notifications.budgetEnregistre,
+        variant: 'succes',
+      });
     },
 
     ajouterEmploye: (employe) => {
@@ -337,7 +367,7 @@ export function creerActionsComptabiliteEtPaie(
       );
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Module Paie réservé à la Formule Pro PME',
+          title: obtenirDictionnaire().notifications.paieReserveePro,
           description: acces.reason,
           variant: 'erreur',
         });
@@ -348,7 +378,9 @@ export function creerActionsComptabiliteEtPaie(
         employees: [employe, ...c.employees],
       }));
       etat.afficherNotification({
-        title: `Employé ${employe.firstName} ${employe.lastName} ajouté`,
+        title: traduire('notifications.employeAjoute', {
+          nom: `${employe.firstName} ${employe.lastName}`,
+        }),
         variant: 'succes',
       });
     },
@@ -359,14 +391,16 @@ export function creerActionsComptabiliteEtPaie(
       const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'payroll');
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Paie verrouillée sur ce forfait',
+          title: obtenirDictionnaire().notifications.paieVerrouilleeForfait,
           description: acces.reason,
           variant: 'erreur',
         });
         return { ok: false, error: acces.reason };
       }
       const employesActifs = entreprise.employees.filter((e) => e.isActive);
-      if (employesActifs.length === 0) return { ok: false, error: 'Aucun employé actif.' };
+      if (employesActifs.length === 0) {
+        return { ok: false, error: obtenirDictionnaire().notifications.aucunEmployeActif };
+      }
       const cycleId = identifiantSuivantMoteur('pr');
 
       const bulletins: BulletinPaie[] = employesActifs.map((emp) =>
@@ -378,6 +412,8 @@ export function creerActionsComptabiliteEtPaie(
           baseSalaryCents: emp.baseSalaryCents,
           allowanceCents: emp.transportAllowanceCents,
           status: payerImmediatement ? 'payé' : 'calculé',
+          countryPackCode: entreprise.settings.countryPackCode,
+          baseCurrency: entreprise.settings.primaryCurrency,
         })
       );
 
@@ -406,6 +442,7 @@ export function creerActionsComptabiliteEtPaie(
           periods: entreprise.fiscalPeriods,
           entryNumber: `PA-${datePaiement.slice(0, 4)}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
           createdBy: etat.currentUserName,
+          countryPackCode: entreprise.settings.countryPackCode,
         });
         pr.journalEntryId = je.id;
         ctx.modifierEntrepriseActive((comp) => ({
@@ -418,13 +455,17 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Paie « ${libellePeriode} » comptabilisée`,
+          title: traduire('notifications.paieComptabilisee', { periode: libellePeriode }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
 
@@ -433,7 +474,12 @@ export function creerActionsComptabiliteEtPaie(
         ...c,
         leaveRequests: c.leaveRequests.map((l) => (l.id === congeId ? { ...l, status: statut } : l)),
       }));
-      ctx.lireEtat().afficherNotification({ title: `Demande de congé : ${statut}`, variant: 'info' });
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.demandeCongeStatut', {
+          statut: traduire(`statuts.${statut}`, statut),
+        }),
+        variant: 'info',
+      });
     },
 
     soumettreNoteFrais: (note) => {
@@ -449,14 +495,17 @@ export function creerActionsComptabiliteEtPaie(
         ...comp,
         expenseClaims: [creee, ...(comp.expenseClaims || [])],
       }));
-      etat.afficherNotification({ title: `Note de frais ${creee.number} soumise`, variant: 'succes' });
+      etat.afficherNotification({
+        title: traduire('notifications.ndfSoumise', { num: creee.number }),
+        variant: 'succes',
+      });
     },
 
     approuverNoteFrais: (noteId) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const note = (entreprise.expenseClaims || []).find((x) => x.id === noteId);
-      if (!note) return { ok: false, error: 'Note de frais introuvable.' };
+      if (!note) return { ok: false, error: obtenirDictionnaire().notifications.ndfIntrouvable };
       try {
         const je = comptabiliserProvisionNoteFrais({
           claim: note,
@@ -478,14 +527,19 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Note de frais ${note.number} approuvée et comptabilisée`,
+          title: traduire('notifications.ndfApprouvee', { num: note.number }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Approbation refusée', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.approbationRefusee,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -496,7 +550,7 @@ export function creerActionsComptabiliteEtPaie(
       const note = (entreprise.expenseClaims || []).find((x) => x.id === noteId);
       const banque = entreprise.bankAccounts.find((b) => b.id === compteBancaireId);
       if (!note || !banque) {
-        return { ok: false, error: 'Note de frais ou compte bancaire introuvable.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.ndfOuBanqueIntrouvable };
       }
       try {
         const je = comptabiliserRemboursementNoteFrais({
@@ -528,14 +582,19 @@ export function creerActionsComptabiliteEtPaie(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Note de frais ${note.number} remboursée`,
+          title: traduire('notifications.ndfRemboursee', { num: note.number }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Remboursement refusé', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.remboursementRefuse,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -547,7 +606,10 @@ export function creerActionsComptabiliteEtPaie(
           x.id === noteId ? { ...x, status: 'refusée' } : x
         ),
       }));
-      ctx.lireEtat().afficherNotification({ title: 'Note de frais refusée', variant: 'info' });
+      ctx.lireEtat().afficherNotification({
+        title: obtenirDictionnaire().notifications.ndfRefusee,
+        variant: 'info',
+      });
     },
 
     ajouterProjet: (projet) => {
@@ -559,7 +621,7 @@ export function creerActionsComptabiliteEtPaie(
       );
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Projets réservés à la Formule Pro PME',
+          title: obtenirDictionnaire().notifications.projetsReservesPro,
           description: acces.reason,
           variant: 'erreur',
         });
@@ -567,7 +629,7 @@ export function creerActionsComptabiliteEtPaie(
       }
       ctx.modifierEntrepriseActive((c) => ({ ...c, projects: [projet, ...c.projects] }));
       etat.afficherNotification({
-        title: `Projet « ${projet.name} » créé`,
+        title: traduire('notifications.projetCree', { nom: projet.name }),
         variant: 'succes',
       });
     },
@@ -578,7 +640,7 @@ export function creerActionsComptabiliteEtPaie(
         timeEntries: [{ ...saisie, id: identifiantSuivantMoteur('te') }, ...c.timeEntries],
       }));
       ctx.lireEtat().afficherNotification({
-        title: `${saisie.hours} h enregistrées sur le projet`,
+        title: traduire('notifications.heuresEnregistrees', { heures: saisie.hours }),
         variant: 'succes',
       });
     },
@@ -589,16 +651,18 @@ export function creerActionsComptabiliteEtPaie(
       const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'projects');
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Facturation projets réservée à la Formule Pro PME',
+          title: obtenirDictionnaire().notifications.factuProjetsReserveePro,
           description: acces.reason,
           variant: 'erreur',
         });
         return { ok: false, error: acces.reason };
       }
       const proj = entreprise.projects.find((p) => p.id === projetId);
-      if (!proj) return { ok: false, error: 'Projet introuvable.' };
+      if (!proj) return { ok: false, error: obtenirDictionnaire().notifications.projetIntrouvable };
       const saisies = entreprise.timeEntries.filter((t) => saisieIds.includes(t.id) && !t.isBilled);
-      if (saisies.length === 0) return { ok: false, error: 'Aucune heure facturable sélectionnée.' };
+      if (saisies.length === 0) {
+        return { ok: false, error: obtenirDictionnaire().notifications.aucuneHeureFacturable };
+      }
 
       const client = entreprise.customers.find((cu) => cu.id === proj.customerId);
       const compteProduit = entreprise.accounts.find((a) => a.code === '4120') || entreprise.accounts[0];
@@ -628,7 +692,7 @@ export function creerActionsComptabiliteEtPaie(
         customerId: proj.customerId,
         date: '2026-11-22',
         dueDate: '2026-12-22',
-        currency: client?.currency || 'HTG',
+        currency: client?.currency || entreprise.settings.primaryCurrency,
         exchangeRate: 1,
         lines: lignes,
         shippingCents: 0,
@@ -682,7 +746,7 @@ export function creerActionsComptabiliteEtPaie(
       }));
       const totalHeures = saisiesValides.reduce((s, e) => s + e.hours, 0);
       etat.afficherNotification({
-        title: `Feuille hebdomadaire enregistrée (${totalHeures} h)`,
+        title: traduire('notifications.feuilleHebdoEnregistree', { heures: totalHeures }),
         variant: 'succes',
       });
     },
@@ -697,7 +761,7 @@ export function creerActionsComptabiliteEtPaie(
         ),
       }));
       ctx.lireEtat().afficherNotification({
-        title: `Tâche « ${tache.title} » ajoutée`,
+        title: traduire('notifications.tacheProjetAjoutee', { titre: tache.title }),
         variant: 'succes',
       });
     },

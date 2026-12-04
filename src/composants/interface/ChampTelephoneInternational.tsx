@@ -1,54 +1,20 @@
 // ============================================================================
-// CHAMP TÉLÉPHONE INTERNATIONAL — SÉLECTEUR À DRAPEAUX SVG & SAISIE NUMÉRIQUE
+// CHAMP TÉLÉPHONE INTERNATIONAL — SÉLECTEUR MONDIAL À DRAPEAUX SVG & SAISIE E.164
 // ============================================================================
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BE,
-  BR,
-  CA,
-  CH,
-  CL,
-  DE,
-  DO,
-  ES,
-  FR,
-  GB,
-  GF,
-  GP,
-  HT,
-  MQ,
-  MX,
-  US,
-  type FlagComponent,
-} from 'country-flag-icons/react/3x2';
-import { parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
+import * as DrapeauxPaysSvg from 'country-flag-icons/react/3x2';
+import { isSupportedCountry, parsePhoneNumberFromString, type CountryCode } from 'libphonenumber-js';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import {
+  construireCataloguePaysTelephone,
   extraireChiffresTelephone,
   obtenirPaysParCode,
-  PAYS_TELEPHONE,
   type PaysTelephone,
 } from '../../utilitaires/telephone';
+import { utiliserTraduction } from '../../traductions';
 
-const DRAPEAUX_SVG: Record<string, FlagComponent> = {
-  HT,
-  US,
-  CA,
-  DO,
-  FR,
-  GP,
-  MQ,
-  GF,
-  BR,
-  CL,
-  MX,
-  GB,
-  BE,
-  CH,
-  DE,
-  ES,
-};
+type FlagComponent = React.ComponentType<React.SVGAttributes<SVGElement>>;
 
 function DrapeauPaysSvg({
   code,
@@ -59,7 +25,7 @@ function DrapeauPaysSvg({
   nom: string;
   className?: string;
 }) {
-  const SvgFlag = DRAPEAUX_SVG[code.toUpperCase()];
+  const SvgFlag = (DrapeauxPaysSvg as Record<string, FlagComponent | undefined>)[code.toUpperCase()];
   if (!SvgFlag) {
     return (
       <span
@@ -92,7 +58,7 @@ interface ProprietesChampTelephone {
 
 export function ChampTelephoneInternational({
   id = 'champ-telephone',
-  label = 'Numéro de téléphone',
+  label,
   countryCode,
   value,
   onChangeCountry,
@@ -103,22 +69,29 @@ export function ChampTelephoneInternational({
   hint,
   autoFocus = false,
 }: ProprietesChampTelephone) {
-  const paysActuel = useMemo(() => obtenirPaysParCode(countryCode), [countryCode]);
+  const { langue, t } = utiliserTraduction();
+  const cataloguePays = useMemo(() => construireCataloguePaysTelephone(langue), [langue]);
+  const paysActuel = useMemo(
+    () => obtenirPaysParCode(countryCode, langue),
+    [countryCode, langue]
+  );
   const [menuOuvert, setMenuOuvert] = useState(false);
   const [recherchePays, setRecherchePays] = useState('');
   const conteneurRef = useRef<HTMLDivElement | null>(null);
   const champRechercheRef = useRef<HTMLInputElement | null>(null);
 
+  const labelAffiche = label ?? t('auth.phoneNumber', 'Numéro de téléphone');
+
   const paysFiltres = useMemo(() => {
     const q = recherchePays.trim().toLowerCase();
-    if (!q) return PAYS_TELEPHONE;
-    return PAYS_TELEPHONE.filter(
+    if (!q) return cataloguePays;
+    return cataloguePays.filter(
       (p) =>
         p.nom.toLowerCase().includes(q) ||
         p.indicatif.includes(q) ||
         p.code.toLowerCase().includes(q)
     );
-  }, [recherchePays]);
+  }, [cataloguePays, recherchePays]);
 
   useEffect(() => {
     if (!menuOuvert) return;
@@ -142,8 +115,8 @@ export function ChampTelephoneInternational({
 
   useEffect(() => {
     if (menuOuvert) {
-      const t = window.setTimeout(() => champRechercheRef.current?.focus(), 20);
-      return () => window.clearTimeout(t);
+      const tmo = window.setTimeout(() => champRechercheRef.current?.focus(), 20);
+      return () => window.clearTimeout(tmo);
     }
     setRecherchePays('');
   }, [menuOuvert]);
@@ -158,7 +131,7 @@ export function ChampTelephoneInternational({
     if (taille.startsWith('+') || taille.startsWith('00')) {
       const normalise = taille.startsWith('00') ? `+${taille.slice(2)}` : taille;
       const parsed = parsePhoneNumberFromString(normalise);
-      if (parsed && parsed.country && PAYS_TELEPHONE.some((p) => p.code === parsed.country)) {
+      if (parsed && parsed.country && isSupportedCountry(parsed.country)) {
         onChangeCountry(parsed.country);
         onChangeValue(extraireChiffresTelephone(parsed.nationalNumber));
         return;
@@ -169,9 +142,9 @@ export function ChampTelephoneInternational({
 
   return (
     <div className="space-y-1" ref={conteneurRef}>
-      {label && (
+      {labelAffiche && (
         <label htmlFor={id} className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-          {label}
+          {labelAffiche}
           {required ? ' *' : ''}
         </label>
       )}
@@ -184,7 +157,7 @@ export function ChampTelephoneInternational({
             disabled={disabled}
             aria-haspopup="listbox"
             aria-expanded={menuOuvert}
-            aria-label={`Pays sélectionné : ${paysActuel.nom} (${paysActuel.indicatif})`}
+            aria-label={`${paysActuel.nom} (${paysActuel.indicatif})`}
             onClick={() => setMenuOuvert((o) => !o)}
             className="inline-flex items-center gap-2 px-2.5 py-2 text-xs bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-r border-slate-200 dark:border-slate-700 rounded-l-lg shrink-0 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
@@ -217,7 +190,7 @@ export function ChampTelephoneInternational({
         {menuOuvert && (
           <div
             role="listbox"
-            aria-label="Sélectionner l'indicatif pays"
+            aria-label={t('auth.selectCountryCode', "Sélectionner l'indicatif pays")}
             className="absolute left-0 z-50 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg overflow-hidden"
           >
             <div className="p-2 border-b border-slate-100 dark:border-slate-800">
@@ -228,7 +201,7 @@ export function ChampTelephoneInternational({
                   type="text"
                   value={recherchePays}
                   onChange={(e) => setRecherchePays(e.target.value)}
-                  placeholder="Rechercher un pays ou indicatif…"
+                  placeholder={t('auth.searchCountryOrCode', 'Rechercher un pays ou indicatif…')}
                   className="w-full text-xs bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
                 />
               </div>
@@ -237,7 +210,7 @@ export function ChampTelephoneInternational({
             <div className="max-h-56 overflow-y-auto py-1">
               {paysFiltres.length === 0 ? (
                 <div className="px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
-                  Aucun pays correspondant.
+                  {t('auth.noCountryFound', 'Aucun pays correspondant.')}
                 </div>
               ) : (
                 paysFiltres.map((pays) => {

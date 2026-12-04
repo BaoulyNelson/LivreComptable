@@ -26,6 +26,7 @@ import {
   OngletsSegmentes,
   TableauDonnees,
 } from '../composants/interface/ComposantsCommuns';
+import { obtenirDecimalesDevise } from '../configuration/devises';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { calculerEtatRapprochementDetaille } from '../moteur/moteurAvance';
 import {
@@ -33,9 +34,10 @@ import {
   calculerSoldeBancaireGrandLivreCentimes,
   identifiantSuivantMoteur,
 } from '../moteur/moteurComptable';
+import { utiliserTraduction } from '../traductions';
 import type { TransactionBancaire } from '../types/comptabilite';
 import { analyserTableurImporte, genererPdfRapportSimple } from '../utilitaires/exportations';
-import { depuisCentimes, formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { dateDuJourDansFuseau, depuisCentimes, formaterDateFr, formaterMontant, formaterMontantCompact, versCentimes } from '../utilitaires/monnaie';
 
 export function PageBanque() {
   const {
@@ -57,8 +59,12 @@ export function PageBanque() {
     emettreCheque,
     afficherNotification,
   } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const bq = dict.banque;
 
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
   const tab = activeSubTab || 'flux';
 
   const [selectedBankId, setSelectedBankId] = useState(company.bankAccounts[0]?.id || '');
@@ -69,7 +75,7 @@ export function PageBanque() {
     { id: string; accountId: string; description: string; amount: string; taxRateId: string }[]
   >([]);
   const [newRecOpen, setNewRecOpen] = useState(false);
-  const [newRecDate, setNewRecDate] = useState('2026-11-30');
+  const [newRecDate, setNewRecDate] = useState(todayIso);
   const [newRecEnding, setNewRecEnding] = useState('0');
   const [activeRecId, setActiveRecId] = useState(
     company.bankReconciliations.find((r) => r.status === 'en_cours')?.id ||
@@ -96,6 +102,9 @@ export function PageBanque() {
   const [checkMemo, setCheckMemo] = useState('');
 
   const selectedBank = company.bankAccounts.find((b) => b.id === selectedBankId) || company.bankAccounts[0];
+  const bankCurrency = selectedBank?.currency || baseCurrency;
+  const bankStep = obtenirDecimalesDevise(bankCurrency) === 0 ? '1' : '0.01';
+  const defaultTaxId = company.taxRates.find((t) => !t.isWithholding)?.id || 'tax_exonere';
 
   const filteredTxs = useMemo(() => {
     return company.bankTransactions
@@ -138,24 +147,26 @@ export function PageBanque() {
   const pendingCount = company.bankTransactions.filter((t) => t.status === 'à_catégoriser').length;
 
   const handleSimulatedBankSync = () => {
+    const debitAmt = versCentimes(185, bankCurrency);
+    const creditAmt = versCentimes(450, bankCurrency);
     importerTransactionsBancaires(selectedBank.id, [
       {
-        date: '2026-11-22',
-        description: 'DIGICEL BUSINESS FIBRE OPTIQUE NOV',
-        payeeName: 'Digicel Business Haïti',
-        amountCents: -18_500_00,
-        currency: selectedBank.currency,
+        date: todayIso,
+        description: bq.syncOpTelecom,
+        payeeName: bq.syncTelecomPayee,
+        amountCents: -debitAmt,
+        currency: bankCurrency,
         suggestedAccountId: 'acc_6130',
-        suggestedTaxRateId: 'tax_tca10',
+        suggestedTaxRateId: defaultTaxId,
       },
       {
-        date: '2026-11-22',
-        description: 'VIREMENT CLIENT HOTEL KINAM',
-        payeeName: 'Hôtel Kinam Pétion-Ville',
-        amountCents: 45_000_00,
-        currency: selectedBank.currency,
+        date: todayIso,
+        description: bq.syncOpVirement,
+        payeeName: company.customers[0]?.name || bq.syncClientFallback,
+        amountCents: creditAmt,
+        currency: bankCurrency,
         suggestedAccountId: 'acc_4120',
-        suggestedTaxRateId: 'tax_tca10',
+        suggestedTaxRateId: defaultTaxId,
       },
     ]);
   };
@@ -169,7 +180,7 @@ export function PageBanque() {
       setColDesc(headers.find((h) => h.toLowerCase().includes('lib') || h.toLowerCase().includes('desc')) || headers[1] || '');
       setColAmount(headers.find((h) => h.toLowerCase().includes('mont') || h.toLowerCase().includes('amount')) || headers[2] || '');
     } catch (err) {
-      afficherNotification({ title: 'Erreur de lecture fichier', description: err instanceof Error ? err.message : 'Format invalide', variant: 'erreur' });
+      afficherNotification({ title: bq.errLectureFichier, description: err instanceof Error ? err.message : bq.formatInvalide, variant: 'erreur' });
     }
   };
 
@@ -180,11 +191,11 @@ export function PageBanque() {
         const rawAmt = parseFloat(String(r[colAmount]).replace(/\s/g, '').replace(',', '.'));
         if (Number.isNaN(rawAmt) || rawAmt === 0) return null;
         return {
-          date: r[colDate].slice(0, 10) || '2026-11-22',
-          description: r[colDesc] || 'Ligne importée',
-          payeeName: r[colDesc]?.split(' ')[0] || 'Tiers importé',
-          amountCents: versCentimes(rawAmt),
-          currency: selectedBank.currency,
+          date: r[colDate].slice(0, 10) || todayIso,
+          description: r[colDesc] || bq.ligneImportee,
+          payeeName: r[colDesc]?.split(' ')[0] || bq.tiersImporte,
+          amountCents: versCentimes(rawAmt, bankCurrency),
+          currency: bankCurrency,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -197,21 +208,21 @@ export function PageBanque() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Banque, caisses & rapprochement"
-        subtitle="Connexion bancaire simulée · Catégorisation rapide, règles automatiques et rapprochement comptable"
+        title={bq.titre}
+        subtitle={bq.sousTitre}
         actions={
           <>
             <BoutonSecondaire onClick={handleSimulatedBankSync}>
               <RefreshCw className="w-4 h-4" />
-              Synchroniser le relevé (simulé)
+              {bq.syncReleve}
             </BoutonSecondaire>
             <BoutonSecondaire onClick={() => definirModaleRapide('bank_deposit')}>
               <Plus className="w-4 h-4" />
-              Dépôt groupé
+              {bq.depotGroupe}
             </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('transfer')}>
               <ArrowLeftRight className="w-4 h-4" />
-              Virement interne
+              {bq.virementInterne}
             </BoutonPrincipal>
           </>
         }
@@ -230,23 +241,26 @@ export function PageBanque() {
               key={bank.id}
               type="button"
               onClick={() => setSelectedBankId(bank.id)}
-              className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
+              className={`text-left w-full min-w-0 overflow-hidden p-4 rounded-xl border transition-colors cursor-pointer ${
                 active
                   ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-800 dark:text-slate-100">{bank.name}</span>
-                <span className="font-mono text-slate-400">{bank.accountNumberMasked}</span>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">{bank.name}</span>
+                <span className="font-mono text-slate-400 shrink-0">{bank.accountNumberMasked}</span>
               </div>
-              <div className="mt-2 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {formaterMontant(glBal, 'HTG')}
+              <div
+                title={formaterMontant(glBal, baseCurrency)}
+                className="mt-2 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate"
+              >
+                {formaterMontantCompact(glBal, baseCurrency)}
               </div>
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                <span>{bank.isSimulatedConnected ? 'Flux simulé actif' : 'Caisse interne'}</span>
-                <span className={pendingForBank > 0 ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}>
-                  {pendingForBank} à catégoriser
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span className="truncate">{bank.isSimulatedConnected ? bq.fluxSimuleActif : bq.caisseInterne}</span>
+                <span className={`shrink-0 ${pendingForBank > 0 ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}`}>
+                  {t('banque.aCategoriserCount', undefined, { count: pendingForBank })}
                 </span>
               </div>
             </button>
@@ -258,11 +272,11 @@ export function PageBanque() {
         activeTab={tab}
         onChange={(id) => definirSousOnglet(id)}
         tabs={[
-          { id: 'flux', label: 'Flux à catégoriser', count: pendingCount },
-          { id: 'rapprochement', label: 'Rapprochement bancaire' },
-          { id: 'regles', label: 'Règles bancaires', count: company.bankRules.length },
-          { id: 'cheques', label: 'Chèques', count: company.checks.length },
-          { id: 'import', label: 'Import CSV / Excel' },
+          { id: 'flux', label: bq.tabFlux, count: pendingCount },
+          { id: 'rapprochement', label: bq.tabRapprochement },
+          { id: 'regles', label: bq.tabRegles, count: company.bankRules.length },
+          { id: 'cheques', label: bq.tabCheques, count: company.checks.length },
+          { id: 'import', label: bq.tabImport },
         ]}
       />
 
@@ -273,10 +287,10 @@ export function PageBanque() {
             <div className="flex items-center gap-1.5">
               {(
                 [
-                  ['à_catégoriser', 'À catégoriser'],
-                  ['catégorisée', 'Catégorisées'],
-                  ['rapprochée', 'Rapprochées'],
-                  ['toutes', 'Toutes'],
+                  ['à_catégoriser', bq.filtreACategoriser],
+                  ['catégorisée', bq.filtreCategorisees],
+                  ['rapprochée', bq.filtreRapprochees],
+                  ['toutes', bq.filtreToutes],
                 ] as const
               ).map(([st, label]) => (
                 <button
@@ -297,20 +311,20 @@ export function PageBanque() {
 
           <TableauDonnees
             data={filteredTxs}
-            searchPlaceholder="Rechercher libellé, tiers ou référence…"
+            searchPlaceholder={bq.searchFlux}
             searchFilter={(r, q) =>
               r.description.toLowerCase().includes(q) || r.payeeName.toLowerCase().includes(q)
             }
             columns={[
               {
                 key: 'date',
-                header: 'Date',
+                header: bq.colDate,
                 sortValue: (r) => r.date,
                 render: (r) => <span className="font-mono text-xs">{formaterDateFr(r.date)}</span>,
               },
               {
                 key: 'desc',
-                header: 'Libellé bancaire & tiers',
+                header: bq.colLibelleTiers,
                 sortValue: (r) => r.description,
                 render: (r) => (
                   <div>
@@ -321,7 +335,7 @@ export function PageBanque() {
               },
               {
                 key: 'amount',
-                header: 'Montant',
+                header: bq.colMontant,
                 align: 'right',
                 sortValue: (r) => r.amountCents,
                 render: (r) => (
@@ -337,24 +351,24 @@ export function PageBanque() {
               },
               {
                 key: 'cat',
-                header: 'Catégorie / Suggestion',
+                header: bq.colCategorieSuggestion,
                 render: (r) => {
                   const acc = company.accounts.find((a) => a.id === (r.categoryAccountId || r.suggestedAccountId));
                   return (
                     <span className="text-xs text-slate-600 dark:text-slate-300">
-                      {acc ? `${acc.code} · ${acc.name}` : 'À affecter'}
+                      {acc ? `${acc.code} · ${acc.name}` : bq.aAffecter}
                     </span>
                   );
                 },
               },
               {
                 key: 'status',
-                header: 'Statut',
+                header: bq.colStatut,
                 render: (r) => <BadgeStatut status={r.status} />,
               },
               {
                 key: 'actions',
-                header: 'Actions',
+                header: bq.colActions,
                 align: 'right',
                 render: (r) =>
                   r.status === 'à_catégoriser' ? (
@@ -365,19 +379,19 @@ export function PageBanque() {
                           categoriserTransactionBancaire(
                             r.id,
                             r.suggestedAccountId || (r.amountCents > 0 ? 'acc_4100' : 'acc_6140'),
-                            r.suggestedTaxRateId || 'tax_tca10'
+                            r.suggestedTaxRateId || defaultTaxId
                           )
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                       >
-                        <Check className="w-3 h-3" /> Valider
+                        <Check className="w-3 h-3" /> {bq.valider}
                       </button>
                       <button
                         type="button"
                         onClick={() => setMatchTx(r)}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
                       >
-                        <Link2 className="w-3 h-3" /> Rapprocher
+                        <Link2 className="w-3 h-3" /> {bq.rapprocher}
                       </button>
                       <button
                         type="button"
@@ -388,15 +402,15 @@ export function PageBanque() {
                             {
                               id: identifiantSuivantMoteur('sp'),
                               accountId: r.suggestedAccountId || (r.amountCents > 0 ? 'acc_4100' : 'acc_6140'),
-                              description: `${r.description} (Part 1)`,
-                              amount: String(depuisCentimes(half)),
-                              taxRateId: r.suggestedTaxRateId || 'tax_tca10',
+                              description: t('banque.partLabel', undefined, { desc: r.description, n: 1 }),
+                              amount: String(depuisCentimes(half, r.currency)),
+                              taxRateId: r.suggestedTaxRateId || defaultTaxId,
                             },
                             {
                               id: identifiantSuivantMoteur('sp'),
                               accountId: r.amountCents > 0 ? 'acc_4120' : 'acc_6130',
-                              description: `${r.description} (Part 2)`,
-                              amount: String(depuisCentimes(rest)),
+                              description: t('banque.partLabel', undefined, { desc: r.description, n: 2 }),
+                              amount: String(depuisCentimes(rest, r.currency)),
                               taxRateId: 'tax_exonere',
                             },
                           ]);
@@ -404,19 +418,19 @@ export function PageBanque() {
                         }}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs cursor-pointer"
                       >
-                        <Split className="w-3 h-3" /> Ventiler
+                        <Split className="w-3 h-3" /> {bq.ventiler}
                       </button>
                       <button
                         type="button"
                         onClick={() => exclureTransactionBancaire(r.id)}
                         className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                        title="Exclure"
+                        title={bq.exclure}
                       >
                         <XCircle className="w-4 h-4" />
                       </button>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-slate-400">Comptabilisée</span>
+                    <span className="text-[11px] text-slate-400">{bq.comptabilisee}</span>
                   ),
               },
             ]}
@@ -437,7 +451,10 @@ export function PageBanque() {
                 >
                   {company.bankReconciliations.map((r) => (
                     <option key={r.id} value={r.id}>
-                      Relevé du {formaterDateFr(r.statementDate)} ({r.status === 'clôturé' ? 'Clôturé' : 'En cours'})
+                      {t('banque.releveOption', undefined, {
+                        date: formaterDateFr(r.statementDate),
+                        statut: r.status === 'clôturé' ? bq.statutCloture : bq.statutEnCours,
+                      })}
                     </option>
                   ))}
                 </select>
@@ -447,66 +464,73 @@ export function PageBanque() {
               <div className="flex flex-wrap items-center gap-2">
                 <BoutonSecondaire
                   onClick={() => {
-                    setNewRecEnding(String(depuisCentimes(calculerSoldeBancaireGrandLivreCentimes(selectedBank, company.journalEntries))));
+                    setNewRecEnding(
+                      String(
+                        depuisCentimes(
+                          calculerSoldeBancaireGrandLivreCentimes(selectedBank, company.journalEntries),
+                          bankCurrency
+                        )
+                      )
+                    );
                     setNewRecOpen(true);
                   }}
                 >
-                  <Plus className="w-3.5 h-3.5" /> Nouveau rapprochement
+                  <Plus className="w-3.5 h-3.5" /> {bq.nouveauRapprochement}
                 </BoutonSecondaire>
                 {activeRec.status === 'en_cours' ? (
                   <BoutonPrincipal
                     disabled={!recCalc.isReadyToClose}
                     onClick={() => finaliserRapprochement(activeRec.id)}
                   >
-                    <CheckCircle2 className="w-4 h-4" /> Finaliser le rapprochement
+                    <CheckCircle2 className="w-4 h-4" /> {bq.finaliserRapprochement}
                   </BoutonPrincipal>
                 ) : (
                   <BoutonSecondaire onClick={() => rouvrirRapprochement(activeRec.id)}>
-                    <RotateCcw className="w-4 h-4" /> Annuler / Réouvrir
+                    <RotateCcw className="w-4 h-4" /> {bq.annulerReouvrir}
                   </BoutonSecondaire>
                 )}
               </div>
             </div>
 
             <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs">
-              <div>
-                <div className="text-slate-500">Solde d'ouverture</div>
-                <div className="mt-1 font-mono font-bold text-sm tabular-nums">
-                  {formaterMontant(activeRec.openingBalanceCents, 'HTG')}
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{bq.soldeOuverture}</div>
+                <div className="mt-1 font-mono font-bold text-sm tabular-nums break-words">
+                  {formaterMontant(activeRec.openingBalanceCents, bankCurrency)}
                 </div>
               </div>
-              <div>
-                <div className="text-slate-500">Solde final du relevé bancaire</div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{bq.soldeFinalReleve}</div>
                 {activeRec.status === 'en_cours' ? (
                   <input
                     type="number"
-                    step="0.01"
-                    value={depuisCentimes(activeRec.statementEndingBalanceCents)}
+                    step={bankStep}
+                    value={depuisCentimes(activeRec.statementEndingBalanceCents, bankCurrency)}
                     onChange={(e) =>
-                      mettreAJourSoldeReleveRapprochement(activeRec.id, versCentimes(parseFloat(e.target.value) || 0))
+                      mettreAJourSoldeReleveRapprochement(activeRec.id, versCentimes(parseFloat(e.target.value) || 0, bankCurrency))
                     }
-                    className="mt-1 w-44 px-2 py-1 font-mono font-bold text-sm rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className="mt-1 w-full max-w-[11rem] px-2 py-1 font-mono font-bold text-sm rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 ) : (
-                  <div className="mt-1 font-mono font-bold text-sm tabular-nums">
-                    {formaterMontant(activeRec.statementEndingBalanceCents, 'HTG')}
+                  <div className="mt-1 font-mono font-bold text-sm tabular-nums break-words">
+                    {formaterMontant(activeRec.statementEndingBalanceCents, bankCurrency)}
                   </div>
                 )}
               </div>
-              <div>
-                <div className="text-slate-500">Solde pointé ({activeRec.clearedTransactionIds.length} lignes)</div>
-                <div className="mt-1 font-mono font-bold text-sm tabular-nums">
-                  {formaterMontant(recCalc.computedClearedBalanceCents, 'HTG')}
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{t('banque.soldePointe', undefined, { count: activeRec.clearedTransactionIds.length })}</div>
+                <div className="mt-1 font-mono font-bold text-sm tabular-nums break-words">
+                  {formaterMontant(recCalc.computedClearedBalanceCents, bankCurrency)}
                 </div>
               </div>
-              <div>
-                <div className="text-slate-500">Écart en temps réel</div>
+              <div className="min-w-0">
+                <div className="text-slate-500 truncate">{bq.ecartTempsReel}</div>
                 <div
-                  className={`mt-1 font-mono font-bold text-sm tabular-nums ${
+                  className={`mt-1 font-mono font-bold text-sm tabular-nums break-words ${
                     recCalc.differenceCents === 0 ? 'text-emerald-600' : 'text-red-600'
                   }`}
                 >
-                  {formaterMontant(recCalc.differenceCents, 'HTG')}
+                  {formaterMontant(recCalc.differenceCents, bankCurrency)}
                 </div>
               </div>
             </div>
@@ -518,7 +542,7 @@ export function PageBanque() {
             columns={[
               {
                 key: 'check',
-                header: 'Pointé',
+                header: bq.colPointe,
                 align: 'center',
                 render: (t) => (
                   <input
@@ -532,12 +556,12 @@ export function PageBanque() {
               },
               {
                 key: 'date',
-                header: 'Date',
+                header: bq.colDate,
                 render: (t) => <span className="font-mono text-xs">{formaterDateFr(t.date)}</span>,
               },
               {
                 key: 'desc',
-                header: 'Opération',
+                header: bq.colOperation,
                 render: (t) => (
                   <div>
                     <div className="text-xs font-medium">{t.description}</div>
@@ -547,7 +571,7 @@ export function PageBanque() {
               },
               {
                 key: 'amt',
-                header: 'Montant',
+                header: bq.colMontant,
                 align: 'right',
                 render: (t) => (
                   <span className={t.amountCents >= 0 ? 'text-emerald-600 font-semibold' : ''}>
@@ -560,67 +584,67 @@ export function PageBanque() {
 
           {recStatement && (
             <Carte
-              title="État de rapprochement bancaire détaillé"
-              subtitle={`Réconciliation relevé du ${formaterDateFr(activeRec.statementDate)} ↔ Grand livre comptable`}
+              title={bq.etatDetailleTitre}
+              subtitle={t('banque.etatDetailleSousTitre', undefined, { date: formaterDateFr(activeRec.statementDate) })}
               action={
                 <BoutonSecondaire
                   onClick={() =>
                     genererPdfRapportSimple({
-                      title: `État de rapprochement bancaire — ${formaterDateFr(activeRec.statementDate)}`,
+                      title: t('banque.pdfTitre', undefined, { date: formaterDateFr(activeRec.statementDate) }),
                       subtitle: selectedBank.name,
                       companyName: company.settings.name,
-                      columns: ['Rubrique', 'Montant (HTG)'],
+                      columns: [bq.pdfColRubrique, t('banque.pdfColMontant', undefined, { devise: bankCurrency })],
                       rows: [
-                        ['Solde relevé bancaire final', formaterMontant(activeRec.statementEndingBalanceCents, 'HTG')],
-                        ['+ Dépôts en transit non pointés', formaterMontant(recStatement.depositsInTransitCents, 'HTG')],
-                        ['- Chèques & retraits en circulation', formaterMontant(-recStatement.outstandingWithdrawalsCents, 'HTG')],
-                        ['= Solde bancaire rapproché ajusté', formaterMontant(recStatement.adjustedBankBalanceCents, 'HTG')],
-                        ['Solde comptable Grand Livre', formaterMontant(recStatement.glBalanceCents, 'HTG')],
-                        ['Écart résiduel', formaterMontant(recStatement.bookVarianceCents, 'HTG')],
+                        [bq.pdfSoldeFinal, formaterMontant(activeRec.statementEndingBalanceCents, bankCurrency)],
+                        [bq.pdfDepotsTransit, formaterMontant(recStatement.depositsInTransitCents, bankCurrency)],
+                        [bq.pdfChequesRetraits, formaterMontant(-recStatement.outstandingWithdrawalsCents, bankCurrency)],
+                        [bq.pdfSoldeAjuste, formaterMontant(recStatement.adjustedBankBalanceCents, bankCurrency)],
+                        [bq.pdfSoldeGl, formaterMontant(recStatement.glBalanceCents, baseCurrency)],
+                        [bq.pdfEcartResiduel, formaterMontant(recStatement.bookVarianceCents, bankCurrency)],
                       ],
                     })
                   }
                 >
-                  <Printer className="w-3.5 h-3.5" /> Imprimer état
+                  <Printer className="w-3.5 h-3.5" /> {bq.imprimerEtat}
                 </BoutonSecondaire>
               }
             >
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div className="space-y-1.5">
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">Solde final relevé bancaire</span>
-                    <span className="font-mono font-semibold">{formaterMontant(activeRec.statementEndingBalanceCents, 'HTG')}</span>
+                    <span className="text-slate-500">{bq.soldeFinalCourt}</span>
+                    <span className="font-mono font-semibold">{formaterMontant(activeRec.statementEndingBalanceCents, bankCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">+ Dépôts en transit ({recStatement.depositsInTransit.length})</span>
-                    <span className="font-mono text-emerald-600">+{formaterMontant(recStatement.depositsInTransitCents, 'HTG')}</span>
+                    <span className="text-slate-500">{t('banque.depotsEnTransit', undefined, { count: recStatement.depositsInTransit.length })}</span>
+                    <span className="font-mono text-emerald-600">+{formaterMontant(recStatement.depositsInTransitCents, bankCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">− Retraits / chèques en circulation ({recStatement.outstandingWithdrawals.length})</span>
-                    <span className="font-mono text-red-600">−{formaterMontant(recStatement.outstandingWithdrawalsCents, 'HTG')}</span>
+                    <span className="text-slate-500">{t('banque.retraitsCheques', undefined, { count: recStatement.outstandingWithdrawals.length })}</span>
+                    <span className="font-mono text-red-600">−{formaterMontant(recStatement.outstandingWithdrawalsCents, bankCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-t border-slate-200 dark:border-slate-800 font-bold">
-                    <span>= Solde bancaire ajusté</span>
-                    <span className="font-mono">{formaterMontant(recStatement.adjustedBankBalanceCents, 'HTG')}</span>
+                    <span>{bq.soldeBancaireAjuste}</span>
+                    <span className="font-mono">{formaterMontant(recStatement.adjustedBankBalanceCents, bankCurrency)}</span>
                   </div>
                 </div>
                 <div className="space-y-1.5">
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">Total encaissements pointés</span>
-                    <span className="font-mono">{formaterMontant(recStatement.clearedDepositsCents, 'HTG')}</span>
+                    <span className="text-slate-500">{bq.totalEncaissementsPointes}</span>
+                    <span className="font-mono">{formaterMontant(recStatement.clearedDepositsCents, bankCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">Total décaissements pointés</span>
-                    <span className="font-mono">{formaterMontant(recStatement.clearedWithdrawalsCents, 'HTG')}</span>
+                    <span className="text-slate-500">{bq.totalDecaissementsPointes}</span>
+                    <span className="font-mono">{formaterMontant(recStatement.clearedWithdrawalsCents, bankCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-500">Solde comptable Grand Livre</span>
-                    <span className="font-mono font-semibold">{formaterMontant(recStatement.glBalanceCents, 'HTG')}</span>
+                    <span className="text-slate-500">{bq.pdfSoldeGl}</span>
+                    <span className="font-mono font-semibold">{formaterMontant(recStatement.glBalanceCents, baseCurrency)}</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-t border-slate-200 dark:border-slate-800 font-bold">
-                    <span>Écart relevé ajusté vs Grand Livre</span>
+                    <span>{bq.ecartReleveVsGl}</span>
                     <span className={`font-mono ${recStatement.bookVarianceCents === 0 ? 'text-emerald-600' : 'text-amber-600'}`}>
-                      {formaterMontant(recStatement.bookVarianceCents, 'HTG')}
+                      {formaterMontant(recStatement.bookVarianceCents, bankCurrency)}
                     </span>
                   </div>
                 </div>
@@ -633,7 +657,7 @@ export function PageBanque() {
       {/* ONGLET 3 : RÈGLES BANCAIRES */}
       {tab === 'regles' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Carte className="lg:col-span-4" title="Nouvelle règle automatique">
+          <Carte className="lg:col-span-4" title={bq.nouvelleRegleTitre}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -647,7 +671,7 @@ export function PageBanque() {
                   matchOperator: 'contient',
                   matchValue: ruleContains,
                   assignAccountId: ruleAccId,
-                  assignTaxRateId: 'tax_tca10',
+                  assignTaxRateId: defaultTaxId,
                   autoApply: false,
                   isActive: true,
                 });
@@ -657,22 +681,22 @@ export function PageBanque() {
               className="space-y-3 text-xs"
             >
               <div>
-                <label className="block font-semibold mb-1">Nom de la règle</label>
-                <input required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder="Ex : Carburant Total" className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block font-semibold mb-1">{bq.nomRegle}</label>
+                <input required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder={bq.nomReglePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Si le libellé contient</label>
-                <input required value={ruleContains} onChange={(e) => setRuleContains(e.target.value)} placeholder="Ex : TOTALENERGIES" className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block font-semibold mb-1">{bq.siContient}</label>
+                <input required value={ruleContains} onChange={(e) => setRuleContains(e.target.value)} placeholder={bq.siContientPlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Affecter au compte</label>
+                <label className="block font-semibold mb-1">{bq.affecterCompte}</label>
                 <select value={ruleAccId} onChange={(e) => setRuleAccId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
                   {company.accounts.filter((a) => a.nature === 'charges' || a.nature === 'produits').map((a) => (
                     <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
                   ))}
                 </select>
               </div>
-              <BoutonPrincipal type="submit" className="w-full">Créer la règle</BoutonPrincipal>
+              <BoutonPrincipal type="submit" className="w-full">{bq.creerRegle}</BoutonPrincipal>
             </form>
           </Carte>
 
@@ -680,17 +704,17 @@ export function PageBanque() {
             <TableauDonnees
               data={company.bankRules}
               columns={[
-                { key: 'name', header: 'Règle', render: (r) => <span className="font-semibold text-xs">{r.name}</span> },
-                { key: 'cond', header: 'Condition', render: (r) => <span className="font-mono text-xs">Libellé contient « {r.matchValue} »</span> },
+                { key: 'name', header: bq.colRegle, render: (r) => <span className="font-semibold text-xs">{r.name}</span> },
+                { key: 'cond', header: bq.colCondition, render: (r) => <span className="font-mono text-xs">{t('banque.conditionContient', undefined, { valeur: r.matchValue })}</span> },
                 {
                   key: 'acc',
-                  header: 'Compte cible',
+                  header: bq.colCompteCible,
                   render: (r) => {
                     const a = company.accounts.find((x) => x.id === r.assignAccountId);
                     return <span className="text-xs">{a ? `${a.code} ${a.name}` : '—'}</span>;
                   },
                 },
-                { key: 'st', header: 'Statut', render: (r) => <BadgeStatut status={r.isActive ? 'actif' : 'brouillon'} /> },
+                { key: 'st', header: bq.colStatut, render: (r) => <BadgeStatut status={r.isActive ? 'actif' : 'brouillon'} /> },
               ]}
             />
           </div>
@@ -700,17 +724,17 @@ export function PageBanque() {
       {/* ONGLET 4 : CHÈQUES */}
       {tab === 'cheques' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Carte className="lg:col-span-4" title="Émettre un chèque">
+          <Carte className="lg:col-span-4" title={bq.emettreChequeTitre}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const res = emettreCheque({
                   checkNumber: checkNum,
                   bankAccountId: selectedBank.id,
-                  date: '2026-11-22',
+                  date: todayIso,
                   payeeName: checkPayee,
-                  amountCents: versCentimes(parseFloat(checkAmount) || 0),
-                  memo: checkMemo || 'Règlement par chèque',
+                  amountCents: versCentimes(parseFloat(checkAmount) || 0, bankCurrency),
+                  memo: checkMemo || bq.motifDefaut,
                 });
                 if (res.ok) {
                   setCheckPayee('');
@@ -721,33 +745,33 @@ export function PageBanque() {
               className="space-y-3 text-xs"
             >
               <div>
-                <label className="block font-semibold mb-1">Numéro de chèque</label>
+                <label className="block font-semibold mb-1">{bq.numCheque}</label>
                 <input required value={checkNum} onChange={(e) => setCheckNum(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Bénéficiaire</label>
-                <input required value={checkPayee} onChange={(e) => setCheckPayee(e.target.value)} placeholder="Nom du bénéficiaire" className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block font-semibold mb-1">{bq.beneficiaire}</label>
+                <input required value={checkPayee} onChange={(e) => setCheckPayee(e.target.value)} placeholder={bq.beneficiairePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Montant ({selectedBank.currency})</label>
-                <input required type="number" step="0.01" value={checkAmount} onChange={(e) => setCheckAmount(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <label className="block font-semibold mb-1">{t('banque.montantLabel', undefined, { devise: bankCurrency })}</label>
+                <input required type="number" step={bankStep} value={checkAmount} onChange={(e) => setCheckAmount(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Motif</label>
+                <label className="block font-semibold mb-1">{bq.motif}</label>
                 <input value={checkMemo} onChange={(e) => setCheckMemo(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
               </div>
-              <BoutonPrincipal type="submit" className="w-full">Émettre & comptabiliser</BoutonPrincipal>
+              <BoutonPrincipal type="submit" className="w-full">{bq.emettreComptabiliser}</BoutonPrincipal>
             </form>
           </Carte>
           <div className="lg:col-span-8">
             <TableauDonnees
               data={company.checks}
               columns={[
-                { key: 'num', header: 'N° Chèque', render: (c) => <span className="font-mono font-semibold text-xs">{c.checkNumber}</span> },
-                { key: 'date', header: 'Date', render: (c) => <span className="font-mono text-xs">{formaterDateFr(c.date)}</span> },
-                { key: 'payee', header: 'Bénéficiaire', render: (c) => <span className="text-xs font-medium">{c.payeeName}</span> },
-                { key: 'amt', header: 'Montant', align: 'right', render: (c) => <span className="text-xs">{formaterMontant(c.amountCents, 'HTG')}</span> },
-                { key: 'st', header: 'Statut', render: (c) => <BadgeStatut status={c.status} /> },
+                { key: 'num', header: bq.colNumCheque, render: (c) => <span className="font-mono font-semibold text-xs">{c.checkNumber}</span> },
+                { key: 'date', header: bq.colDate, render: (c) => <span className="font-mono text-xs">{formaterDateFr(c.date)}</span> },
+                { key: 'payee', header: bq.colBeneficiaire, render: (c) => <span className="text-xs font-medium">{c.payeeName}</span> },
+                { key: 'amt', header: bq.colMontant, align: 'right', render: (c) => <span className="text-xs">{formaterMontant(c.amountCents, bankCurrency)}</span> },
+                { key: 'st', header: bq.colStatut, render: (c) => <BadgeStatut status={c.status} /> },
               ]}
             />
           </div>
@@ -757,8 +781,8 @@ export function PageBanque() {
       {/* ONGLET 5 : IMPORT CSV / EXCEL AVEC MAPPAGE DES COLONNES */}
       {tab === 'import' && (
         <Carte
-          title="Import de relevé bancaire (CSV / Excel)"
-          subtitle="Importez un relevé exporté depuis votre banque et faites correspondre les colonnes."
+          title={bq.importTitre}
+          subtitle={bq.importSousTitre}
         >
           <div className="space-y-4">
             <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer">
@@ -772,30 +796,30 @@ export function PageBanque() {
                 }}
               />
               <FileSpreadsheet className="w-7 h-7 mx-auto text-emerald-600 mb-2" />
-              <div className="text-sm font-semibold">Sélectionner un fichier CSV ou Excel (.xlsx)</div>
+              <div className="text-sm font-semibold">{bq.selectionnerFichier}</div>
               <div className="text-xs text-slate-500 mt-1">
-                Colonnes attendues : Date, Libellé / Description, Montant (positif = crédit, négatif = débit)
+                {bq.colonnesAttendues}
               </div>
             </label>
 
             {importRows.length > 0 && (
               <div className="space-y-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-bold">{importRows.length} lignes détectées — Correspondance des colonnes</div>
+                <div className="text-xs font-bold">{t('banque.lignesDetectees', undefined, { count: importRows.length })}</div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
-                    <label className="block font-semibold mb-1">Colonne Date</label>
+                    <label className="block font-semibold mb-1">{bq.colonneDate}</label>
                     <select value={colDate} onChange={(e) => setColDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
                       {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Colonne Libellé</label>
+                    <label className="block font-semibold mb-1">{bq.colonneLibelle}</label>
                     <select value={colDesc} onChange={(e) => setColDesc(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
                       {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Colonne Montant</label>
+                    <label className="block font-semibold mb-1">{bq.colonneMontant}</label>
                     <select value={colAmount} onChange={(e) => setColAmount(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
                       {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
@@ -803,7 +827,7 @@ export function PageBanque() {
                 </div>
                 <div className="flex justify-end">
                   <BoutonPrincipal onClick={handleConfirmImport}>
-                    <Plus className="w-4 h-4" /> Importer dans {selectedBank.name}
+                    <Plus className="w-4 h-4" /> {t('banque.importerDans', undefined, { banque: selectedBank.name })}
                   </BoutonPrincipal>
                 </div>
               </div>
@@ -817,7 +841,7 @@ export function PageBanque() {
         <Modale
           open={true}
           onClose={() => setMatchTx(null)}
-          title="Rapprocher avec un document existant"
+          title={bq.rapprocherModaleTitre}
           subtitle={`${matchTx.description} · ${formaterMontant(matchTx.amountCents, matchTx.currency)}`}
           maxWidthClass="max-w-xl"
         >
@@ -832,7 +856,7 @@ export function PageBanque() {
                       <div key={inv.id} className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
                         <div>
                           <div className="font-mono font-bold">{inv.number} — {cust?.name}</div>
-                          <div className="text-slate-500">Reste dû : {formaterMontant(open, inv.currency)}</div>
+                          <div className="text-slate-500">{t('banque.resteDu', undefined, { montant: formaterMontant(open, inv.currency) })}</div>
                         </div>
                         <BoutonPrincipal
                           onClick={() => {
@@ -840,7 +864,7 @@ export function PageBanque() {
                             setMatchTx(null);
                           }}
                         >
-                          Rapprocher
+                          {bq.rapprocherBtn}
                         </BoutonPrincipal>
                       </div>
                     );
@@ -861,7 +885,7 @@ export function PageBanque() {
                       <div key={bill.id} className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 text-xs">
                         <div>
                           <div className="font-mono font-bold">{bill.number} — {vend?.name}</div>
-                          <div className="text-slate-500">Reste à payer : {formaterMontant(open, bill.currency)}</div>
+                          <div className="text-slate-500">{t('banque.resteAPayer', undefined, { montant: formaterMontant(open, bill.currency) })}</div>
                         </div>
                         <BoutonPrincipal
                           onClick={() => {
@@ -869,7 +893,7 @@ export function PageBanque() {
                             setMatchTx(null);
                           }}
                         >
-                          Rapprocher
+                          {bq.rapprocherBtn}
                         </BoutonPrincipal>
                       </div>
                     );
@@ -881,15 +905,19 @@ export function PageBanque() {
       {/* Modale de ventilation multi-lignes (Split bancaire) */}
       {splitTx && (() => {
         const targetAbsCents = Math.abs(splitTx.amountCents);
-        const allocatedCents = splitLines.reduce((s, l) => s + versCentimes(parseFloat(l.amount) || 0), 0);
+        const allocatedCents = splitLines.reduce((s, l) => s + versCentimes(parseFloat(l.amount) || 0, splitTx.currency), 0);
         const remainingCents = targetAbsCents - allocatedCents;
+        const splitStep = obtenirDecimalesDevise(splitTx.currency) === 0 ? '1' : '0.01';
 
         return (
           <Modale
             open={true}
             onClose={() => setSplitTx(null)}
-            title="Ventiler la transaction bancaire (Split)"
-            subtitle={`${splitTx.description} · Montant total à répartir : ${formaterMontant(targetAbsCents, splitTx.currency)}`}
+            title={bq.ventilerModaleTitre}
+            subtitle={t('banque.ventilerSousTitre', undefined, {
+              desc: splitTx.description,
+              montant: formaterMontant(targetAbsCents, splitTx.currency),
+            })}
             maxWidthClass="max-w-3xl"
           >
             <form
@@ -900,7 +928,7 @@ export function PageBanque() {
                   splits: splitLines.map((l) => ({
                     accountId: l.accountId,
                     description: l.description,
-                    amountCents: versCentimes(parseFloat(l.amount) || 0),
+                    amountCents: versCentimes(parseFloat(l.amount) || 0, splitTx.currency),
                     taxRateId: l.taxRateId,
                   })),
                 });
@@ -912,10 +940,10 @@ export function PageBanque() {
                 <table className="w-full">
                   <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
                     <tr>
-                      <th className="px-2 py-2 text-left">Compte</th>
-                      <th className="px-2 py-2 text-left">Libellé</th>
-                      <th className="px-2 py-2 text-left">Taxe</th>
-                      <th className="px-2 py-2 text-right">Montant</th>
+                      <th className="px-2 py-2 text-left">{bq.colCompte}</th>
+                      <th className="px-2 py-2 text-left">{bq.colLibelle}</th>
+                      <th className="px-2 py-2 text-left">{bq.colTaxe}</th>
+                      <th className="px-2 py-2 text-right">{bq.colMontant}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -961,7 +989,7 @@ export function PageBanque() {
                         <td className="p-1.5">
                           <input
                             type="number"
-                            step="0.01"
+                            step={splitStep}
                             value={sp.amount}
                             onChange={(e) =>
                               setSplitLines((prev) => prev.map((x) => (x.id === sp.id ? { ...x, amount: e.target.value } : x)))
@@ -984,24 +1012,24 @@ export function PageBanque() {
                         id: identifiantSuivantMoteur('sp'),
                         accountId: 'acc_6140',
                         description: splitTx.description,
-                        amount: String(depuisCentimes(Math.max(0, remainingCents))),
+                        amount: String(depuisCentimes(Math.max(0, remainingCents), splitTx.currency)),
                         taxRateId: 'tax_exonere',
                       },
                     ])
                   }
                 >
-                  <Plus className="w-3.5 h-3.5" /> Ajouter ligne
+                  <Plus className="w-3.5 h-3.5" /> {bq.ajouterLigne}
                 </BoutonSecondaire>
 
                 <div className={`font-mono font-bold ${remainingCents === 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                  Reste à répartir : {formaterMontant(remainingCents, splitTx.currency)}
+                  {t('banque.resteARepartir', undefined, { montant: formaterMontant(remainingCents, splitTx.currency) })}
                 </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <BoutonSecondaire onClick={() => setSplitTx(null)}>Annuler</BoutonSecondaire>
+                <BoutonSecondaire onClick={() => setSplitTx(null)}>{bq.annuler}</BoutonSecondaire>
                 <BoutonPrincipal type="submit" disabled={remainingCents !== 0}>
-                  Comptabiliser la ventilation
+                  {bq.comptabiliserVentilation}
                 </BoutonPrincipal>
               </div>
             </form>
@@ -1011,30 +1039,30 @@ export function PageBanque() {
 
       {/* Modale nouveau rapprochement bancaire */}
       {newRecOpen && (
-        <Modale open={true} onClose={() => setNewRecOpen(false)} title={`Nouveau rapprochement — ${selectedBank.name}`} maxWidthClass="max-w-md">
+        <Modale open={true} onClose={() => setNewRecOpen(false)} title={t('banque.nouveauRecTitre', undefined, { banque: selectedBank.name })} maxWidthClass="max-w-md">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               creerRapprochementBancaire({
                 bankAccountId: selectedBank.id,
                 statementDate: newRecDate,
-                endingBalanceCents: versCentimes(parseFloat(newRecEnding) || 0),
+                endingBalanceCents: versCentimes(parseFloat(newRecEnding) || 0, bankCurrency),
               });
               setNewRecOpen(false);
             }}
             className="space-y-3 text-xs"
           >
             <div>
-              <label className="block font-semibold mb-1">Date de clôture du relevé</label>
+              <label className="block font-semibold mb-1">{bq.dateClotureReleve}</label>
               <input type="date" required value={newRecDate} onChange={(e) => setNewRecDate(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Solde final du relevé ({selectedBank.currency})</label>
-              <input type="number" step="0.01" required value={newRecEnding} onChange={(e) => setNewRecEnding(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              <label className="block font-semibold mb-1">{t('banque.soldeFinalReleveDevise', undefined, { devise: bankCurrency })}</label>
+              <input type="number" step={bankStep} required value={newRecEnding} onChange={(e) => setNewRecEnding(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <BoutonSecondaire onClick={() => setNewRecOpen(false)}>Annuler</BoutonSecondaire>
-              <BoutonPrincipal type="submit">Ouvrir la session</BoutonPrincipal>
+              <BoutonSecondaire onClick={() => setNewRecOpen(false)}>{bq.annuler}</BoutonSecondaire>
+              <BoutonPrincipal type="submit">{bq.ouvrirSession}</BoutonPrincipal>
             </div>
           </form>
         </Modale>

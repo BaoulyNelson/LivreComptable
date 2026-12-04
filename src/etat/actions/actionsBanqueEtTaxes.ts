@@ -18,6 +18,7 @@ import type {
   TransactionBancaire,
 } from '../../types/comptabilite';
 import { verifierAccesFonctionnalite } from '../../services/serviceAbonnement';
+import { obtenirDictionnaire, traduire } from '../../traductions';
 import { convertirCentimesVersBase } from '../../utilitaires/monnaie';
 import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
 
@@ -52,7 +53,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const banque = tx ? entreprise.bankAccounts.find((b) => b.id === tx.bankAccountId) : undefined;
       const compteCat = entreprise.accounts.find((a) => a.id === compteId);
       if (!tx || !banque || !compteCat) {
-        return { ok: false, error: 'Élément bancaire introuvable.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.elementBancaireIntrouvable };
       }
 
       const compteBanqueGl =
@@ -182,15 +183,16 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         }), true);
 
         etat.afficherNotification({
-          title: 'Transaction catégorisée et comptabilisée',
+          title: obtenirDictionnaire().notifications.txCategoriseeComptabilisee,
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
         etat.afficherNotification({
-          title: 'Catégorisation refusée',
+          title: notifDict.categorisationRefusee,
           description: msg,
           variant: 'erreur',
         });
@@ -202,11 +204,11 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const tx = entreprise.bankTransactions.find((t) => t.id === txId);
-      if (!tx) return { ok: false, error: 'Transaction introuvable.' };
+      if (!tx) return { ok: false, error: obtenirDictionnaire().notifications.txIntrouvable };
 
       if (typeDoc === 'facture') {
         const inv = entreprise.salesDocuments.find((d) => d.id === docId);
-        if (!inv) return { ok: false, error: 'Facture introuvable.' };
+        if (!inv) return { ok: false, error: obtenirDictionnaire().notifications.factureIntrouvable };
         const ouvert = Math.max(0, inv.totalCents - (inv.withholdingCents || 0) - inv.paidCents);
         const resPay = etat.enregistrerEncaissementClient({
           id: identifiantSuivantMoteur('cpay'),
@@ -240,7 +242,9 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         return { ok: true };
       } else {
         const bill = entreprise.purchaseDocuments.find((d) => d.id === docId);
-        if (!bill) return { ok: false, error: 'Facture fournisseur introuvable.' };
+        if (!bill) {
+          return { ok: false, error: obtenirDictionnaire().notifications.factureFournisseurIntrouvable };
+        }
         const ouvert = Math.max(0, bill.totalCents - (bill.withholdingCents || 0) - bill.paidCents);
         const resVp = etat.enregistrerPaiementFournisseur({
           id: identifiantSuivantMoteur('vpay'),
@@ -291,7 +295,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         true
       );
       ctx.lireEtat().afficherNotification({
-        title: 'Transaction exclue du flux',
+        title: obtenirDictionnaire().notifications.txExclueFlux,
         variant: 'info',
         canUndo: true,
       });
@@ -302,7 +306,10 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         ...c,
         bankRules: [regle, ...c.bankRules],
       }));
-      ctx.lireEtat().afficherNotification({ title: `Règle « ${regle.name} » créée`, variant: 'succes' });
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.regleCreee', { nom: regle.name }),
+        variant: 'succes',
+      });
     },
 
     basculerPointageTransactionRapprochement: (rapprochementId, txId) => {
@@ -342,14 +349,14 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       );
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Rapprochement bancaire réservé à Pro PME',
+          title: obtenirDictionnaire().notifications.rapprochementReservePro,
           description: acces.reason,
           variant: 'erreur',
         });
         return { ok: false, error: acces.reason };
       }
       const rec = entreprise.bankReconciliations.find((r) => r.id === rapprochementId);
-      if (!rec) return { ok: false, error: 'Rapprochement introuvable.' };
+      if (!rec) return { ok: false, error: obtenirDictionnaire().notifications.rapprochementIntrouvable };
 
       const sommePointees = entreprise.bankTransactions
         .filter((t) => t.bankAccountId === rec.bankAccountId && rec.clearedTransactionIds.includes(t.id))
@@ -358,7 +365,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       if (ecart !== 0) {
         return {
           ok: false,
-          error: `L'écart doit être nul (0,00) avant de finaliser le rapprochement.`,
+          error: obtenirDictionnaire().notifications.ecartDoitEtreNul,
         };
       }
 
@@ -389,7 +396,10 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           )
         ),
       }), true);
-      etat.afficherNotification({ title: 'Rapprochement bancaire clôturé', variant: 'succes' });
+      etat.afficherNotification({
+        title: obtenirDictionnaire().notifications.rapprochementCloture,
+        variant: 'succes',
+      });
       return { ok: true };
     },
 
@@ -409,7 +419,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         true
       );
       ctx.lireEtat().afficherNotification({
-        title: 'Rapprochement réouvert',
+        title: obtenirDictionnaire().notifications.rapprochementReouvert,
         variant: 'info',
         canUndo: true,
       });
@@ -421,7 +431,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const compteSource = entreprise.bankAccounts.find((b) => b.id === fromId);
       const compteCible = entreprise.bankAccounts.find((b) => b.id === toId);
       if (!compteSource || !compteCible || fromId === toId) {
-        return { ok: false, error: 'Veuillez sélectionner deux comptes distincts.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.comptesDistinctsRequis };
       }
       try {
         const ref = `VIR-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`;
@@ -473,13 +483,17 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           ),
         }), true);
         etat.afficherNotification({
-          title: 'Virement interne enregistré',
+          title: obtenirDictionnaire().notifications.virementInterneEnregistre,
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
 
@@ -487,11 +501,13 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const banqueCible = entreprise.bankAccounts.find((b) => b.id === targetBankAccountId);
-      if (!banqueCible) return { ok: false, error: 'Compte bancaire destinataire introuvable.' };
+      if (!banqueCible) {
+        return { ok: false, error: obtenirDictionnaire().notifications.banqueDestIntrouvable };
+      }
 
       const lignesValides = items.filter((it) => it.sourceAccountId && it.amountCents > 0);
       if (lignesValides.length === 0) {
-        return { ok: false, error: 'Ajoutez au moins une ligne de remise avec un montant > 0.' };
+        return { ok: false, error: obtenirDictionnaire().notifications.ajouterLigneRemisePos };
       }
 
       const taux =
@@ -603,16 +619,19 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         }), true);
 
         etat.afficherNotification({
-          title: `Dépôt groupé ${ref} comptabilisé`,
-          description: `${lignesValides.length} remise(s) portée(s) au crédit du compte.`,
+          title: traduire('notifications.depotGroupeComptabilise', { ref }),
+          description: traduire('notifications.remisesPorteesCredit', {
+            count: lignesValides.length,
+          }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur comptable';
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurComptable;
         etat.afficherNotification({
-          title: 'Dépôt refusé',
+          title: notifDict.depotRefuse,
           description: msg,
           variant: 'erreur',
         });
@@ -652,7 +671,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         ),
       }));
       etat.afficherNotification({
-        title: `${nouvellesTxs.length} transactions importées dans le flux`,
+        title: traduire('notifications.txImporteesFlux', { count: nouvellesTxs.length }),
         variant: 'succes',
       });
     },
@@ -661,7 +680,9 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const banque = entreprise.bankAccounts.find((b) => b.id === cheque.bankAccountId);
-      if (!banque) return { ok: false, error: 'Compte bancaire introuvable.' };
+      if (!banque) {
+        return { ok: false, error: obtenirDictionnaire().notifications.compteBancaireIntrouvable };
+      }
       const compteBanqueGl =
         entreprise.accounts.find((a) => a.id === banque.glAccountId) || entreprise.accounts[0];
       const compteCible = cheque.vendorId
@@ -717,13 +738,17 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           ),
         }), true);
         etat.afficherNotification({
-          title: `Chèque N° ${cheque.checkNumber} émis et comptabilisé`,
+          title: traduire('notifications.chequeEmisComptabilise', { num: cheque.checkNumber }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
 
@@ -731,9 +756,13 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const tx = entreprise.bankTransactions.find((t) => t.id === txId);
-      if (!tx) return { ok: false, error: 'Opération bancaire introuvable.' };
+      if (!tx) {
+        return { ok: false, error: obtenirDictionnaire().notifications.operationBancaireIntrouvable };
+      }
       const compteBanque = entreprise.bankAccounts.find((b) => b.id === tx.bankAccountId);
-      if (!compteBanque) return { ok: false, error: 'Compte bancaire introuvable.' };
+      if (!compteBanque) {
+        return { ok: false, error: obtenirDictionnaire().notifications.compteBancaireIntrouvable };
+      }
       const taux = entreprise.exchangeRates.find((r) => r.currency === tx.currency)?.rateToBase || 1;
       try {
         const je = comptabiliserVentilationBancaire({
@@ -766,14 +795,19 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           ),
         }), true);
         etat.afficherNotification({
-          title: `Opération ventilée sur ${splits.length} comptes`,
+          title: traduire('notifications.operationVentilee', { count: splits.length }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Ventilation refusée', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.ventilationRefusee,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -801,7 +835,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         bankReconciliations: [rec, ...comp.bankReconciliations],
       }));
       etat.afficherNotification({
-        title: `Nouveau rapprochement ouvert au ${statementDate}`,
+        title: traduire('notifications.nouveauRapprochementOuvert', { date: statementDate }),
         variant: 'succes',
       });
     },
@@ -815,7 +849,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       );
       if (!acces.allowed) {
         etat.afficherNotification({
-          title: 'Multi-devises réservé à la Formule Pro PME',
+          title: obtenirDictionnaire().notifications.multiDevisesReservePro,
           description: acces.reason,
           variant: 'erreur',
         });
@@ -827,8 +861,13 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           r.currency === devise ? { ...r, rateToBase: tauxVersBase, updatedAt: '2026-11-22' } : r
         ),
       }));
+      const deviseBase = etat.obtenirEntrepriseActive().settings.primaryCurrency;
       etat.afficherNotification({
-        title: `Taux ${devise}/HTG mis à jour (${tauxVersBase})`,
+        title: traduire('notifications.tauxChangeMaj', {
+          devise,
+          base: deviseBase,
+          taux: tauxVersBase,
+        }),
         variant: 'succes',
       });
     },
@@ -842,7 +881,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Taxe « ${taxe.name} » enregistrée`,
+        title: traduire('notifications.taxeEnregistree', { nom: taxe.name }),
         variant: 'succes',
       });
     },
@@ -883,7 +922,10 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           ctx.creerAudit('création', 'Déclaration fiscale', libelle, libelle, `Net à payer : ${netAPayerCentimes} cts`)
         ),
       }));
-      etat.afficherNotification({ title: `Déclaration ${libelle} préparée`, variant: 'succes' });
+      etat.afficherNotification({
+        title: traduire('notifications.declarationPreparee', { libelle }),
+        variant: 'succes',
+      });
     },
 
     payerDeclarationTaxe: (declarationId, compteBancaireId, date) => {
@@ -891,12 +933,18 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
       const entreprise = etat.obtenirEntrepriseActive();
       const decl = entreprise.taxDeclarations.find((d) => d.id === declarationId);
       const banque = entreprise.bankAccounts.find((b) => b.id === compteBancaireId);
-      if (!decl || !banque) return { ok: false, error: 'Déclaration ou compte bancaire introuvable.' };
+      if (!decl || !banque) {
+        return { ok: false, error: obtenirDictionnaire().notifications.declOuBanqueIntrouvable };
+      }
 
       const compteTcaCol = entreprise.accounts.find((a) => a.code === '2410')!;
       const compteTcaDed = entreprise.accounts.find((a) => a.code === '1410')!;
       const compteRetenue = entreprise.accounts.find((a) => a.code === '2420')!;
       const compteBanqueGl = entreprise.accounts.find((a) => a.id === banque.glAccountId)!;
+
+      const deviseBase = entreprise.settings.primaryCurrency;
+      const libelleTaxe = entreprise.settings.indirectTaxLabel || 'Taxe';
+      const autoriteFiscale = entreprise.settings.taxAuthorityName || 'Administration fiscale';
 
       const lignes: LigneEcriture[] = [];
       if (decl.tcaCollectedCents > 0) {
@@ -905,10 +953,10 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           accountId: compteTcaCol.id,
           accountCode: compteTcaCol.code,
           accountName: compteTcaCol.name,
-          description: `Solde TCA collectée — ${decl.periodLabel}`,
+          description: `Solde ${libelleTaxe} collectée — ${decl.periodLabel}`,
           debitCents: decl.tcaCollectedCents,
           creditCents: 0,
-          currency: 'HTG',
+          currency: deviseBase,
         });
       }
       if (decl.withholdingCents > 0) {
@@ -920,7 +968,7 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           description: `Retenues reversées — ${decl.periodLabel}`,
           debitCents: decl.withholdingCents,
           creditCents: 0,
-          currency: 'HTG',
+          currency: deviseBase,
         });
       }
       if (decl.tcaDeductibleCents > 0) {
@@ -929,10 +977,10 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           accountId: compteTcaDed.id,
           accountCode: compteTcaDed.code,
           accountName: compteTcaDed.name,
-          description: `Imputation TCA déductible — ${decl.periodLabel}`,
+          description: `Imputation ${libelleTaxe} déductible — ${decl.periodLabel}`,
           debitCents: 0,
           creditCents: decl.tcaDeductibleCents,
-          currency: 'HTG',
+          currency: deviseBase,
         });
       }
       const sortieTresorerie = decl.tcaCollectedCents + decl.withholdingCents - decl.tcaDeductibleCents;
@@ -942,20 +990,21 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           accountId: compteBanqueGl.id,
           accountCode: compteBanqueGl.code,
           accountName: compteBanqueGl.name,
-          description: `Paiement DGI — ${decl.periodLabel}`,
+          description: `Paiement ${autoriteFiscale} — ${decl.periodLabel}`,
           debitCents: 0,
           creditCents: sortieTresorerie,
-          currency: 'HTG',
+          currency: deviseBase,
         });
       }
 
       try {
+        const prefixeRef = autoriteFiscale.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() || 'TAX';
         const je = construireEcritureValidee({
           entryNumber: `OD-TAX-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
           date,
           journal: 'OD',
-          reference: `DGI-${decl.periodLabel}`,
-          memo: `Règlement déclaration fiscale ${decl.periodLabel}`,
+          reference: `${prefixeRef}-${decl.periodLabel}`,
+          memo: `Règlement déclaration fiscale ${decl.periodLabel} (${autoriteFiscale})`,
           lines: lignes,
           sourceType: 'declaration_taxe',
           sourceId: decl.id,
@@ -976,13 +1025,19 @@ export function creerActionsBanqueEtTaxes(ctx: ContexteActionsMagasin): ActionsB
           ),
         }), true);
         etat.afficherNotification({
-          title: `Déclaration ${decl.periodLabel} payée et comptabilisée`,
+          title: traduire('notifications.declarationPayeeComptabilisee', {
+            libelle: decl.periodLabel,
+          }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Erreur' };
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : obtenirDictionnaire().notifications.erreurGenerique,
+        };
       }
     },
   };

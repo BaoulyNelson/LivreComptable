@@ -13,11 +13,13 @@ import {
 } from 'lucide-react';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
 import { serviceDonnees } from '../../services/serviceDonnees';
+import { utiliserTraduction } from '../../traductions';
 import { telechargerBlob } from '../../utilitaires/exportations';
 import { formaterDateFr } from '../../utilitaires/monnaie';
 import { AvatarUtilisateur, BoutonSecondaire } from '../interface/ComposantsCommuns';
 
 export function ModaleDeconnexion() {
+  const { dict } = utiliserTraduction();
   const {
     workspace,
     logoutModalOpen,
@@ -71,8 +73,8 @@ export function ModaleDeconnexion() {
     telechargerBlob(blob, `clairlivre_sauvegarde_${new Date().toISOString().slice(0, 10)}.json`);
     marquerSauvegardeTelechargee();
     afficherNotification({
-      title: 'Sauvegarde JSON exportée',
-      description: 'Copie contrôlée par empreinte SHA-256 enregistrée sur votre appareil.',
+      title: dict.deconnexion.toastTitre,
+      description: dict.deconnexion.toastDesc,
       variant: 'succes',
     });
   };
@@ -110,10 +112,10 @@ export function ModaleDeconnexion() {
                 id="titre-modale-deconnexion"
                 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100"
               >
-                Confirmer la déconnexion
+                {dict.deconnexion.titre}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Vous allez fermer votre session active et revenir à la page d'accueil publique.
+                {dict.deconnexion.sousTitre}
               </p>
             </div>
           </div>
@@ -122,7 +124,7 @@ export function ModaleDeconnexion() {
             type="button"
             onClick={() => definirModaleDeconnexionOuverte(false)}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Fermer"
+            aria-label={dict.actions.fermer}
           >
             <X className="w-4 h-4" />
           </button>
@@ -143,17 +145,17 @@ export function ModaleDeconnexion() {
                   {nomAffiche}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {roleAffiche}
+                  {(dict.roles as Record<string, string>)[roleAffiche] || roleAffiche}
                   {emailAffiche ? ` · ${emailAffiche}` : ''}
                 </div>
               </div>
             </div>
             <div className="text-right shrink-0">
               <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                {estSuperuserSansDossier ? 'Espace actif' : 'Entreprise active'}
+                {estSuperuserSansDossier ? dict.deconnexion.espaceActif : dict.deconnexion.entrepriseActive}
               </div>
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 max-w-[160px] truncate">
-                {estSuperuserSansDossier ? 'Console plateforme' : entreprise.settings.name}
+                {estSuperuserSansDossier ? dict.deconnexion.consolePlateforme : entreprise.settings.name}
               </div>
             </div>
           </div>
@@ -165,8 +167,8 @@ export function ModaleDeconnexion() {
               <div>
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                   {estSuperuserSansDossier
-                    ? 'Console plateforme persistée côté serveur (API)'
-                    : 'Données comptables persistées côté serveur (API)'}
+                    ? dict.deconnexion.plateformePersistee
+                    : dict.deconnexion.donneesPersistees}
                 </span>
                 <p className="mt-0.5 text-slate-500 dark:text-slate-400">
                   {estSuperuserSansDossier ? (
@@ -174,12 +176,12 @@ export function ModaleDeconnexion() {
                       <span className="font-mono tabular-nums">
                         {Object.keys(workspace.companies || {}).length}
                       </span>{' '}
-                      entreprise(s) enregistrée(s) restent supervisées sur le serveur API.
+                      {dict.deconnexion.entreprisesSupervisees}
                     </>
                   ) : (
                     <>
                       <span className="font-mono tabular-nums">{entreprise.journalEntries.length}</span>{' '}
-                      écriture(s) scellée(s) par chaîne SHA-256 restent enregistrées sur le serveur API.
+                      {dict.deconnexion.ecrituresScellees}
                     </>
                   )}
                 </p>
@@ -188,9 +190,9 @@ export function ModaleDeconnexion() {
 
             <div className="flex items-center justify-between gap-3 pt-1">
               <div className="text-slate-500 dark:text-slate-400">
-                Dernière sauvegarde JSON :{' '}
+                {dict.deconnexion.derniereSauvegarde}{' '}
                 <span className="font-mono tabular-nums font-medium text-slate-800 dark:text-slate-200">
-                  {workspace.lastBackupAt ? formaterDateFr(workspace.lastBackupAt) : 'Jamais exportée'}
+                  {workspace.lastBackupAt ? formaterDateFr(workspace.lastBackupAt) : dict.deconnexion.jamaisExportee}
                 </span>
               </div>
               <button
@@ -198,7 +200,7 @@ export function ModaleDeconnexion() {
                 onClick={exporterCopieSecurite}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" /> Exporter JSON
+                <Download className="w-3.5 h-3.5" /> {dict.deconnexion.exporterJson}
               </button>
             </div>
 
@@ -207,7 +209,7 @@ export function ModaleDeconnexion() {
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
                   <strong className="font-mono tabular-nums">{txBancairesEnAttente}</strong>{' '}
-                  transaction(s) bancaire(s) restent à catégoriser lors de votre prochaine connexion.
+                  {dict.deconnexion.txRestantes}
                 </span>
               </div>
             )}
@@ -225,12 +227,12 @@ export function ModaleDeconnexion() {
             className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <UserCheck className="w-3.5 h-3.5" />{' '}
-            {estSuperuserSansDossier ? 'Mon profil & photo' : "Changer d'utilisateur"}
+            {estSuperuserSansDossier ? dict.deconnexion.monProfilPhoto : dict.deconnexion.changerUtilisateur}
           </button>
 
           <div className="flex items-center justify-end gap-2">
             <BoutonSecondaire onClick={() => definirModaleDeconnexionOuverte(false)}>
-              Rester connecté
+              {dict.deconnexion.resterConnecte}
             </BoutonSecondaire>
             <button
               type="button"
@@ -239,7 +241,7 @@ export function ModaleDeconnexion() {
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
-              {deconnexionEnCours ? 'Fermeture…' : 'Se déconnecter'}
+              {deconnexionEnCours ? dict.deconnexion.fermeture : dict.deconnexion.seDeconnecter}
             </button>
           </div>
         </div>

@@ -40,7 +40,9 @@ import type {
   Etablissement,
   RegleAutomatisation,
 } from '../types/comptabilite';
-import { formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { obtenirDecimalesDevise } from '../configuration/devises';
+import { utiliserTraduction } from '../traductions';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, formaterMontantCompact, versCentimes } from '../utilitaires/monnaie';
 
 export function PageAutomatisation() {
   const {
@@ -61,21 +63,27 @@ export function PageAutomatisation() {
     enregistrerCentreCout,
   } = utiliserMagasinApplication();
 
+  const { dict, t } = utiliserTraduction();
+  const aut = dict.automatisationPage;
+
   const company = obtenirEntrepriseActive();
+  const baseCurrency = company.settings.primaryCurrency || 'USD';
+  const stepDevise = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : obtenirDecimalesDevise(baseCurrency) === 3 ? '0.001' : '0.01';
+  const todayIso = dateDuJourDansFuseau(company.settings.timezone);
   const tab = activeSubTab || 'workflows';
 
   // Formulaire nouvelle règle Workflow
   const [wfName, setWfName] = useState('');
   const [wfTrigger, setWfTrigger] = useState<RegleAutomatisation['trigger']>('facture_retard_jours');
   const [wfThreshold, setWfThreshold] = useState('15');
-  const [wfActionLabel, setWfActionLabel] = useState('Notifier responsable recouvrement');
+  const [wfActionLabel, setWfActionLabel] = useState(aut.defaultActionLabel);
 
   // Formulaire nouvel échéancier PCA / CCA
   const [defKind, setDefKind] = useState<CalendrierEtalement['kind']>('produit_constate_avance');
   const [defLabel, setDefLabel] = useState('');
   const [defAmount, setDefAmount] = useState('120000');
   const [defMonths, setDefMonths] = useState('6');
-  const [defStart, setDefStart] = useState('2026-11-01');
+  const [defStart, setDefStart] = useState(`${todayIso.slice(0, 7)}-01`);
   const [expandedSchedId, setExpandedSchedId] = useState<string | null>(
     company.deferredSchedules?.[0]?.id || null
   );
@@ -89,16 +97,16 @@ export function PageAutomatisation() {
   // Formulaires Succursale & Classe
   const [locCode, setLocCode] = useState('');
   const [locName, setLocName] = useState('');
-  const [locCity] = useState('Port-au-Prince');
+  const [locCity, setLocCity] = useState(company.settings.city || '');
   const [ccCode, setCcCode] = useState('');
   const [ccName, setCcName] = useState('');
   const [ccType, setCcType] = useState<CentreCout['type']>('departement');
 
-  const alerts = useMemo(() => evaluerReglesAutomatisation(company, '2026-11-22'), [company]);
+  const alerts = useMemo(() => evaluerReglesAutomatisation(company, todayIso), [company, todayIso]);
 
   const recurringList = company.recurringTemplates || [];
   const activeRecurring = recurringList.filter((r) => r.status === 'actif');
-  const dueRecurring = activeRecurring.filter((r) => r.nextRunDate <= '2026-11-22');
+  const dueRecurring = activeRecurring.filter((r) => r.nextRunDate <= todayIso);
 
   const deferredList = company.deferredSchedules || [];
   const unpostedDeferredCents = deferredList.reduce(
@@ -109,7 +117,7 @@ export function PageAutomatisation() {
 
   const handleTriggerJump = (trigger: RegleAutomatisation['trigger']) => {
     if (trigger === 'echeance_recurrente') {
-      executerTousModelesRecurrentsEchus('2026-11-22');
+      executerTousModelesRecurrentsEchus(todayIso);
     } else if (trigger === 'facture_retard_jours') {
       definirRoute('ventes', 'factures');
     } else if (trigger === 'depense_seuil_approbation') {
@@ -129,7 +137,7 @@ export function PageAutomatisation() {
       name: wfName.trim(),
       trigger: wfTrigger,
       thresholdValue: parseInt(wfThreshold, 10) || 1,
-      actionLabel: wfActionLabel.trim() || 'Alerte tableau de bord',
+      actionLabel: wfActionLabel.trim() || aut.fallbackActionLabel,
       notifyEmail: company.settings.email,
       isActive: true,
     });
@@ -138,7 +146,7 @@ export function PageAutomatisation() {
 
   const handleAddDeferred = (e: React.FormEvent) => {
     e.preventDefault();
-    const totalCents = versCentimes(parseFloat(defAmount) || 0);
+    const totalCents = versCentimes(parseFloat(defAmount) || 0, baseCurrency);
     if (!defLabel.trim() || totalCents <= 0) return;
 
     const pcaAcc = company.accounts.find((a) => a.code === '4870') || company.accounts[0];
@@ -147,7 +155,7 @@ export function PageAutomatisation() {
     const expAcc = company.accounts.find((a) => a.code === '6170') || company.accounts[0];
 
     const sched = construireCalendrierEtalement({
-      code: `${defKind === 'produit_constate_avance' ? 'PCA' : 'CCA'}-2026-${String(deferredList.length + 1).padStart(3, '0')}`,
+      code: `${defKind === 'produit_constate_avance' ? 'PCA' : 'CCA'}-${todayIso.slice(0, 4)}-${String(deferredList.length + 1).padStart(3, '0')}`,
       kind: defKind,
       label: defLabel.trim(),
       totalAmountCents: totalCents,
@@ -195,12 +203,13 @@ export function PageAutomatisation() {
       id: identifiantSuivantMoteur('loc'),
       code: locCode.trim().toUpperCase(),
       name: locName.trim(),
-      city: locCity.trim() || 'Port-au-Prince',
+      city: locCity.trim() || company.settings.city || company.settings.country || '',
       isActive: true,
     };
     enregistrerSuccursale(loc);
     setLocCode('');
     setLocName('');
+    setLocCity(company.settings.city || '');
   };
 
   const handleAddCostCenter = (e: React.FormEvent) => {
@@ -217,26 +226,20 @@ export function PageAutomatisation() {
     setCcName('');
   };
 
-  const triggerLabels: Record<RegleAutomatisation['trigger'], string> = {
-    facture_retard_jours: 'Facture en retard ≥ N jours',
-    depense_seuil_approbation: 'Dépense à approuver ≥ N cts',
-    stock_sous_seuil: 'Stock sous seuil d’alerte',
-    echeance_recurrente: 'Modèle récurrent à échéance',
-    ecart_rapprochement: 'Rapprochement bancaire ouvert',
-  };
+  const triggerLabels: Record<RegleAutomatisation['trigger'], string> = aut.triggers;
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Automatisation, récurrence & outils avancés"
-        subtitle="Workflows Si/Alors, modèles récurrents, étalements comptables (PCA/CCA), champs personnalisés et multi-sites"
+        title={aut.titre}
+        subtitle={aut.sousTitre}
         actions={
           <>
             <BoutonSecondaire onClick={() => definirModaleRapide('batch_entry')}>
-              <Layers className="w-4 h-4" /> Saisie par lots
+              <Layers className="w-4 h-4" /> {aut.saisieLots}
             </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
-              <Plus className="w-4 h-4" /> Modèle récurrent
+              <Plus className="w-4 h-4" /> {aut.modeleRecurrentBtn}
             </BoutonPrincipal>
           </>
         }
@@ -244,25 +247,33 @@ export function PageAutomatisation() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <CarteStatistique
-          label="Alertes workflows actives"
+          label={aut.kpiAlertesLabel}
           value={String(alerts.length)}
           tone={alerts.length > 0 ? 'warning' : 'positive'}
-          meta={`${alerts.reduce((s, a) => s + a.matchedCount, 0)} élément(s) détecté(s)`}
+          meta={t('automatisationPage.kpiAlertesMeta', {
+            count: alerts.reduce((s, a) => s + a.matchedCount, 0),
+          })}
         />
         <CarteStatistique
-          label="Modèles récurrents actifs"
+          label={aut.kpiRecurrentsLabel}
           value={String(activeRecurring.length)}
-          meta={`${dueRecurring.length} échéance(s) prête(s) à générer`}
+          meta={t('automatisationPage.kpiRecurrentsMeta', { count: dueRecurring.length })}
         />
         <CarteStatistique
-          label="Reste à étaler (PCA / CCA)"
-          value={formaterMontant(unpostedDeferredCents, 'HTG')}
-          meta={`${deferredList.filter((d) => d.status === 'en_cours').length} échéancier(s) en cours`}
+          label={aut.kpiResteEtalerLabel}
+          value={formaterMontantCompact(unpostedDeferredCents, baseCurrency)}
+          valueTitle={formaterMontant(unpostedDeferredCents, baseCurrency)}
+          meta={t('automatisationPage.kpiResteEtalerMeta', {
+            count: deferredList.filter((d) => d.status === 'en_cours').length,
+          })}
         />
         <CarteStatistique
-          label="Structure & champs actifs"
-          value={`${(company.locations || []).length} succursales`}
-          meta={`${company.costCenters.length} classes · ${(company.customFieldDefs || []).length} champs`}
+          label={aut.kpiStructureLabel}
+          value={t('automatisationPage.kpiStructureVal', { count: (company.locations || []).length })}
+          meta={t('automatisationPage.kpiStructureMeta', {
+            cc: company.costCenters.length,
+            cf: (company.customFieldDefs || []).length,
+          })}
         />
       </div>
 
@@ -270,11 +281,11 @@ export function PageAutomatisation() {
         activeTab={tab}
         onChange={(id) => definirSousOnglet(id)}
         tabs={[
-          { id: 'workflows', label: 'Workflows Si / Alors', count: alerts.length },
-          { id: 'recurrence', label: 'Transactions récurrentes', count: recurringList.length },
-          { id: 'etalement', label: 'Étalement PCA / CCA', count: deferredList.length },
-          { id: 'champs', label: 'Champs personnalisés', count: (company.customFieldDefs || []).length },
-          { id: 'structure', label: 'Succursales & classes', count: (company.locations || []).length + company.costCenters.length },
+          { id: 'workflows', label: aut.tabWorkflows, count: alerts.length },
+          { id: 'recurrence', label: aut.tabRecurrence, count: recurringList.length },
+          { id: 'etalement', label: aut.tabEtalement, count: deferredList.length },
+          { id: 'champs', label: aut.tabChamps, count: (company.customFieldDefs || []).length },
+          { id: 'structure', label: aut.tabStructure, count: (company.locations || []).length + company.costCenters.length },
         ]}
       />
 
@@ -282,12 +293,12 @@ export function PageAutomatisation() {
       {tab === 'workflows' && (
         <div className="space-y-4">
           <Carte
-            title="Détections en direct sur les écritures & documents"
-            subtitle="Évaluation instantanée des règles actives au 22/11/2026"
+            title={aut.detectionsTitre}
+            subtitle={t('automatisationPage.detectionsSousTitre', { date: formaterDateFr(todayIso) })}
           >
             {alerts.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500">
-                Aucune règle déclenchée pour le moment : tous vos indicateurs sont conformes.
+                {aut.aucuneRegleDeclenchee}
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -298,7 +309,7 @@ export function PageAutomatisation() {
                         <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                         <span>{al.ruleName}</span>
                         <span className="font-mono text-amber-700 dark:text-amber-400">
-                          · {al.matchedCount} élément(s)
+                          {t('automatisationPage.elementsCount', { count: al.matchedCount })}
                         </span>
                       </div>
                       <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -310,7 +321,7 @@ export function PageAutomatisation() {
                       </div>
                     </div>
                     <BoutonSecondaire onClick={() => handleTriggerJump(al.trigger)}>
-                      {al.trigger === 'echeance_recurrente' ? 'Exécuter maintenant' : 'Traiter'}
+                      {al.trigger === 'echeance_recurrente' ? aut.executerMaintenant : aut.traiter}
                       <ArrowRight className="w-3.5 h-3.5" />
                     </BoutonSecondaire>
                   </div>
@@ -320,20 +331,20 @@ export function PageAutomatisation() {
           </Carte>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <Carte className="lg:col-span-4" title="Nouvelle règle Si / Alors">
+            <Carte className="lg:col-span-4" title={aut.nouvelleRegleTitre}>
               <form onSubmit={handleAddWorkflow} className="space-y-3 text-xs">
                 <div>
-                  <label className="block font-semibold mb-1">Nom de la règle *</label>
+                  <label className="block font-semibold mb-1">{aut.nomRegleLabel}</label>
                   <input
                     required
                     value={wfName}
                     onChange={(e) => setWfName(e.target.value)}
-                    placeholder="Ex : Relance facture > 30 j"
+                    placeholder={aut.nomReglePlaceholder}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Condition (Si…)</label>
+                  <label className="block font-semibold mb-1">{aut.conditionSiLabel}</label>
                   <select
                     value={wfTrigger}
                     onChange={(e) => setWfTrigger(e.target.value as RegleAutomatisation['trigger'])}
@@ -347,7 +358,7 @@ export function PageAutomatisation() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Seuil numérique (jours ou centimes)</label>
+                  <label className="block font-semibold mb-1">{aut.seuilNumeriqueLabel}</label>
                   <input
                     type="number"
                     value={wfThreshold}
@@ -356,7 +367,7 @@ export function PageAutomatisation() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Action (Alors…)</label>
+                  <label className="block font-semibold mb-1">{aut.actionAlorsLabel}</label>
                   <input
                     value={wfActionLabel}
                     onChange={(e) => setWfActionLabel(e.target.value)}
@@ -364,7 +375,7 @@ export function PageAutomatisation() {
                   />
                 </div>
                 <BoutonPrincipal type="submit" className="w-full">
-                  <Zap className="w-3.5 h-3.5" /> Activer la règle
+                  <Zap className="w-3.5 h-3.5" /> {aut.activerRegleBtn}
                 </BoutonPrincipal>
               </form>
             </Carte>
@@ -375,7 +386,7 @@ export function PageAutomatisation() {
                 columns={[
                   {
                     key: 'name',
-                    header: 'Règle',
+                    header: aut.colRegle,
                     render: (r) => (
                       <div>
                         <div className="text-xs font-semibold">{r.name}</div>
@@ -385,7 +396,7 @@ export function PageAutomatisation() {
                   },
                   {
                     key: 'trig',
-                    header: 'Déclencheur',
+                    header: aut.colDeclencheur,
                     render: (r) => (
                       <span className="text-xs text-slate-600 dark:text-slate-300">
                         {triggerLabels[r.trigger]} ({r.thresholdValue})
@@ -394,16 +405,16 @@ export function PageAutomatisation() {
                   },
                   {
                     key: 'st',
-                    header: 'Statut',
+                    header: aut.colStatut,
                     render: (r) => <BadgeStatut status={r.isActive ? 'actif' : 'brouillon'} />,
                   },
                   {
                     key: 'act',
-                    header: 'Contrôle',
+                    header: aut.colControle,
                     align: 'right',
                     render: (r) => (
                       <BoutonSecondaire onClick={() => basculerRegleAutomatisation(r.id)}>
-                        {r.isActive ? 'Suspendre' : 'Activer'}
+                        {r.isActive ? aut.suspendre : aut.activer}
                       </BoutonSecondaire>
                     ),
                   },
@@ -419,54 +430,58 @@ export function PageAutomatisation() {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500">
-              Générez vos factures d’abonnement, loyers et charges périodiques en comptabilité équilibrée.
+              {aut.recurrenceIntro}
             </div>
             <div className="flex items-center gap-2">
-              <BoutonSecondaire onClick={() => executerTousModelesRecurrentsEchus('2026-11-22')}>
-                <Sparkles className="w-3.5 h-3.5" /> Exécuter les échéances dues ({dueRecurring.length})
+              <BoutonSecondaire onClick={() => executerTousModelesRecurrentsEchus(todayIso)}>
+                <Sparkles className="w-3.5 h-3.5" /> {t('automatisationPage.executerEcheancesDues', { count: dueRecurring.length })}
               </BoutonSecondaire>
               <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
-                <Plus className="w-3.5 h-3.5" /> Nouveau modèle
+                <Plus className="w-3.5 h-3.5" /> {aut.nouveauModele}
               </BoutonPrincipal>
             </div>
           </div>
 
           <TableauDonnees
             data={recurringList}
-            searchPlaceholder="Rechercher un modèle ou tiers…"
+            searchPlaceholder={aut.rechercherModelePlaceholder}
             searchFilter={(r, q) =>
               r.name.toLowerCase().includes(q) || (r.contactName || '').toLowerCase().includes(q)
             }
             columns={[
               {
                 key: 'name',
-                header: 'Modèle & tiers',
+                header: aut.colModeleTiers,
                 render: (r) => (
                   <div>
                     <div className="text-xs font-semibold">{r.name}</div>
                     <div className="text-[11px] text-slate-400">
-                      {r.docCategory.replace('_', ' ')} · {r.contactName || 'Écriture interne'}
+                      {(aut.docCategories as Record<string, string>)[r.docCategory] || r.docCategory.replace('_', ' ')} · {r.contactName || aut.ecritureInterne}
                     </div>
                   </div>
                 ),
               },
               {
                 key: 'freq',
-                header: 'Fréquence',
-                render: (r) => <span className="text-xs capitalize">{r.frequency}</span>,
+                header: aut.colFrequence,
+                render: (r) => (
+                  <span className="text-xs">
+                    {(aut.frequencies as Record<string, string>)[r.frequency] || r.frequency}
+                  </span>
+                ),
               },
               {
                 key: 'next',
-                header: 'Prochaine date',
+                header: aut.colProchaineDate,
                 render: (r) => (
-                  <span className={`font-mono text-xs ${r.nextRunDate <= '2026-11-22' && r.status === 'actif' ? 'text-amber-600 font-bold' : ''}`}>
+                  <span className={`font-mono text-xs ${r.nextRunDate <= todayIso && r.status === 'actif' ? 'text-amber-600 font-bold' : ''}`}>
                     {formaterDateFr(r.nextRunDate)}
                   </span>
                 ),
               },
               {
                 key: 'amt',
-                header: 'Montant',
+                header: aut.colMontant,
                 align: 'right',
                 render: (r) => {
                   const tot =
@@ -478,26 +493,26 @@ export function PageAutomatisation() {
               },
               {
                 key: 'occ',
-                header: 'Exéc.',
+                header: aut.colExec,
                 align: 'right',
                 render: (r) => <span className="font-mono text-xs">{r.occurrencesGenerated}</span>,
               },
               {
                 key: 'st',
-                header: 'Statut',
+                header: aut.colStatut,
                 render: (r) => <BadgeStatut status={r.status === 'en_pause' ? 'brouillon' : r.status} />,
               },
               {
                 key: 'act',
-                header: 'Actions',
+                header: aut.colActions,
                 align: 'right',
                 render: (r) => (
                   <div className="flex items-center justify-end gap-1.5">
-                    <BoutonPrincipal onClick={() => executerModeleRecurrentMaintenant(r.id, '2026-11-22')}>
-                      <Play className="w-3 h-3" /> Générer
+                    <BoutonPrincipal onClick={() => executerModeleRecurrentMaintenant(r.id, todayIso)}>
+                      <Play className="w-3 h-3" /> {aut.genererBtn}
                     </BoutonPrincipal>
                     <BoutonSecondaire onClick={() => basculerStatutModeleRecurrent(r.id)}>
-                      <Pause className="w-3 h-3" /> {r.status === 'actif' ? 'Pause' : 'Activer'}
+                      <Pause className="w-3 h-3" /> {r.status === 'actif' ? aut.pauseBtn : aut.activer}
                     </BoutonSecondaire>
                   </div>
                 ),
@@ -510,35 +525,37 @@ export function PageAutomatisation() {
       {/* ONGLET 3 : ÉTALEMENT PCA / CCA */}
       {tab === 'etalement' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Carte className="lg:col-span-4" title="Nouvel échéancier d’étalement">
+          <Carte className="lg:col-span-4" title={aut.nouvelEcheancierTitre}>
             <form onSubmit={handleAddDeferred} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold mb-1">Type d’étalement</label>
+                <label className="block font-semibold mb-1">{aut.typeEtalementLabel}</label>
                 <select
                   value={defKind}
                   onChange={(e) => setDefKind(e.target.value as CalendrierEtalement['kind'])}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
-                  <option value="produit_constate_avance">Produit constaté d’avance (4870 → 41xx)</option>
-                  <option value="charge_constatee_avance">Charge constatée d’avance (4860 → 61xx)</option>
+                  <option value="produit_constate_avance">{aut.pcaOption}</option>
+                  <option value="charge_constatee_avance">{aut.ccaOption}</option>
                 </select>
               </div>
               <div>
-                <label className="block font-semibold mb-1">Libellé du contrat / police *</label>
+                <label className="block font-semibold mb-1">{aut.libelleContratLabel}</label>
                 <input
                   required
                   value={defLabel}
                   onChange={(e) => setDefLabel(e.target.value)}
-                  placeholder="Ex : Contrat annuel maintenance"
+                  placeholder={aut.libelleContratPlaceholder}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-semibold mb-1">Montant total (HTG)</label>
+                  <label className="block font-semibold mb-1">
+                    {t('automatisationPage.montantTotalLabel', { dev: baseCurrency })}
+                  </label>
                   <input
                     type="number"
-                    step="0.01"
+                    step={stepDevise}
                     required
                     value={defAmount}
                     onChange={(e) => setDefAmount(e.target.value)}
@@ -546,7 +563,7 @@ export function PageAutomatisation() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Durée (mois)</label>
+                  <label className="block font-semibold mb-1">{aut.dureeMoisLabel}</label>
                   <input
                     type="number"
                     min="2"
@@ -558,7 +575,7 @@ export function PageAutomatisation() {
                 </div>
               </div>
               <div>
-                <label className="block font-semibold mb-1">Date 1re échéance</label>
+                <label className="block font-semibold mb-1">{aut.date1reEcheanceLabel}</label>
                 <input
                   type="date"
                   value={defStart}
@@ -567,7 +584,7 @@ export function PageAutomatisation() {
                 />
               </div>
               <BoutonPrincipal type="submit" className="w-full">
-                <CalendarClock className="w-3.5 h-3.5" /> Créer l’échéancier
+                <CalendarClock className="w-3.5 h-3.5" /> {aut.creerEcheancierBtn}
               </BoutonPrincipal>
             </form>
           </Carte>
@@ -576,7 +593,7 @@ export function PageAutomatisation() {
             {deferredList.length === 0 ? (
               <Carte>
                 <div className="py-10 text-center text-xs text-slate-500">
-                  Aucun échéancier d’étalement enregistré.
+                  {aut.aucunEcheancier}
                 </div>
               </Carte>
             ) : (
@@ -587,14 +604,19 @@ export function PageAutomatisation() {
                   <Carte
                     key={sched.id}
                     title={`${sched.code} — ${sched.label}`}
-                    subtitle={`${sched.kind === 'produit_constate_avance' ? 'PCA (4870)' : 'CCA (4860)'} · ${postedCount}/${sched.monthsCount} tranches comptabilisées · Total ${formaterMontant(sched.totalAmountCents, 'HTG')}`}
+                    subtitle={t('automatisationPage.echeancierSousTitre', {
+                      type: sched.kind === 'produit_constate_avance' ? aut.pcaBadge : aut.ccaBadge,
+                      posted: postedCount,
+                      total: sched.monthsCount,
+                      montant: formaterMontant(sched.totalAmountCents, baseCurrency),
+                    })}
                     action={
                       <div className="flex items-center gap-2">
                         <BadgeStatut status={sched.status} />
                         <BoutonSecondaire
                           onClick={() => setExpandedSchedId(isOpen ? null : sched.id)}
                         >
-                          {isOpen ? 'Masquer' : 'Échéances'}
+                          {isOpen ? aut.masquer : aut.echeancesBtn}
                         </BoutonSecondaire>
                       </div>
                     }
@@ -604,10 +626,10 @@ export function PageAutomatisation() {
                         <table className="w-full text-xs">
                           <thead>
                             <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                              <th className="py-1.5 text-left">Tranche</th>
-                              <th className="py-1.5 text-left">Date</th>
-                              <th className="py-1.5 text-right">Montant</th>
-                              <th className="py-1.5 text-right">Comptabilisation</th>
+                              <th className="py-1.5 text-left">{aut.colTranche}</th>
+                              <th className="py-1.5 text-left">{aut.colDate}</th>
+                              <th className="py-1.5 text-right">{aut.colMontant}</th>
+                              <th className="py-1.5 text-right">{aut.colComptabilisation}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -616,18 +638,18 @@ export function PageAutomatisation() {
                                 <td className="py-2 font-mono">#{inst.index}/{sched.monthsCount}</td>
                                 <td className="py-2 font-mono">{formaterDateFr(inst.dueDate)}</td>
                                 <td className="py-2 text-right font-mono tabular-nums font-semibold">
-                                  {formaterMontant(inst.amountCents, 'HTG')}
+                                  {formaterMontant(inst.amountCents, baseCurrency)}
                                 </td>
                                 <td className="py-2 text-right">
                                   {inst.posted ? (
                                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                      Comptabilisée
+                                      {aut.comptabilisee}
                                     </span>
                                   ) : (
                                     <BoutonPrincipal
                                       onClick={() => comptabiliserTrancheEtalement(sched.id, inst.index)}
                                     >
-                                      Comptabiliser
+                                      {aut.comptabiliserBtn}
                                     </BoutonPrincipal>
                                   )}
                                 </td>
@@ -648,59 +670,59 @@ export function PageAutomatisation() {
       {/* ONGLET 4 : CHAMPS PERSONNALISÉS */}
       {tab === 'champs' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <Carte className="lg:col-span-4" title="Ajouter un champ personnalisé">
+          <Carte className="lg:col-span-4" title={aut.ajouterChampTitre}>
             <form onSubmit={handleAddCustomField} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold mb-1">Libellé du champ *</label>
+                <label className="block font-semibold mb-1">{aut.libelleChampLabel}</label>
                 <input
                   required
                   value={cfLabel}
                   onChange={(e) => setCfLabel(e.target.value)}
-                  placeholder="Ex : N° Bon de livraison"
+                  placeholder={aut.libelleChampPlaceholder}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-semibold mb-1">Portée</label>
+                  <label className="block font-semibold mb-1">{aut.porteeLabel}</label>
                   <select
                     value={cfScope}
                     onChange={(e) => setCfScope(e.target.value as DefinitionChampPersonnalise['entityScope'])}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
-                    <option value="facture">Factures / Ventes</option>
-                    <option value="depense">Dépenses / Achats</option>
-                    <option value="tiers">Tiers</option>
-                    <option value="tous">Tous documents</option>
+                    <option value="facture">{aut.scopes.facture}</option>
+                    <option value="depense">{aut.scopes.depense}</option>
+                    <option value="tiers">{aut.scopes.tiers}</option>
+                    <option value="tous">{aut.scopes.tous}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Type</label>
+                  <label className="block font-semibold mb-1">{aut.typeLabel}</label>
                   <select
                     value={cfType}
                     onChange={(e) => setCfType(e.target.value as DefinitionChampPersonnalise['fieldType'])}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
-                    <option value="texte">Texte libre</option>
-                    <option value="nombre">Nombre</option>
-                    <option value="date">Date</option>
-                    <option value="liste">Liste déroulante</option>
+                    <option value="texte">{aut.fieldTypes.texte}</option>
+                    <option value="nombre">{aut.fieldTypes.nombre}</option>
+                    <option value="date">{aut.fieldTypes.date}</option>
+                    <option value="liste">{aut.fieldTypes.liste}</option>
                   </select>
                 </div>
               </div>
               {cfType === 'liste' && (
                 <div>
-                  <label className="block font-semibold mb-1">Choix (séparés par virgule)</label>
+                  <label className="block font-semibold mb-1">{aut.choixListeLabel}</label>
                   <input
                     value={cfOptions}
                     onChange={(e) => setCfOptions(e.target.value)}
-                    placeholder="Ex : Urgent, Normal, VIP"
+                    placeholder={aut.choixListePlaceholder}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
               )}
               <BoutonPrincipal type="submit" className="w-full">
-                <Tag className="w-3.5 h-3.5" /> Créer le champ
+                <Tag className="w-3.5 h-3.5" /> {aut.creerChampBtn}
               </BoutonPrincipal>
             </form>
           </Carte>
@@ -709,11 +731,27 @@ export function PageAutomatisation() {
             <TableauDonnees
               data={company.customFieldDefs || []}
               columns={[
-                { key: 'lbl', header: 'Libellé', render: (c) => <span className="text-xs font-semibold">{c.label}</span> },
-                { key: 'key', header: 'Clé technique', render: (c) => <span className="font-mono text-xs text-slate-500">{c.key}</span> },
-                { key: 'scope', header: 'Portée', render: (c) => <span className="text-xs capitalize">{c.entityScope}</span> },
-                { key: 'type', header: 'Type', render: (c) => <span className="text-xs capitalize">{c.fieldType}</span> },
-                { key: 'st', header: 'Statut', render: (c) => <BadgeStatut status={c.isActive ? 'actif' : 'brouillon'} /> },
+                { key: 'lbl', header: aut.colLibelle, render: (c) => <span className="text-xs font-semibold">{c.label}</span> },
+                { key: 'key', header: aut.colCleTechnique, render: (c) => <span className="font-mono text-xs text-slate-500">{c.key}</span> },
+                {
+                  key: 'scope',
+                  header: aut.colPortee,
+                  render: (c) => (
+                    <span className="text-xs">
+                      {(aut.scopes as Record<string, string>)[c.entityScope] || c.entityScope}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'type',
+                  header: aut.colType,
+                  render: (c) => (
+                    <span className="text-xs">
+                      {(aut.fieldTypes as Record<string, string>)[c.fieldType] || c.fieldType}
+                    </span>
+                  ),
+                },
+                { key: 'st', header: aut.colStatut, render: (c) => <BadgeStatut status={c.isActive ? 'actif' : 'brouillon'} /> },
               ]}
             />
           </div>
@@ -723,24 +761,24 @@ export function PageAutomatisation() {
       {/* ONGLET 5 : SUCCURSALES & CLASSES */}
       {tab === 'structure' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <Carte title="Succursales / Établissements" subtitle="Ventilez vos ventes, achats et comptes de résultat par site">
+          <Carte title={aut.succursalesTitre} subtitle={aut.succursalesSousTitre}>
             <form onSubmit={handleAddLocation} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
               <input
                 required
                 value={locCode}
                 onChange={(e) => setLocCode(e.target.value)}
-                placeholder="Code (CAP)"
+                placeholder={aut.codeSuccPlaceholder}
                 className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
                 required
                 value={locName}
                 onChange={(e) => setLocName(e.target.value)}
-                placeholder="Nom succursale *"
+                placeholder={aut.nomSuccPlaceholder}
                 className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <BoutonPrincipal type="submit">
-                <Building2 className="w-3.5 h-3.5" /> Ajouter
+                <Building2 className="w-3.5 h-3.5" /> {aut.ajouterBtn}
               </BoutonPrincipal>
             </form>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -757,20 +795,20 @@ export function PageAutomatisation() {
             </div>
           </Carte>
 
-          <Carte title="Classes & centres analytiques" subtitle="Suivi analytique transversal par département, boutique ou projet">
+          <Carte title={aut.classesTitre} subtitle={aut.classesSousTitre}>
             <form onSubmit={handleAddCostCenter} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
               <input
                 required
                 value={ccCode}
                 onChange={(e) => setCcCode(e.target.value)}
-                placeholder="Code (CC-04)"
+                placeholder={aut.codeCcPlaceholder}
                 className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <input
                 required
                 value={ccName}
                 onChange={(e) => setCcName(e.target.value)}
-                placeholder="Libellé classe *"
+                placeholder={aut.nomCcPlaceholder}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <select
@@ -778,11 +816,11 @@ export function PageAutomatisation() {
                 onChange={(e) => setCcType(e.target.value as CentreCout['type'])}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="departement">Département</option>
-                <option value="boutique">Boutique</option>
-                <option value="projet">Projet</option>
+                <option value="departement">{aut.ccTypes.departement}</option>
+                <option value="boutique">{aut.ccTypes.boutique}</option>
+                <option value="projet">{aut.ccTypes.projet}</option>
               </select>
-              <BoutonPrincipal type="submit">Ajouter</BoutonPrincipal>
+              <BoutonPrincipal type="submit">{aut.ajouterBtn}</BoutonPrincipal>
             </form>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {company.costCenters.map((c) => (
@@ -790,7 +828,9 @@ export function PageAutomatisation() {
                   <div>
                     <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 mr-2">{c.code}</span>
                     <span className="font-semibold">{c.name}</span>
-                    <span className="text-slate-400 ml-2 capitalize">· {c.type}</span>
+                    <span className="text-slate-400 ml-2">
+                      · {(aut.ccTypes as Record<string, string>)[c.type] || c.type}
+                    </span>
                   </div>
                   <BadgeStatut status={c.isActive ? 'actif' : 'brouillon'} />
                 </div>

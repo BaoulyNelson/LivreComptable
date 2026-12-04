@@ -8,8 +8,10 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from apps.noyau.utils_timezone import normaliser_langue
 from .fournisseurs_sms import obtenir_fournisseur_sms
 from .models import CodeVerificationSMS, JournalLimiteAuth, Utilisateur
+from .services_telephone import extraire_region_e164
 
 
 class ErreurLimiteDebit(Exception):
@@ -77,12 +79,24 @@ def verifier_et_enregistrer_limite(scope: str, raw_key: str, limite: int, fenetr
     enregistrer_evenement_limite(scope, raw_key)
 
 
+def _formater_sms_otp(code_clair: str, ttl_min: int, language: str = "fr") -> str:
+    lang = normaliser_langue(language)
+    if lang == "en":
+        return f"ClairLivre: your verification code is {code_clair}. Valid for {ttl_min} min."
+    if lang == "ht":
+        return f"ClairLivre: kòd verifikasyon ou se {code_clair}. Valab pou {ttl_min} min."
+    if lang == "es":
+        return f"ClairLivre: su código de verificación es {code_clair}. Válido por {ttl_min} min."
+    return f"ClairLivre : votre code de vérification est {code_clair}. Valable {ttl_min} min."
+
+
 def creer_et_envoyer_otp(
     *,
     utilisateur: Utilisateur,
     phone_e164: str,
     purpose: str,
     request_ip: str,
+    language: str = "fr",
 ) -> CodeVerificationSMS:
     """Crée un défi OTP haché, invalide les précédents et envoie le SMS (jamais de code en clair stocké)."""
     ttl = int(getattr(settings, "OTP_TTL_SECONDS", 300))
@@ -94,7 +108,8 @@ def creer_et_envoyer_otp(
     verifier_limite("sms_phone", phone_e164, limite_tel, fenetre_secondes=900)
     verifier_limite("sms_ip", request_ip, limite_ip, fenetre_secondes=900)
 
-    fournisseur = obtenir_fournisseur_sms()
+    country_code = extraire_region_e164(phone_e164)
+    fournisseur = obtenir_fournisseur_sms(country_code=country_code)
     code_clair = generer_code_6_chiffres()
     challenge_uuid = uuid.uuid4()
     salt = secrets.token_hex(16)
@@ -122,7 +137,7 @@ def creer_et_envoyer_otp(
             request_ip=request_ip,
         )
 
-    message_sms = f"ClairLivre : votre code de vérification est {code_clair}. Valable {ttl // 60} min."
+    message_sms = _formater_sms_otp(code_clair, max(1, ttl // 60), language=language)
     try:
         fournisseur.envoyer_sms(phone_e164, message_sms)
     except Exception:

@@ -5,55 +5,51 @@
 import React from 'react';
 import { HelpCircle } from 'lucide-react';
 import { Carte, EntetePage } from '../composants/interface/ComposantsCommuns';
+import { obtenirPackPays } from '../configuration/packsPays';
 import {
   AVERTISSEMENT_FISCAL_GLOBAL,
   VERSION_REGLES_FISCALES_HT,
 } from '../configuration/regles_fiscales_ht';
+import { utiliserMagasinApplication } from '../etat/magasinApplication';
+import { utiliserTraduction } from '../traductions';
 
 export function PageAide() {
+  const { obtenirEntrepriseActive } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const ap = dict.aidePage;
+  const entreprise = obtenirEntrepriseActive();
+  const pack = obtenirPackPays(
+    entreprise.settings.countryPackCode || entreprise.settings.countryCode
+  );
+  const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
+  const taxAuthority = entreprise.settings.taxAuthorityName || pack.taxAuthorityName;
+
   const glossary = [
-    [
-      'Comptabilité en partie double',
-      'Principe fondamental selon lequel chaque opération affecte au moins deux comptes avec une égalité stricte : Total Débits = Total Crédits.',
-    ],
-    [
-      'Extourne (Contre-passation)',
-      "Méthode légale d'annulation d'une écriture comptable validée en créant une écriture strictement inverse, garantissant l'inaltérabilité du grand livre.",
-    ],
-    [
-      "TCA (Taxe sur le Chiffre d'Affaires)",
-      'Taxe indirecte de 10 % en Haïti : la TCA collectée sur vos ventes est déduite de la TCA payée sur vos achats pour obtenir le solde à reverser à la DGI.',
-    ],
-    [
-      'Rapprochement bancaire',
-      'Vérification ligne par ligne entre votre relevé bancaire réel et le solde de votre compte banque dans le grand livre jusqu’à obtenir un écart nul.',
-    ],
-    [
-      'Balance âgée',
-      "Classement des créances clients ou dettes fournisseurs par tranche d'ancienneté (0-30 j, 31-60 j, 61-90 j, +90 j) pour anticiper les relances.",
-    ],
-    [
-      'CMUP (Coût Moyen Unitaire Pondéré)',
-      'Méthode de valorisation des stocks recalculant le coût moyen des articles après chaque entrée en magasin.',
-    ],
+    [ap.g1Term, ap.g1Def],
+    [ap.g2Term, ap.g2Def],
+    [t('aidePage.g3Term', { tax: taxLabel }), t('aidePage.g3Def', { authority: taxAuthority })],
+    [ap.g4Term, ap.g4Def],
+    [ap.g5Term, ap.g5Def],
+    [ap.g6Term, ap.g6Def],
+    [ap.g7Term, ap.g7Def],
   ];
 
   const shortcuts = [
-    ['Ctrl + K / Cmd + K', 'Ouvrir la recherche globale et palette de commandes'],
-    ["Entrée (dans une ligne de facture)", "Ajouter instantanément une nouvelle ligne d'article"],
-    ["Ctrl + S (dans l'éditeur de facture)", 'Valider et comptabiliser le document'],
-    ['Tab / Maj + Tab', 'Naviguer rapidement entre les champs numériques'],
+    [ap.s1Key, ap.s1Desc],
+    [ap.s2Key, ap.s2Desc],
+    [ap.s3Key, ap.s3Desc],
+    [ap.s4Key, ap.s4Desc],
   ];
 
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Centre d'aide & glossaire comptable"
-        subtitle="Comprendre la comptabilité simplement, maîtriser les raccourcis clavier et les bonnes pratiques"
+        title={ap.titre}
+        subtitle={ap.sousTitre}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <Carte className="lg:col-span-7" title="Glossaire comptable en langage simple">
+        <Carte className="lg:col-span-7" title={ap.glossaireTitre}>
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {glossary.map(([term, def]) => (
               <div key={term} className="py-3">
@@ -68,7 +64,7 @@ export function PageAide() {
         </Carte>
 
         <div className="lg:col-span-5 space-y-4">
-          <Carte title="Raccourcis clavier productivité">
+          <Carte title={ap.raccourcisTitre}>
             <div className="space-y-2.5 text-xs">
               {shortcuts.map(([key, desc]) => (
                 <div
@@ -84,44 +80,56 @@ export function PageAide() {
             </div>
           </Carte>
 
-          <Carte title="Parcours de démonstration complet (8 étapes)">
+          <Carte title={ap.parcoursTitre}>
             <ol className="space-y-2 text-xs text-slate-600 dark:text-slate-400 list-decimal pl-4">
               <li>
-                Créez un devis dans <strong>Ventes</strong> puis convertissez-le en facture.
+                {ap.p1Pre}
+                <strong>{ap.p1Strong}</strong>
+                {ap.p1Post}
               </li>
-              <li>Validez la facture (l'écriture est générée dans le grand livre).</li>
+              <li>{ap.p2}</li>
               <li>
-                Enregistrez l'encaissement client (ou testez le <strong>Lien public client</strong>).
-              </li>
-              <li>
-                Dans <strong>Banque</strong>, catégorisez une ligne et pointez-la dans le{' '}
-                <strong>Rapprochement</strong>.
-              </li>
-              <li>
-                Dans <strong>Taxes &amp; TCA</strong>, vérifiez la déclaration préparée et payez-la.
+                {ap.p3Pre}
+                <strong>{ap.p3Strong}</strong>
+                {ap.p3Post}
               </li>
               <li>
-                Consultez le <strong>Bilan</strong> et le <strong>Compte de résultat</strong> mis à jour en temps réel !
+                {ap.p4Pre}
+                <strong>{ap.p4Strong1}</strong>
+                {ap.p4Mid}
+                <strong>{ap.p4Strong2}</strong>
+                {ap.p4Post}
+              </li>
+              <li>
+                {ap.p5Pre}
+                <strong>{ap.p5Strong}</strong>
+                {t('aidePage.p5Post', { tax: taxLabel })}
+              </li>
+              <li>
+                {ap.p6Pre}
+                <strong>{ap.p6Strong1}</strong>
+                {ap.p6Mid}
+                <strong>{ap.p6Strong2}</strong>
+                {ap.p6Post}
               </li>
             </ol>
           </Carte>
 
-          <Carte title="Limites du mode local & règles fiscales">
+          <Carte title={ap.conformiteTitre}>
             <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               <p>
-                <strong>Mode local navigateur :</strong> toutes les données sont enregistrées localement dans votre
-                navigateur. Les écritures et la piste d'audit sont scellées par une chaîne SHA-256 (vérifiable dans{' '}
-                <strong>Utilisateurs &amp; Audit → Vérifier l'intégrité</strong>) afin de détecter toute altération
-                accidentelle ou silencieuse. Ce mécanisme local ne remplace toutefois pas un serveur WORM externe
-                certifié.
+                <strong>{ap.integriteLabel}</strong> {ap.integritePre}
+                <strong>{ap.integriteStrong}</strong>
+                {ap.integritePost}
               </p>
               <p>
-                <strong>Sauvegardes :</strong> exportez régulièrement une sauvegarde JSON (contrôlée par somme SHA-256)
-                et conservez-la sur un support externe.
+                <strong>{ap.sauvegardesLabel}</strong> {ap.sauvegardesTexte}
               </p>
               <p>
-                <strong>Barèmes fiscaux et sociaux ({VERSION_REGLES_FISCALES_HT}) :</strong>{' '}
-                {AVERTISSEMENT_FISCAL_GLOBAL}
+                <strong>{t('aidePage.baremesLabel', { pack: pack.label })}</strong>{' '}
+                {pack.code === 'HT_PCGH'
+                  ? `${VERSION_REGLES_FISCALES_HT} — ${AVERTISSEMENT_FISCAL_GLOBAL}`
+                  : pack.payrollRules.taxAuthorityNote}
               </p>
             </div>
           </Carte>

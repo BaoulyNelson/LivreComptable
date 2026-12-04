@@ -4,6 +4,7 @@
 
 import React from 'react';
 import { Check, X } from 'lucide-react';
+import { utiliserTraduction } from '../../traductions';
 import { evaluerRobustesseMotDePasse } from '../../utilitaires/validationMotDePasse';
 
 interface ProprietesIndicateurRobustesse {
@@ -21,6 +22,8 @@ export function IndicateurRobustesseMotDePasse({
   username,
   fullName,
 }: ProprietesIndicateurRobustesse) {
+  const { dict } = utiliserTraduction();
+
   if (!password && !confirmation) return null;
 
   const evalMdp = evaluerRobustesseMotDePasse(password, { email, username, fullName });
@@ -62,13 +65,13 @@ export function IndicateurRobustesseMotDePasse({
             <span className={`font-semibold shrink-0 ${couleurTexte}`}>{evalMdp.libelle}</span>
           </div>
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-500 dark:text-slate-400">
-            <Critere ok={evalMdp.criteres.longueurMin} libelle="8+ caractères" />
+            <Critere ok={evalMdp.criteres.longueurMin} libelle={dict.motDePasse.critLongueur} />
             <Critere
               ok={evalMdp.criteres.minuscule && evalMdp.criteres.majuscule}
-              libelle="Majuscule & minuscule"
+              libelle={dict.motDePasse.critCasse}
             />
-            <Critere ok={evalMdp.criteres.chiffre} libelle="1 chiffre" />
-            <Critere ok={evalMdp.criteres.special} libelle="1 symbole" />
+            <Critere ok={evalMdp.criteres.chiffre} libelle={dict.motDePasse.critChiffre} />
+            <Critere ok={evalMdp.criteres.special} libelle={dict.motDePasse.critSymbole} />
           </div>
           {evalMdp.erreurs.length > 0 && (
             <p className="text-red-600 dark:text-red-400">{evalMdp.erreurs[0]}</p>
@@ -83,11 +86,11 @@ export function IndicateurRobustesseMotDePasse({
         >
           {correspondance ? (
             <>
-              <Check className="w-3 h-3 shrink-0" /> Les deux mots de passe correspondent
+              <Check className="w-3 h-3 shrink-0" /> {dict.motDePasse.correspondOk}
             </>
           ) : (
             <>
-              <X className="w-3 h-3 shrink-0" /> Les mots de passe ne correspondent pas
+              <X className="w-3 h-3 shrink-0" /> {dict.motDePasse.correspondNon}
             </>
           )}
         </div>

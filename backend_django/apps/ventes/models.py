@@ -3,7 +3,8 @@ import uuid
 from django.db import models
 from django.utils import timezone
 
-from apps.noyau.models import CodeDevise, ModeleEntreprise
+from apps.noyau.devises import valider_code_devise_iso
+from apps.noyau.models import ModeleEntreprise
 
 
 class Client(ModeleEntreprise):
@@ -21,10 +22,10 @@ class Client(ModeleEntreprise):
     email = models.EmailField(blank=True, default="")
     phone = models.CharField(max_length=60, blank=True, default="")
     address = models.TextField(blank=True, default="")
-    city = models.CharField(max_length=80, blank=True, default="Port-au-Prince")
+    city = models.CharField(max_length=80, blank=True, default="")
     nif = models.CharField(max_length=60, blank=True, default="")
     payment_terms_days = models.PositiveSmallIntegerField(default=30)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     default_tax_id = models.UUIDField(null=True, blank=True)
     category = models.CharField(max_length=24, choices=Categorie.choices, default=Categorie.COMMERCE)
     notes = models.TextField(blank=True, default="")
@@ -125,7 +126,7 @@ class DocumentVente(ModeleEntreprise):
     customer = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="documents_vente")
     date = models.DateField(default=timezone.localdate)
     due_date = models.DateField(default=timezone.localdate)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
     shipping_cents = models.BigIntegerField(default=0)
     deposit_applied_cents = models.BigIntegerField(default=0)
@@ -184,14 +185,14 @@ class EncaissementClient(ModeleEntreprise):
         ESPECES = "especes", "Espèces"
         CHEQUE = "cheque", "Chèque"
         CARTE = "carte", "Carte bancaire"
-        MOBILE_MONEY = "mobile_money", "Mobile Money (MonCash / Natcash)"
+        MOBILE_MONEY = "mobile_money", "Mobile Money / Portefeuille électronique"
 
     number = models.CharField(max_length=48)
     customer = models.ForeignKey(Client, on_delete=models.PROTECT, related_name="encaissements")
     date = models.DateField(default=timezone.localdate)
     bank_account_id = models.UUIDField()
     method = models.CharField(max_length=20, choices=ModePaiement.choices, default=ModePaiement.VIREMENT)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
     amount_cents = models.BigIntegerField()
     is_deposit = models.BooleanField(default=False)
@@ -222,7 +223,7 @@ class OpportuniteCrm(ModeleEntreprise):
     prospect_phone = models.CharField(max_length=60, blank=True, default="")
     stage = models.CharField(max_length=24, choices=Etape.choices, default=Etape.QUALIFICATION)
     estimated_amount_cents = models.BigIntegerField(default=0)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     probability_percent = models.PositiveSmallIntegerField(default=50)
     expected_close_date = models.DateField(default=timezone.localdate)
     notes = models.TextField(blank=True, default="")
@@ -255,7 +256,7 @@ class ContratClient(ModeleEntreprise):
     start_date = models.DateField(default=timezone.localdate)
     end_date = models.DateField(default=timezone.localdate)
     value_cents = models.BigIntegerField(default=0)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     billing_frequency = models.CharField(max_length=16, choices=Frequence.choices, default=Frequence.MENSUEL)
     auto_renew = models.BooleanField(default=True)
     status = models.CharField(max_length=20, choices=Statut.choices, default=Statut.ACTIF)

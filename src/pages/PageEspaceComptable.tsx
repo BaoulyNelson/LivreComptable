@@ -12,6 +12,7 @@ import {
   EntetePage,
 } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
+import { utiliserTraduction } from '../traductions';
 import { formaterDateFr } from '../utilitaires/monnaie';
 
 export function PageEspaceComptable() {
@@ -25,10 +26,12 @@ export function PageEspaceComptable() {
     definirRoute,
     afficherNotification,
   } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
+  const ec = dict.espaceComptablePage;
   const company = obtenirEntrepriseActive();
 
-  const [inviteEmail, setInviteEmail] = useState('expert.cpa@cabinet-haiti.ht');
-  const [commentTarget, setCommentTarget] = useState('FFR-2026-0095');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [commentTarget, setCommentTarget] = useState('');
   const [commentMsg, setCommentMsg] = useState('');
 
   const completed = company.accountantChecklist.filter((c) => c.isCompleted).length;
@@ -36,15 +39,15 @@ export function PageEspaceComptable() {
   return (
     <div className="space-y-6">
       <EntetePage
-        title="Espace Expert-Comptable Externe"
-        subtitle="Portail de révision et de clôture · Sans accès à la gestion des utilisateurs ni à la facturation de l'abonnement"
+        title={ec.titre}
+        subtitle={ec.sousTitre}
         actions={
           <>
             <BoutonSecondaire onClick={() => definirRoute('rapports')}>
-              Ouvrir Bilan &amp; Résultat
+              {ec.ouvrirBilanResultat}
             </BoutonSecondaire>
             <BoutonPrincipal onClick={() => definirModaleRapide('journal')}>
-              <Plus className="w-4 h-4" /> Écriture de régularisation
+              <Plus className="w-4 h-4" /> {ec.ecritureRegularisation}
             </BoutonPrincipal>
           </>
         }
@@ -53,7 +56,10 @@ export function PageEspaceComptable() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Carte
           className="lg:col-span-7"
-          title={`Liste de contrôles de clôture (${completed}/${company.accountantChecklist.length})`}
+          title={t('espaceComptablePage.checklistTitre', {
+            done: completed,
+            total: company.accountantChecklist.length,
+          })}
         >
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {company.accountantChecklist.map((item) => (
@@ -70,7 +76,8 @@ export function PageEspaceComptable() {
                       {item.title}
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      {item.category} · Assigné à : {item.assignedTo} · Échéance {formaterDateFr(item.dueDate)}
+                      {item.category} · {t('espaceComptablePage.assigneA', { nom: item.assignedTo })} ·{' '}
+                      {t('espaceComptablePage.echeance', { date: formaterDateFr(item.dueDate) })}
                     </span>
                   </span>
                 </span>
@@ -81,13 +88,13 @@ export function PageEspaceComptable() {
         </Carte>
 
         <div className="lg:col-span-5 space-y-4">
-          <Carte title="Inviter un cabinet comptable (simulé)">
+          <Carte title={ec.inviterCabinetTitre}>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 afficherNotification({
-                  title: 'Invitation comptable simulée envoyée',
-                  description: `Accès révision envoyé à ${inviteEmail} (sans droits utilisateurs/facturation).`,
+                  title: ec.notifInviteTitre,
+                  description: t('espaceComptablePage.notifInviteDesc', { email: inviteEmail }),
                   variant: 'succes',
                 });
               }}
@@ -98,15 +105,16 @@ export function PageEspaceComptable() {
                 required
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder={ec.invitePlaceholder}
                 className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <BoutonPrincipal type="submit">
-                <Mail className="w-3.5 h-3.5" /> Inviter
+                <Mail className="w-3.5 h-3.5" /> {ec.inviterBtn}
               </BoutonPrincipal>
             </form>
           </Carte>
 
-          <Carte title="Verrouillage rapide des périodes">
+          <Carte title={ec.verrouillageRapideTitre}>
             <div className="space-y-2 text-xs">
               {company.fiscalPeriods.map((fp) => (
                 <div key={fp.id} className="flex items-center justify-between py-1.5">
@@ -118,7 +126,7 @@ export function PageEspaceComptable() {
                   </div>
                   <BoutonSecondaire onClick={() => basculerVerrouillagePeriode(fp.id)}>
                     {fp.isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                    {fp.isLocked ? 'Déverrouiller' : 'Verrouiller'}
+                    {fp.isLocked ? ec.deverrouiller : ec.verrouiller}
                   </BoutonSecondaire>
                 </div>
               ))}
@@ -127,7 +135,7 @@ export function PageEspaceComptable() {
         </div>
       </div>
 
-      <Carte title="Commentaires & demandes de pièces sur les transactions">
+      <Carte title={ec.commentairesTitre}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -136,7 +144,7 @@ export function PageEspaceComptable() {
               targetType: 'Transaction',
               targetId: commentTarget,
               targetLabel: commentTarget,
-              authorName: 'Me Réginald Saint-Cyr (CPA)',
+              authorName: ec.auteurDefaut,
               message: commentMsg.trim(),
             });
             setCommentMsg('');
@@ -146,16 +154,16 @@ export function PageEspaceComptable() {
           <input
             value={commentTarget}
             onChange={(e) => setCommentTarget(e.target.value)}
-            placeholder="Réf. pièce (ex: FAC-2026-0140)"
+            placeholder={ec.refPiecePlaceholder}
             className="w-48 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
           <input
             value={commentMsg}
             onChange={(e) => setCommentMsg(e.target.value)}
-            placeholder="Ajouter une note de révision…"
+            placeholder={ec.ajouterNotePlaceholder}
             className="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
-          <BoutonPrincipal type="submit">Publier</BoutonPrincipal>
+          <BoutonPrincipal type="submit">{ec.publierBtn}</BoutonPrincipal>
         </form>
 
         <div className="space-y-2 text-xs">
@@ -172,7 +180,7 @@ export function PageEspaceComptable() {
                 <p className="mt-1 text-slate-600 dark:text-slate-300">{cm.message}</p>
               </div>
               <BoutonSecondaire onClick={() => resoudreCommentaireComptable(cm.id)}>
-                {cm.isResolved ? 'Résolu' : 'Marquer résolu'}
+                {cm.isResolved ? ec.resolu : ec.marquerResolu}
               </BoutonSecondaire>
             </div>
           ))}

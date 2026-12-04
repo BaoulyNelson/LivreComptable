@@ -36,11 +36,20 @@ import {
   OngletsSegmentes,
 } from '../composants/interface/ComposantsCommuns';
 import { IndicateurRobustesseMotDePasse } from '../composants/interface/IndicateurRobustesseMotDePasse';
+import { listerDevises, libelleDeviseSelonLangue } from '../configuration/devises';
+import {
+  listerPacksPays,
+  obtenirPackPays,
+  resoudrePackPaysPourPays,
+  type CodePackPays,
+} from '../configuration/packsPays';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { clientApi } from '../services/clientApi';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
+import { LANGUES_SUPPORTEES, utiliserTraduction } from '../traductions';
 import type {
   CodeDevise,
+  CodeLangue,
   DevisSouscription,
   FrequenceFacturation,
   ModaliteSouscription,
@@ -52,7 +61,11 @@ import {
   estGoogleOAuthReelConfigure,
   type IdentiteGoogleClient,
 } from '../utilitaires/googleOAuth';
-import { normaliserTelephoneE164, validerNomUtilisateur } from '../utilitaires/telephone';
+import {
+  detecterPaysParDefautNavigateur,
+  normaliserTelephoneE164,
+  validerNomUtilisateur,
+} from '../utilitaires/telephone';
 import { evaluerRobustesseMotDePasse } from '../utilitaires/validationMotDePasse';
 
 function IconeGoogle({ className = 'w-4 h-4' }: { className?: string }) {
@@ -78,78 +91,6 @@ function IconeGoogle({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-const CAPACITES_PHARES = [
-  {
-    numero: '01',
-    titre: 'Ventes, devis et encaissements multi-canaux',
-    description:
-      'Émettez devis, factures, avoirs et reçus comptoir. Suivez les paiements partiels ou groupés, les acomptes clients et le portail de règlement en ligne simulé.',
-    resultat: 'Balance âgée synchronisée automatiquement avec le compte Clients 4110.',
-    span: 'lg:col-span-7',
-  },
-  {
-    numero: '02',
-    titre: 'Banque et rapprochement au centime',
-    description:
-      'Importez vos relevés, appliquez des règles automatiques de catégorisation et ventilez vos écritures sur plusieurs comptes et centres de coûts.',
-    resultat: 'Écart de rapprochement suivi jusqu’à 0,00 HTG avant clôture.',
-    span: 'lg:col-span-5',
-  },
-  {
-    numero: '03',
-    titre: 'Paie locale, congés et projets facturables',
-    description:
-      'Calcul structuré brut → retenues (ONA, OFATMA, IRI indicatifs à valider par votre comptable) → net à payer, bulletins PDF et transformation des heures en factures.',
-    resultat: 'Écritures de paie et charges patronales générées sans ressaisie.',
-    span: 'lg:col-span-5',
-  },
-  {
-    numero: '04',
-    titre: 'Grand livre scellé et réconciliation croisée',
-    description:
-      'Chaque écriture et événement d’audit est chaîné par empreinte SHA-256. Vérifiez en temps réel l’égalité entre grand livre, balance générale, bilan, stocks et banques.',
-    resultat: 'Contrôle d’intégrité et export JSON versionné vérifiable en un clic.',
-    span: 'lg:col-span-7',
-  },
-];
-
-const SECTEURS_SUPPORTES: {
-  id: ParametresEntreprise['sector'];
-  nom: string;
-  detail: string;
-}[] = [
-  {
-    id: 'commerce',
-    nom: 'Commerce & distribution',
-    detail: 'Valorisation CMUP/FIFO, seuils de réapprovisionnement, multi-entrepôts et kits.',
-  },
-  {
-    id: 'services',
-    nom: 'Prestations de services',
-    detail: 'Feuilles de temps hebdomadaires, rentabilité par projet et facturation au taux horaire.',
-  },
-  {
-    id: 'ong',
-    nom: 'ONG & associations',
-    detail: 'Suivi analytique par bailleur, centre de coûts, budgets mensuels et étalement de subventions.',
-  },
-  {
-    id: 'ecole',
-    nom: 'Écoles & universités',
-    detail: 'Facturation récurrente des scolarités, acomptes et suivi des impayés par classe.',
-  },
-  {
-    id: 'construction',
-    nom: 'Construction & BTP',
-    detail: 'Bons de commande à réception 3-voies, retenues de garantie et immobilisations.',
-  },
-  {
-    id: 'restaurant',
-    nom: 'Restauration & hôtellerie',
-    detail: 'Ventes comptoir immédiates, contrôle de caisse quotidien et fiches fournisseurs.',
-  },
-];
-
 export function PageAccueilPublique() {
   const {
     workspace,
@@ -173,13 +114,94 @@ export function PageAccueilPublique() {
     chargerPlansPublics,
     afficherAccueilPublic,
     definirRoute,
+    definirLangueInterface,
     afficherNotification,
   } = utiliserMagasinApplication();
 
+  const { langue, dict, t } = utiliserTraduction();
+  const tr = dict.accueil;
   const entreprise = obtenirEntrepriseActive();
   const plateforme = obtenirConfigPlateforme();
   const listeEntreprises = Object.values(workspace.companies);
   const plansCatalogue = useMemo(() => obtenirCataloguePlans(workspace.plans), [workspace.plans]);
+  const paysNavigateurInitial = useMemo(() => detecterPaysParDefautNavigateur(), []);
+  const packNavigateurInitial = useMemo(
+    () => resoudrePackPaysPourPays(paysNavigateurInitial),
+    [paysNavigateurInitial]
+  );
+  const packsPays = useMemo(() => listerPacksPays(), []);
+  const devisesIso = useMemo(() => listerDevises(), []);
+
+  const capacitesPhares = useMemo(
+    () => [
+      {
+        numero: '01',
+        titre: tr.capacites.c1Titre,
+        description: tr.capacites.c1Desc,
+        resultat: tr.capacites.c1Res,
+        span: 'lg:col-span-7',
+      },
+      {
+        numero: '02',
+        titre: tr.capacites.c2Titre,
+        description: tr.capacites.c2Desc,
+        resultat: tr.capacites.c2Res,
+        span: 'lg:col-span-5',
+      },
+      {
+        numero: '03',
+        titre: tr.capacites.c3Titre,
+        description: tr.capacites.c3Desc,
+        resultat: tr.capacites.c3Res,
+        span: 'lg:col-span-5',
+      },
+      {
+        numero: '04',
+        titre: tr.capacites.c4Titre,
+        description: tr.capacites.c4Desc,
+        resultat: tr.capacites.c4Res,
+        span: 'lg:col-span-7',
+      },
+    ],
+    [tr.capacites]
+  );
+
+  const secteursSupportes = useMemo<
+    { id: ParametresEntreprise['sector']; nom: string; detail: string }[]
+  >(
+    () => [
+      { id: 'commerce', nom: tr.secteurs.commerceNom, detail: tr.secteurs.commerceDetail },
+      { id: 'services', nom: tr.secteurs.servicesNom, detail: tr.secteurs.servicesDetail },
+      { id: 'ong', nom: tr.secteurs.ongNom, detail: tr.secteurs.ongDetail },
+      { id: 'ecole', nom: tr.secteurs.ecoleNom, detail: tr.secteurs.ecoleDetail },
+      { id: 'construction', nom: tr.secteurs.constructionNom, detail: tr.secteurs.constructionDetail },
+      { id: 'restaurant', nom: tr.secteurs.restaurantNom, detail: tr.secteurs.restaurantDetail },
+    ],
+    [tr.secteurs]
+  );
+
+  const plateformeTagline =
+    !plateforme.tagline || plateforme.tagline === "Comptabilité & gestion d'entreprise"
+      ? tr.pied.taglineDefault
+      : plateforme.tagline;
+  const plateformeDescription =
+    !plateforme.description ||
+    plateforme.description.startsWith('Plateforme SaaS multi-devises et multi-pays de comptabilité')
+      ? tr.pied.descriptionDefault
+      : plateforme.description;
+  const plateformeCityCountry =
+    !plateforme.cityCountry || plateforme.cityCountry === 'International'
+      ? tr.pied.cityCountryDefault
+      : plateforme.cityCountry;
+  const plateformeCopyright =
+    !plateforme.copyrightText || plateforme.copyrightText === '© 2026 ClairLivre. Tous droits réservés.'
+      ? tr.pied.copyrightDefault
+      : plateforme.copyrightText;
+  const plateformeLegalNotice =
+    !plateforme.legalNotice ||
+    plateforme.legalNotice === 'Base de données API sécurisée · Empreintes SHA-256'
+      ? tr.pied.legalNoticeDefault
+      : plateforme.legalNotice;
 
   const [ongletAcces, setOngletAcces] = useState<'connexion' | 'inscription' | 'invitation'>('connexion');
   const [utilisateurSelectionne, setUtilisateurSelectionne] = useState(
@@ -198,7 +220,7 @@ export function PageAccueilPublique() {
     role: TypeRole;
     companyName: string;
   } | null>(null);
-  const [loginPaysTelephone, setLoginPaysTelephone] = useState<CountryCode>('HT');
+  const [loginPaysTelephone, setLoginPaysTelephone] = useState<CountryCode>(paysNavigateurInitial);
   const [loginNumeroTelephone, setLoginNumeroTelephone] = useState('');
   const [loginTelephoneMotDePasse, setLoginTelephoneMotDePasse] = useState('');
   const [otpCodeSms, setOtpCodeSms] = useState('');
@@ -224,21 +246,23 @@ export function PageAccueilPublique() {
   const [resetEnCours, setResetEnCours] = useState(false);
   const [resetErreur, setResetErreur] = useState<string | null>(null);
 
-  // Onglet 2 : Créer un compte (Inscription + création d'entreprise)
+  // Onglet 2 : Créer un compte (Inscription + création d'entreprise multi-pays)
   const [insNom, setInsNom] = useState('');
   const [insCourriel, setInsCourriel] = useState('');
   const [insUsername, setInsUsername] = useState('');
-  const [insPaysTelephone, setInsPaysTelephone] = useState<CountryCode>('HT');
+  const [insPaysTelephone, setInsPaysTelephone] = useState<CountryCode>(paysNavigateurInitial);
   const [insTelephone, setInsTelephone] = useState('');
   const [insMotDePasse, setInsMotDePasse] = useState('');
   const [insConfirmation, setInsConfirmation] = useState('');
   const [insSociete, setInsSociete] = useState('');
   const [insSecteur, setInsSecteur] = useState<ParametresEntreprise['sector']>('commerce');
-  const [insPays, setInsPays] = useState('Haïti');
-  const [insVille, setInsVille] = useState('Port-au-Prince');
-  const [insDevise, setInsDevise] = useState<CodeDevise>('HTG');
-  const [insMoisExercice, setInsMoisExercice] = useState<number>(10);
+  const [insPackCode, setInsPackCode] = useState<CodePackPays>(packNavigateurInitial.code);
+  const [insPays, setInsPays] = useState(packNavigateurInitial.countryName);
+  const [insVille, setInsVille] = useState('');
+  const [insDevise, setInsDevise] = useState<CodeDevise>(packNavigateurInitial.primaryCurrency);
+  const [insMoisExercice, setInsMoisExercice] = useState<number>(packNavigateurInitial.fiscalYearStartMonth);
   const [insNif, setInsNif] = useState('');
+  const [insRegionalTouched, setInsRegionalTouched] = useState(false);
   const [insPlanCode, setInsPlanCode] = useState<string>('pro');
   const [insModalite, setInsModalite] = useState<ModaliteSouscription>('essai');
   const [insFrequence, setInsFrequence] = useState<FrequenceFacturation>('mensuel');
@@ -247,12 +271,21 @@ export function PageAccueilPublique() {
   const [ins2FA, setIns2FA] = useState(false);
   const [erreurInscription, setErreurInscription] = useState<string | null>(null);
 
+  const appliquerPackSignup = (codePack: CodePackPays) => {
+    const pack = obtenirPackPays(codePack);
+    setInsRegionalTouched(true);
+    setInsPackCode(pack.code);
+    setInsPays(pack.countryName);
+    setInsDevise(pack.primaryCurrency);
+    setInsMoisExercice(pack.fiscalYearStartMonth);
+  };
+
   // Onglet 3 : Rejoindre sur invitation
   const [invCodeOuEmail, setInvCodeOuEmail] = useState('');
   const [invNom, setInvNom] = useState('');
   const [invCourriel, setInvCourriel] = useState('');
   const [invUsername, setInvUsername] = useState('');
-  const [invPaysTelephone, setInvPaysTelephone] = useState<CountryCode>('HT');
+  const [invPaysTelephone, setInvPaysTelephone] = useState<CountryCode>(paysNavigateurInitial);
   const [invTelephone, setInvTelephone] = useState('');
   const [invMotDePasse, setInvMotDePasse] = useState('');
   const [inv2FA, setInv2FA] = useState(false);
@@ -284,6 +317,27 @@ export function PageAccueilPublique() {
   }, [chargerPlansPublics]);
 
   useEffect(() => {
+    let annule = false;
+    void clientApi.obtenirGeoDefaults().then((res) => {
+      if (annule || !res.ok) return;
+      const geoCode = res.countryCode as CountryCode | undefined;
+      if (geoCode && !loginNumeroTelephone) setLoginPaysTelephone(geoCode);
+      if (geoCode && !invTelephone) setInvPaysTelephone(geoCode);
+      if (geoCode && !insTelephone) setInsPaysTelephone(geoCode);
+      if (!insRegionalTouched && res.countryPackCode) {
+        const pack = obtenirPackPays(res.countryPackCode, res.countryCode);
+        setInsPackCode(pack.code);
+        setInsPays(pack.countryName);
+        setInsDevise((res.currency as CodeDevise) || pack.primaryCurrency);
+        setInsMoisExercice(pack.fiscalYearStartMonth);
+      }
+    });
+    return () => {
+      annule = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!pendingPhoneChallenge && !resetChallenge) return;
     setMaintenantMs(Date.now());
     const id = window.setInterval(() => setMaintenantMs(Date.now()), 1000);
@@ -312,9 +366,14 @@ export function PageAccueilPublique() {
   // Formulaire de contact / demande de démo
   const [contactNom, setContactNom] = useState('');
   const [contactCourriel, setContactCourriel] = useState('');
-  const [contactSecteur, setContactSecteur] = useState('Commerce & distribution');
+  const [contactSecteurId, setContactSecteurId] = useState<ParametresEntreprise['sector']>('commerce');
   const [contactMessage, setContactMessage] = useState('');
   const [demandeEnvoyee, setDemandeEnvoyee] = useState(false);
+
+  const contactSecteurLibelle = useMemo(
+    () => secteursSupportes.find((s) => s.id === contactSecteurId)?.nom || secteursSupportes[0].nom,
+    [secteursSupportes, contactSecteurId]
+  );
 
   const invitationsEnAttenteDisponibles = useMemo(() => {
     const liste: { code: string; email: string; recipientName: string; companyName: string; role: TypeRole }[] = [];
@@ -404,7 +463,7 @@ export function PageAccueilPublique() {
         resultat.push({
           email: su.googleEmail || su.email,
           name: su.name,
-          subtitle: 'Superutilisateur plateforme · Console générale',
+          subtitle: tr.modaleGoogle.statutSuperuser,
           avatarDataUrl: su.avatarDataUrl,
         });
       }
@@ -424,7 +483,7 @@ export function PageAccueilPublique() {
       }
     }
     return resultat;
-  }, [listeEntreprises, superusersActifs]);
+  }, [listeEntreprises, superusersActifs, tr.modaleGoogle.statutSuperuser]);
 
   const statutGoogleSaisi = useMemo(() => {
     const cle = googleEmail.trim().toLowerCase();
@@ -437,7 +496,7 @@ export function PageAccueilPublique() {
     if (suMatch) {
       return {
         type: 'existing' as const,
-        label: 'Superutilisateur plateforme reconnu · Console générale',
+        label: tr.modaleGoogle.statutSuperuser,
       };
     }
     for (const comp of listeEntreprises) {
@@ -449,7 +508,10 @@ export function PageAccueilPublique() {
       if (userMatch) {
         return {
           type: 'existing' as const,
-          label: `Compte existant reconnu · ${userMatch.role} sur ${comp.settings.name}`,
+          label: t('accueil.modaleGoogle.statutExistant', undefined, {
+            role: userMatch.role,
+            entreprise: comp.settings.name,
+          }),
         };
       }
     }
@@ -462,7 +524,10 @@ export function PageAccueilPublique() {
     if (invMatch) {
       return {
         type: 'invitation' as const,
-        label: `Invitation en attente reconnue · ${invMatch.role} sur ${invMatch.companyName}`,
+        label: t('accueil.modaleGoogle.statutInvitation', undefined, {
+          role: invMatch.role,
+          entreprise: invMatch.companyName,
+        }),
       };
     }
     return {
@@ -470,9 +535,9 @@ export function PageAccueilPublique() {
       label:
         googleFlowActif === 'login'
           ? plateforme.allowPublicSignup
-            ? "Nouveau compte Google : vous serez redirigé vers l'onglet Créer un compte pré-rempli."
-            : "Inscription publique désactivée : utilisez une adresse déjà autorisée ou invitée."
-          : 'Ce compte Google pré-remplira et vérifiera votre identité sur le formulaire.',
+            ? tr.modaleGoogle.statutNouveauLogin
+            : tr.modaleGoogle.statutNouveauDesactive
+          : tr.modaleGoogle.statutNouveauForm,
     };
   }, [
     googleEmail,
@@ -482,6 +547,8 @@ export function PageAccueilPublique() {
     superusersActifs,
     invitationsEnAttenteDisponibles,
     plateforme.allowPublicSignup,
+    tr.modaleGoogle,
+    t,
   ]);
 
   const executerIdentiteGoogle = async (
@@ -505,8 +572,8 @@ export function PageAccueilPublique() {
       setErreurInscription(null);
       setModaleGoogleOuverte(false);
       afficherNotification({
-        title: 'Identité Google vérifiée',
-        description: 'Complétez les informations de votre entreprise pour créer votre dossier.',
+        title: tr.modaleGoogle.notifVerifTitre,
+        description: tr.modaleGoogle.notifVerifDesc,
         variant: 'succes',
       });
       return;
@@ -537,15 +604,15 @@ export function PageAccueilPublique() {
         setOngletAcces('inscription');
         setModaleGoogleOuverte(false);
         afficherNotification({
-          title: 'Compte Google reconnu — finalisez votre dossier',
-          description: `Aucun dossier existant pour ${emailVerifie}. Renseignez votre entreprise ci-dessous.`,
+          title: tr.modaleGoogle.notifReconnuTitre,
+          description: t('accueil.modaleGoogle.notifReconnuDesc', undefined, { email: emailVerifie }),
           variant: 'info',
         });
         return;
       }
       if (!res.ok) {
-        setErreurGoogle(res.error || 'Connexion Google impossible.');
-        if (!modaleGoogleOuverte) setErreurConnexion(res.error || 'Connexion Google impossible.');
+        setErreurGoogle(res.error || tr.modaleGoogle.errConnexion);
+        if (!modaleGoogleOuverte) setErreurConnexion(res.error || tr.modaleGoogle.errConnexion);
         return;
       }
       setModaleGoogleOuverte(false);
@@ -580,13 +647,13 @@ export function PageAccueilPublique() {
           invitedEmail: res.invitedEmail || '',
           googleEmail: res.googleEmail || identite.email,
         });
-        setErreurInvitation(res.error || 'Le courriel Google ne correspond pas à cette invitation.');
+        setErreurInvitation(res.error || tr.acces.invErrMismatch);
         setModaleGoogleOuverte(false);
         return;
       }
-      setErreurGoogle(res.error || "Impossible d'accepter l'invitation avec Google.");
+      setErreurGoogle(res.error || tr.acces.invErrGoogle);
       if (!modaleGoogleOuverte) {
-        setErreurInvitation(res.error || "Impossible d'accepter l'invitation avec Google.");
+        setErreurInvitation(res.error || tr.acces.invErrGoogle);
       }
       return;
     }
@@ -620,7 +687,7 @@ export function PageAccueilPublique() {
           return;
         }
         if (msg !== 'FENETRE_GOOGLE_BLOQUEE') {
-          const texteErr = msg || "Impossible d'ouvrir l'authentification Google.";
+          const texteErr = msg || tr.modaleGoogle.errOuvrir;
           if (flow === 'login') setErreurConnexion(texteErr);
           if (flow === 'register') setErreurInscription(texteErr);
           if (flow === 'invite') setErreurInvitation(texteErr);
@@ -642,7 +709,7 @@ export function PageAccueilPublique() {
     const email = (preset ? preset.email : googleEmail).trim().toLowerCase();
     const name = (preset ? preset.name : googleNom).trim() || email.split('@')[0];
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setErreurGoogle('Veuillez saisir une adresse Google valide.');
+      setErreurGoogle(tr.modaleGoogle.errEmailInvalide);
       return;
     }
     await executerIdentiteGoogle(googleFlowActif, {
@@ -684,7 +751,7 @@ export function PageAccueilPublique() {
         return;
       }
       if (!res.ok) {
-        setErreurConnexion(res.error || 'Connexion impossible.');
+        setErreurConnexion(res.error || tr.acces.errConnexion);
       }
     } finally {
       setConnexionEnCours(false);
@@ -707,7 +774,7 @@ export function PageAccueilPublique() {
         password: loginTelephoneMotDePasse,
       });
       if (!res.ok) {
-        setErreurConnexion(res.error || 'Numéro de téléphone ou mot de passe incorrect.');
+        setErreurConnexion(res.error || tr.acces.errTelOuMdp);
         return;
       }
       setOtpCodeSms('');
@@ -723,7 +790,7 @@ export function PageAccueilPublique() {
     try {
       const res = await verifierOtpTelephone({ code: otpCodeSms });
       if (!res.ok) {
-        setErreurConnexion(res.error || 'Code de vérification invalide.');
+        setErreurConnexion(res.error || tr.acces.errCodeInvalide);
       }
     } finally {
       setConnexionEnCours(false);
@@ -736,7 +803,7 @@ export function PageAccueilPublique() {
     try {
       const res = await renvoyerOtpTelephone();
       if (!res.ok) {
-        setErreurConnexion(res.error || 'Impossible de renvoyer le code SMS.');
+        setErreurConnexion(res.error || tr.acces.errRenvoiOtp);
       } else {
         setOtpCodeSms('');
       }
@@ -762,7 +829,7 @@ export function PageAccueilPublique() {
     e.preventDefault();
     setResetErreur(null);
     if (!resetIdentifiant.trim()) {
-      setResetErreur('Saisissez votre adresse courriel, nom d’utilisateur ou numéro.');
+      setResetErreur(tr.acces.resetErrIdentifiant);
       return;
     }
     setResetEnCours(true);
@@ -773,7 +840,7 @@ export function PageAccueilPublique() {
         countryCode: loginPaysTelephone,
       });
       if (!res.ok || !res.challengeId) {
-        setResetErreur(res.error || 'Impossible d’envoyer le code de réinitialisation.');
+        setResetErreur(res.error || tr.acces.resetErrEnvoi);
         return;
       }
       const maintenant = Date.now();
@@ -801,7 +868,7 @@ export function PageAccueilPublique() {
         challengeId: resetChallenge.challengeId,
       });
       if (!res.ok || !res.challengeId) {
-        setResetErreur(res.error || 'Impossible de renvoyer le code.');
+        setResetErreur(res.error || tr.acces.resetErrRenvoi);
         return;
       }
       const maintenant = Date.now();
@@ -829,11 +896,11 @@ export function PageAccueilPublique() {
       username: !resetIdentifiant.includes('@') ? resetIdentifiant : undefined,
     });
     if (!evalMdp.valide) {
-      setResetErreur(evalMdp.erreurs[0] || 'Choisissez un mot de passe plus robuste.');
+      setResetErreur(evalMdp.erreurs[0] || tr.acces.resetErrMdpRobuste);
       return;
     }
     if (resetNouveauMdp !== resetConfirmMdp) {
-      setResetErreur('Les deux mots de passe saisis ne correspondent pas.');
+      setResetErreur(tr.acces.resetErrCorrespondance);
       return;
     }
     setResetEnCours(true);
@@ -845,7 +912,7 @@ export function PageAccueilPublique() {
         confirmPassword: resetConfirmMdp,
       });
       if (!res.ok) {
-        setResetErreur(res.error || 'Impossible de réinitialiser le mot de passe.');
+        setResetErreur(res.error || tr.acces.resetErrConfirm);
         return;
       }
       setMotDePasseOublieOuvert(false);
@@ -859,7 +926,7 @@ export function PageAccueilPublique() {
         setModeConnexion('identifiant');
         setLoginIdentifiant(resetIdentifiant.trim());
       }
-      setSuccesConnexion(res.message || 'Mot de passe réinitialisé. Connectez-vous avec votre nouveau mot de passe.');
+      setSuccesConnexion(res.message || tr.acces.resetSucces);
     } finally {
       setResetEnCours(false);
     }
@@ -879,9 +946,7 @@ export function PageAccueilPublique() {
     const frequenceEnvoi: FrequenceFacturation = estGratuit ? 'aucun' : insFrequence;
 
     if (!estGratuit && modaliteEnvoi === 'achat' && insDevis && !insDevis.pricingConfigured) {
-      setErreurInscription(
-        "Le tarif payant pour cette fréquence n'est pas encore configuré par l'administrateur. Choisissez l'essai gratuit 30 jours ou le forfait Gratuit limité."
-      );
+      setErreurInscription(tr.acces.insErrTarif);
       return;
     }
 
@@ -900,6 +965,7 @@ export function PageAccueilPublique() {
         ? crypto.randomUUID()
         : `reg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
+    const packActif = obtenirPackPays(insPackCode);
     setInscriptionEnCours(true);
     try {
       if (googleOnboarding) {
@@ -912,10 +978,20 @@ export function PageAccueilPublique() {
           googleSub: googleOnboarding.googleSub,
           companyName: insSociete,
           sector: insSecteur,
-          country: insPays,
-          city: insVille,
+          country: insPays.trim() || packActif.countryName,
+          companyCountryCode: packActif.countryCode,
+          city: insVille.trim() || packActif.defaultCity,
           primaryCurrency: insDevise,
           nif: insNif,
+          taxIdLabel: packActif.taxIdLabel,
+          locale: packActif.defaultLocale,
+          language: langue || packActif.defaultLanguage,
+          timezone: packActif.defaultTimezone,
+          dateFormat: packActif.dateFormat,
+          countryPackCode: packActif.code,
+          accountingStandard: packActif.accountingStandard,
+          indirectTaxLabel: packActif.indirectTaxName,
+          taxAuthorityName: packActif.taxAuthorityName,
           fiscalYearStartMonth: insMoisExercice,
           planTier: planTierCompat,
           planCode: insPlanCode,
@@ -925,7 +1001,7 @@ export function PageAccueilPublique() {
           twoFactorEnabled: ins2FA,
         });
         if (!res.ok) {
-          setErreurInscription(res.error || "Impossible de créer l'espace avec Google.");
+          setErreurInscription(res.error || tr.acces.insErrGoogle);
         }
         return;
       }
@@ -944,11 +1020,11 @@ export function PageAccueilPublique() {
         fullName: insNom,
       });
       if (!evalInsMdp.valide) {
-        setErreurInscription(evalInsMdp.erreurs[0] || 'Choisissez un mot de passe plus robuste (8+ caractères).');
+        setErreurInscription(evalInsMdp.erreurs[0] || tr.acces.insErrMdpRobuste);
         return;
       }
       if (insMotDePasse !== insConfirmation) {
-        setErreurInscription('Les deux mots de passe ne correspondent pas.');
+        setErreurInscription(tr.acces.insErrMdpCorrespondance);
         return;
       }
       const res = await inscrireNouvelEspace({
@@ -959,10 +1035,20 @@ export function PageAccueilPublique() {
         password: insMotDePasse,
         companyName: insSociete,
         sector: insSecteur,
-        country: insPays,
-        city: insVille,
+        country: insPays.trim() || packActif.countryName,
+        companyCountryCode: packActif.countryCode,
+        city: insVille.trim() || packActif.defaultCity,
         primaryCurrency: insDevise,
         nif: insNif,
+        taxIdLabel: packActif.taxIdLabel,
+        locale: packActif.defaultLocale,
+        language: langue || packActif.defaultLanguage,
+        timezone: packActif.defaultTimezone,
+        dateFormat: packActif.dateFormat,
+        countryPackCode: packActif.code,
+        accountingStandard: packActif.accountingStandard,
+        indirectTaxLabel: packActif.indirectTaxName,
+        taxAuthorityName: packActif.taxAuthorityName,
         fiscalYearStartMonth: insMoisExercice,
         planTier: planTierCompat,
         planCode: insPlanCode,
@@ -972,7 +1058,7 @@ export function PageAccueilPublique() {
         twoFactorEnabled: ins2FA,
       });
       if (!res.ok) {
-        setErreurInscription(res.error || "Impossible de créer l'espace.");
+        setErreurInscription(res.error || tr.acces.insErrCreation);
       }
     } finally {
       setInscriptionEnCours(false);
@@ -1008,7 +1094,7 @@ export function PageAccueilPublique() {
       twoFactorEnabled: inv2FA,
     });
     if (!res.ok) {
-      setErreurInvitation(res.error || "Impossible de valider l'invitation.");
+      setErreurInvitation(res.error || tr.acces.invErrValidation);
     }
   };
 
@@ -1035,16 +1121,16 @@ export function PageAccueilPublique() {
     const courrielValide = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactCourriel.trim());
     if (!contactNom.trim() || !courrielValide) {
       afficherNotification({
-        title: 'Coordonnées incomplètes',
-        description: 'Veuillez indiquer votre nom et une adresse courriel valide.',
+        title: tr.contact.errTitre,
+        description: tr.contact.errDesc,
         variant: 'erreur',
       });
       return;
     }
     setDemandeEnvoyee(true);
     afficherNotification({
-      title: 'Demande enregistrée (simulation locale)',
-      description: `Merci ${contactNom.trim()}. Aucune donnée n'est transmise vers un serveur externe.`,
+      title: tr.contact.succesTitre,
+      description: t('accueil.contact.succesDesc', undefined, { nom: contactNom.trim() }),
       variant: 'succes',
     });
   };
@@ -1077,31 +1163,43 @@ export function PageAccueilPublique() {
               href="#modules"
               className="hover:text-slate-900 dark:hover:text-slate-100 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Capacités
+              {tr.nav.capacites}
             </a>
             <a
               href="#comptabilite"
               className="hover:text-slate-900 dark:hover:text-slate-100 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Comptabilité
+              {tr.nav.comptabilite}
             </a>
             <a
               href="#secteurs"
               className="hover:text-slate-900 dark:hover:text-slate-100 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Secteurs
+              {tr.nav.secteurs}
             </a>
             <a
               href="#acces-espace"
               className="hover:text-slate-900 dark:hover:text-slate-100 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Sécurité &amp; accès
+              {tr.nav.securiteAcces}
             </a>
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <select
+              aria-label={tr.nav.langueLabel}
+              value={langue}
+              onChange={(e) => definirLangueInterface(e.target.value as CodeLangue)}
+              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              {LANGUES_SUPPORTEES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.shortLabel} — {l.label}
+                </option>
+              ))}
+            </select>
             <BoutonPrincipal onClick={gererConnexionSession}>
-              {isAuthenticated ? 'Reprendre ma session' : 'Se connecter'}
+              {isAuthenticated ? tr.nav.reprendreSession : tr.nav.seConnecter}
               <ArrowRight className="w-4 h-4" />
             </BoutonPrincipal>
           </div>
@@ -1123,17 +1221,16 @@ export function PageAccueilPublique() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center">
               <p className="text-xs font-semibold tracking-wide text-emerald-700 dark:text-emerald-400">
-                Gestion financière &amp; partie double pour PME
+                {tr.hero.eyebrow}
               </p>
               <h1
                 className="mt-3 font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.08] max-w-2xl"
                 style={{ fontSize: 'clamp(2.25rem, 3.8vw, 3.4rem)', textWrap: 'balance' }}
               >
-                La comptabilité en partie double pensée pour les PME exigeantes.
+                {tr.hero.titre}
               </h1>
               <p className="mt-5 text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-[62ch]">
-                Facturation multi-devises HTG et USD, flux bancaires rapprochés, gestion de stocks, paie locale et états
-                financiers calculés directement depuis un grand livre unique et vérifiable.
+                {tr.hero.sousTitre}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -1146,7 +1243,7 @@ export function PageAccueilPublique() {
                     }
                   }}
                 >
-                  {isAuthenticated ? "Revenir dans l'application" : 'Créer un compte entreprise'}
+                  {isAuthenticated ? tr.hero.boutonRevenir : tr.hero.boutonCreer}
                   <ArrowRight className="w-4 h-4" />
                 </BoutonPrincipal>
                 <button
@@ -1154,12 +1251,12 @@ export function PageAccueilPublique() {
                   onClick={() => allerVersAcces('invitation')}
                   className="text-sm font-semibold text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-400 underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Rejoindre sur invitation
+                  {tr.hero.boutonInvitation}
                 </button>
               </div>
 
               <div className="mt-6 text-xs text-slate-500 dark:text-slate-400">
-                Environnement de démonstration local dans le navigateur · Aucune connexion bancaire réelle ni envoi serveur.
+                {tr.hero.noteDemo}
               </div>
             </div>
 
@@ -1168,7 +1265,7 @@ export function PageAccueilPublique() {
                 {!erreurHeroImg ? (
                   <img
                     src={heroBureauImg}
-                    alt="Espace de travail financier ClairLivre présentant des graphiques et journaux comptables"
+                    alt={tr.hero.imageAlt}
                     referrerPolicy="no-referrer"
                     onError={() => setErreurHeroImg(true)}
                     className="w-full h-full object-cover"
@@ -1178,10 +1275,10 @@ export function PageAccueilPublique() {
                     <Calculator className="w-10 h-10 text-emerald-600" />
                     <div>
                       <div className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                        Grand livre unique en partie double
+                        {tr.hero.fallbackTitre}
                       </div>
                       <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                        Chaque opération génère des écritures équilibrées Débit = Crédit en centimes entiers.
+                        {tr.hero.fallbackDesc}
                       </p>
                     </div>
                   </div>
@@ -1194,34 +1291,34 @@ export function PageAccueilPublique() {
           <div className="mt-12 pt-8 pb-8 border-y border-slate-200 dark:border-slate-800 grid grid-cols-2 lg:grid-cols-4 gap-6">
             <div>
               <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                17 modules
+                {tr.faits.m1Titre}
               </div>
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Ventes, achats, banque, paie, projets, stocks &amp; immobilisations
+                {tr.faits.m1Desc}
               </div>
             </div>
             <div>
               <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                Débit = Crédit
+                {tr.faits.m2Titre}
               </div>
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Équilibre imposé en centimes entiers sur chaque écriture validée
+                {tr.faits.m2Desc}
               </div>
             </div>
             <div>
               <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                SHA-256
+                {tr.faits.m3Titre}
               </div>
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Chaînage cryptographique du grand livre, de l'audit et des exports JSON
+                {tr.faits.m3Desc}
               </div>
             </div>
             <div>
               <div className="font-display text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                4 devises
+                {tr.faits.m4Titre}
               </div>
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                HTG, USD, EUR et CAD avec calcul des écarts de change réalisés
+                {tr.faits.m4Desc}
               </div>
             </div>
           </div>
@@ -1231,16 +1328,15 @@ export function PageAccueilPublique() {
         <section id="modules" className="max-w-[1320px] mx-auto px-4 sm:px-6 py-12">
           <div className="max-w-2xl">
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Des opérations quotidiennes jusqu'aux états financiers.
+              {tr.capacites.titre}
             </h2>
             <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-300">
-              Chaque écran opérationnel produit directement les écritures comptables correspondantes et alimente en
-              temps réel le bilan, le compte de résultat et les tableaux de trésorerie.
+              {tr.capacites.sousTitre}
             </p>
           </div>
 
           <div id="comptabilite" className="mt-8 grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {CAPACITES_PHARES.map((cap) => (
+            {capacitesPhares.map((cap) => (
               <article
                 key={cap.numero}
                 className={`${cap.span} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between`}
@@ -1273,22 +1369,21 @@ export function PageAccueilPublique() {
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="max-w-2xl">
                 <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                  Plans comptables adaptés à six secteurs d'activité.
+                  {tr.secteurs.titre}
                 </h2>
                 <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-                  Créez plusieurs dossiers d'entreprises isolés avec exercice fiscal configurable (par défaut du 1er
-                  octobre au 30 septembre) et taxes paramétrables.
+                  {tr.secteurs.sousTitre}
                 </p>
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Multi-entreprises inclus dans l'espace local
+                {tr.secteurs.badgeMulti}
               </div>
             </div>
 
             <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-6">
-              {SECTEURS_SUPPORTES.map((sec) => (
+              {secteursSupportes.map((sec) => (
                 <div
-                  key={sec.nom}
+                  key={sec.id}
                   className="pt-4 border-t border-slate-200 dark:border-slate-800"
                 >
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{sec.nom}</h3>
@@ -1309,14 +1404,13 @@ export function PageAccueilPublique() {
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                   <Lock className="w-3.5 h-3.5" />
-                  <span>Compte utilisateur &amp; gestion multi-dossiers</span>
+                  <span>{tr.acces.badge}</span>
                 </div>
                 <h2 className="mt-2 font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  Accéder à ClairLivre ou créer votre entreprise
+                  {tr.acces.titre}
                 </h2>
                 <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                  Connectez-vous avec votre courriel, démarrez un nouvel espace d'entreprise avec plan comptable adapté,
-                  ou acceptez une invitation reçue d'un administrateur.
+                  {tr.acces.sousTitre}
                 </p>
 
                 <div className="mt-5">
@@ -1329,11 +1423,11 @@ export function PageAccueilPublique() {
                       setErreurInvitation(null);
                     }}
                     tabs={[
-                      { id: 'connexion', label: 'Se connecter' },
-                      { id: 'inscription', label: 'Créer un compte' },
+                      { id: 'connexion', label: tr.acces.tabConnexion },
+                      { id: 'inscription', label: tr.acces.tabInscription },
                       {
                         id: 'invitation',
-                        label: 'Rejoindre sur invitation',
+                        label: tr.acces.tabInvitation,
                         count: invitationsEnAttenteDisponibles.length || undefined,
                       },
                     ]}
@@ -1353,11 +1447,10 @@ export function PageAccueilPublique() {
                               </div>
                               <div>
                                 <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                  Réinitialiser votre mot de passe
+                                  {tr.acces.resetTitre}
                                 </div>
                                 <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                                  Saisissez votre courriel, nom d'utilisateur ou téléphone vérifié pour recevoir un code à
-                                  usage unique.
+                                  {tr.acces.resetDesc}
                                 </p>
                               </div>
                             </div>
@@ -1365,7 +1458,7 @@ export function PageAccueilPublique() {
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                               <div className="sm:col-span-2">
                                 <label htmlFor="reset-identifier" className="block text-xs font-semibold mb-1">
-                                  Courriel, nom d'utilisateur ou téléphone *
+                                  {tr.acces.resetLabelIdentifiant}
                                 </label>
                                 <input
                                   id="reset-identifier"
@@ -1374,13 +1467,13 @@ export function PageAccueilPublique() {
                                   autoFocus
                                   value={resetIdentifiant}
                                   onChange={(e) => setResetIdentifiant(e.target.value)}
-                                  placeholder="nom@entreprise.ht ou nadege"
+                                  placeholder={tr.acces.resetPlaceholderIdentifiant}
                                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                 />
                               </div>
                               <div>
                                 <label htmlFor="reset-canal" className="block text-xs font-semibold mb-1">
-                                  Canal d'envoi
+                                  {tr.acces.resetLabelCanal}
                                 </label>
                                 <select
                                   id="reset-canal"
@@ -1388,9 +1481,9 @@ export function PageAccueilPublique() {
                                   onChange={(e) => setResetCanal(e.target.value as 'auto' | 'email' | 'sms')}
                                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                                 >
-                                  <option value="auto">Automatique</option>
-                                  <option value="email">Courriel</option>
-                                  <option value="sms">SMS (numéro vérifié)</option>
+                                  <option value="auto">{tr.acces.resetCanalAuto}</option>
+                                  <option value="email">{tr.acces.resetCanalEmail}</option>
+                                  <option value="sms">{tr.acces.resetCanalSms}</option>
                                 </select>
                               </div>
                             </div>
@@ -1410,10 +1503,10 @@ export function PageAccueilPublique() {
                                 }}
                                 className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                               >
-                                Retour à la connexion
+                                {tr.acces.resetRetour}
                               </button>
                               <BoutonPrincipal type="submit" disabled={resetEnCours}>
-                                {resetEnCours ? 'Envoi en cours…' : 'Envoyer le code de réinitialisation'}
+                                {resetEnCours ? tr.acces.resetEnvoiEnCours : tr.acces.resetEnvoyer}
                                 <ArrowRight className="w-4 h-4" />
                               </BoutonPrincipal>
                             </div>
@@ -1424,13 +1517,24 @@ export function PageAccueilPublique() {
                           <div className="p-4 sm:p-5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-4">
                             <div>
                               <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                Vérifiez le code reçu et définissez un nouveau mot de passe
+                                {tr.acces.resetEtape2Titre}
                               </div>
                               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                                 {resetChallenge.message ||
-                                  `Un code à 6 chiffres a été envoyé par ${resetChallenge.channel === 'sms' ? 'SMS' : 'courriel'}.`}{' '}
+                                  t('accueil.acces.resetMsgDefaut', undefined, {
+                                    canal:
+                                      resetChallenge.channel === 'sms'
+                                        ? tr.acces.resetParSms
+                                        : tr.acces.resetParEmail,
+                                  })}{' '}
                                 <span className="font-mono text-slate-500 dark:text-slate-400">
-                                  ({secondesExpirationReset > 0 ? `valide ${formaterMinuteSeconde(secondesExpirationReset)}` : 'expiré'})
+                                  (
+                                  {secondesExpirationReset > 0
+                                    ? t('accueil.acces.resetValidePendant', undefined, {
+                                        duree: formaterMinuteSeconde(secondesExpirationReset),
+                                      })
+                                    : tr.acces.resetExpire}
+                                  )
                                 </span>
                               </p>
                             </div>
@@ -1438,7 +1542,7 @@ export function PageAccueilPublique() {
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                               <div>
                                 <label htmlFor="reset-code" className="block text-xs font-semibold mb-1">
-                                  Code à 6 chiffres *
+                                  {tr.acces.resetLabelCode}
                                 </label>
                                 <input
                                   id="reset-code"
@@ -1456,7 +1560,7 @@ export function PageAccueilPublique() {
                               </div>
                               <div>
                                 <label htmlFor="reset-new-password" className="block text-xs font-semibold mb-1">
-                                  Nouveau mot de passe (8+ car.) *
+                                  {tr.acces.resetLabelNouveauMdp}
                                 </label>
                                 <ChampMotDePasse
                                   id="reset-new-password"
@@ -1470,7 +1574,7 @@ export function PageAccueilPublique() {
                               </div>
                               <div>
                                 <label htmlFor="reset-confirm-password" className="block text-xs font-semibold mb-1">
-                                  Confirmer *
+                                  {tr.acces.resetLabelConfirmer}
                                 </label>
                                 <ChampMotDePasse
                                   id="reset-confirm-password"
@@ -1506,7 +1610,9 @@ export function PageAccueilPublique() {
                                   className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
                                 >
                                   <RefreshCw className="w-3.5 h-3.5" />
-                                  {secondesRenvoiReset > 0 ? `Renvoyer (${secondesRenvoiReset}s)` : 'Renvoyer le code'}
+                                  {secondesRenvoiReset > 0
+                                    ? t('accueil.acces.smsRenvoyerDans', undefined, { sec: secondesRenvoiReset })
+                                    : tr.acces.smsRenvoyer}
                                 </button>
                                 <button
                                   type="button"
@@ -1516,14 +1622,14 @@ export function PageAccueilPublique() {
                                   }}
                                   className="text-xs text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                                 >
-                                  Modifier l'identifiant
+                                  {tr.acces.resetModifierIdentifiant}
                                 </button>
                               </div>
                               <BoutonPrincipal
                                 type="submit"
                                 disabled={resetEnCours || resetCode.length !== 6 || secondesExpirationReset <= 0}
                               >
-                                {resetEnCours ? 'Validation…' : 'Enregistrer le nouveau mot de passe'}
+                                {resetEnCours ? tr.acces.resetValidationEnCours : tr.acces.resetEnregistrer}
                                 <ArrowRight className="w-4 h-4" />
                               </BoutonPrincipal>
                             </div>
@@ -1539,10 +1645,10 @@ export function PageAccueilPublique() {
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                                Vérification par code SMS
+                                {tr.acces.smsTitre}
                               </div>
                               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                                Un code à 6 chiffres vient d’être envoyé au numéro{' '}
+                                {tr.acces.smsEnvoyeA}{' '}
                                 <strong className="font-mono text-slate-900 dark:text-slate-100">
                                   {pendingPhoneChallenge.maskedPhone}
                                 </strong>
@@ -1550,15 +1656,17 @@ export function PageAccueilPublique() {
                               </p>
                               <div className="mt-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-400">
                                 {secondesExpirationOtp > 0
-                                  ? `Expire dans ${formaterMinuteSeconde(secondesExpirationOtp)}`
-                                  : 'Code expiré — demandez un nouveau code.'}
+                                  ? t('accueil.acces.smsExpireDans', undefined, {
+                                      duree: formaterMinuteSeconde(secondesExpirationOtp),
+                                    })
+                                  : tr.acces.smsCodeExpire}
                               </div>
                             </div>
                           </div>
 
                           <div>
                             <label htmlFor="login-sms-otp" className="block text-xs font-semibold mb-1.5">
-                              Code de vérification à 6 chiffres *
+                              {tr.acces.smsLabelCode}
                             </label>
                             <input
                               id="login-sms-otp"
@@ -1590,7 +1698,7 @@ export function PageAccueilPublique() {
                                 secondesExpirationOtp <= 0
                               }
                             >
-                              {connexionEnCours ? 'Vérification…' : 'Valider le code'}
+                              {connexionEnCours ? tr.acces.smsVerifEnCours : tr.acces.smsValider}
                               <ArrowRight className="w-4 h-4" />
                             </BoutonPrincipal>
                             <BoutonSecondaire
@@ -1600,8 +1708,8 @@ export function PageAccueilPublique() {
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
                               {secondesRenvoiOtp > 0
-                                ? `Renvoyer (${secondesRenvoiOtp}s)`
-                                : 'Renvoyer le code'}
+                                ? t('accueil.acces.smsRenvoyerDans', undefined, { sec: secondesRenvoiOtp })
+                                : tr.acces.smsRenvoyer}
                             </BoutonSecondaire>
                             <button
                               type="button"
@@ -1612,7 +1720,7 @@ export function PageAccueilPublique() {
                               }}
                               className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline px-2 py-1.5 cursor-pointer"
                             >
-                              Modifier le numéro / Retour
+                              {tr.acces.smsModifierNumero}
                             </button>
                           </div>
                         </div>
@@ -1628,14 +1736,14 @@ export function PageAccueilPublique() {
                           >
                             <IconeGoogle className="w-4 h-4" />
                             <span className="whitespace-nowrap">
-                              {googleEnCours ? 'Vérification Google…' : 'Continuer avec Google'}
+                              {googleEnCours ? tr.acces.verifGoogleEnCours : tr.acces.continuerGoogle}
                             </span>
                           </button>
 
                           <div className="relative flex items-center py-1">
                             <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
                             <span className="mx-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
-                              ou
+                              {tr.acces.ou}
                             </span>
                             <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
                           </div>
@@ -1643,7 +1751,7 @@ export function PageAccueilPublique() {
 
                         <div
                           role="tablist"
-                          aria-label="Mode de connexion"
+                          aria-label={tr.acces.modeConnexionAria}
                           className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
                         >
                           <button
@@ -1661,7 +1769,7 @@ export function PageAccueilPublique() {
                             }`}
                           >
                             <Mail className="w-3.5 h-3.5 shrink-0" />
-                            <span>E-mail ou nom d'utilisateur</span>
+                            <span>{tr.acces.tabEmailUsername}</span>
                           </button>
                           <button
                             type="button"
@@ -1679,7 +1787,7 @@ export function PageAccueilPublique() {
                             }`}
                           >
                             <Phone className="w-3.5 h-3.5 shrink-0" />
-                            <span>Numéro de téléphone</span>
+                            <span>{tr.acces.tabTelephone}</span>
                           </button>
                         </div>
 
@@ -1690,7 +1798,7 @@ export function PageAccueilPublique() {
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                                   <div>
                                     <label htmlFor="login-identifier" className="block text-xs font-semibold mb-1">
-                                      Adresse e-mail ou nom d'utilisateur *
+                                      {tr.acces.labelIdentifiant}
                                     </label>
                                     <input
                                       id="login-identifier"
@@ -1699,13 +1807,13 @@ export function PageAccueilPublique() {
                                       required
                                       value={loginIdentifiant}
                                       onChange={(e) => setLoginIdentifiant(e.target.value)}
-                                      placeholder="nom@entreprise.ht ou nadege"
+                                      placeholder={tr.acces.placeholderIdentifiant}
                                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                     />
                                   </div>
                                   <div>
                                     <label htmlFor="login-password" className="block text-xs font-semibold mb-1">
-                                      Mot de passe *
+                                      {tr.acces.labelMotDePasse}
                                     </label>
                                     <ChampMotDePasse
                                       id="login-password"
@@ -1714,7 +1822,7 @@ export function PageAccueilPublique() {
                                       minLength={6}
                                       value={loginMotDePasse}
                                       onChange={(e) => setLoginMotDePasse(e.target.value)}
-                                      placeholder="Au moins 6 caractères"
+                                      placeholder={tr.acces.placeholderMotDePasse}
                                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                     />
                                   </div>
@@ -1725,16 +1833,13 @@ export function PageAccueilPublique() {
                                   </div>
                                 )}
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                  <span>
-                                    Saisissez votre adresse courriel ou votre nom d'utilisateur personnel et votre mot de
-                                    passe.
-                                  </span>
+                                  <span>{tr.acces.aideIdentifiant}</span>
                                   <button
                                     type="button"
                                     onClick={ouvrirMotDePasseOublie}
                                     className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
                                   >
-                                    Mot de passe oublié ?
+                                    {tr.acces.motDePasseOublie}
                                   </button>
                                 </div>
                               </>
@@ -1744,17 +1849,17 @@ export function PageAccueilPublique() {
                                   <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                                   <div>
                                     <div className="font-bold text-slate-900 dark:text-slate-100">
-                                      Vérification en deux étapes (simulation locale 2FA)
+                                      {tr.acces.titre2FA}
                                     </div>
                                     <div className="text-slate-600 dark:text-slate-300 mt-0.5">
-                                      Compte : <strong>{etape2FA.name}</strong> · {etape2FA.role} ·{' '}
+                                      {tr.acces.compteLabel} <strong>{etape2FA.name}</strong> · {etape2FA.role} ·{' '}
                                       {etape2FA.companyName}
                                     </div>
                                   </div>
                                 </div>
                                 <div>
                                   <label htmlFor="login-2fa" className="block text-xs font-semibold mb-1">
-                                    Code à 6 chiffres (simulation locale, ex : 482910) *
+                                    {tr.acces.code2FALabel}
                                   </label>
                                   <input
                                     id="login-2fa"
@@ -1771,7 +1876,7 @@ export function PageAccueilPublique() {
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <BoutonPrincipal type="submit" disabled={connexionEnCours}>
-                                    Valider le code 2FA <ArrowRight className="w-4 h-4" />
+                                    {tr.acces.valider2FA} <ArrowRight className="w-4 h-4" />
                                   </BoutonPrincipal>
                                   <BoutonSecondaire
                                     onClick={() => {
@@ -1780,7 +1885,7 @@ export function PageAccueilPublique() {
                                       setErreurConnexion(null);
                                     }}
                                   >
-                                    Changer de compte
+                                    {tr.acces.changerCompte}
                                   </BoutonSecondaire>
                                 </div>
                               </div>
@@ -1795,17 +1900,17 @@ export function PageAccueilPublique() {
                             {!etape2FA && (
                               <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                                  Pas encore de dossier ?{' '}
+                                  {tr.acces.pasDeDossier}{' '}
                                   <button
                                     type="button"
                                     onClick={() => setOngletAcces('inscription')}
                                     className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                                   >
-                                    Créer un compte
+                                    {tr.acces.tabInscription}
                                   </button>
                                 </div>
                                 <BoutonPrincipal type="submit" disabled={connexionEnCours}>
-                                  {connexionEnCours ? 'Connexion…' : 'Se connecter'}
+                                  {connexionEnCours ? tr.acces.connexionEnCours : tr.acces.boutonConnexion}
                                   <ArrowRight className="w-4 h-4" />
                                 </BoutonPrincipal>
                               </div>
@@ -1815,7 +1920,7 @@ export function PageAccueilPublique() {
                           <form onSubmit={gererSoumissionTelephone} className="space-y-4">
                             <ChampTelephoneInternational
                               id="login-phone"
-                              label="Numéro de téléphone vérifié"
+                              label={tr.acces.labelTelVerifie}
                               countryCode={loginPaysTelephone}
                               value={loginNumeroTelephone}
                               onChangeCountry={setLoginPaysTelephone}
@@ -1825,7 +1930,7 @@ export function PageAccueilPublique() {
 
                             <div>
                               <label htmlFor="login-phone-password" className="block text-xs font-semibold mb-1">
-                                Mot de passe *
+                                {tr.acces.labelMotDePasse}
                               </label>
                               <ChampMotDePasse
                                 id="login-phone-password"
@@ -1834,22 +1939,21 @@ export function PageAccueilPublique() {
                                 minLength={6}
                                 value={loginTelephoneMotDePasse}
                                 onChange={(e) => setLoginTelephoneMotDePasse(e.target.value)}
-                                placeholder="Votre mot de passe habituel"
+                                placeholder={tr.acces.placeholderMdpHabituel}
                                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                               />
                             </div>
 
                             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                               <span>
-                                Un code de confirmation à 6 chiffres sera envoyé par SMS après validation de votre mot de
-                                passe. Le numéro doit être vérifié dans <strong>Mon profil</strong>.
+                                {tr.acces.aideSmsPrefix} <strong>{tr.acces.monProfil}</strong>.
                               </span>
                               <button
                                 type="button"
                                 onClick={ouvrirMotDePasseOublie}
                                 className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0 cursor-pointer"
                               >
-                                Mot de passe oublié ?
+                                {tr.acces.motDePasseOublie}
                               </button>
                             </div>
 
@@ -1861,17 +1965,17 @@ export function PageAccueilPublique() {
 
                             <div className="flex flex-wrap items-center justify-between gap-3">
                               <div className="text-xs text-slate-500 dark:text-slate-400">
-                                Pas encore de dossier ?{' '}
+                                {tr.acces.pasDeDossier}{' '}
                                 <button
                                   type="button"
                                   onClick={() => setOngletAcces('inscription')}
                                   className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                                 >
-                                  Créer un compte
+                                  {tr.acces.tabInscription}
                                 </button>
                               </div>
                               <BoutonPrincipal type="submit" disabled={connexionEnCours}>
-                                {connexionEnCours ? 'Envoi du code…' : 'Continuer'}
+                                {connexionEnCours ? tr.acces.envoiCodeEnCours : tr.acces.continuer}
                                 <ArrowRight className="w-4 h-4" />
                               </BoutonPrincipal>
                             </div>
@@ -1884,10 +1988,10 @@ export function PageAccueilPublique() {
                     <div className="pt-5 border-t border-slate-200 dark:border-slate-800">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                         <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Accès rapide aux dossiers de démonstration (1 clic)
+                          {tr.acces.demoTitre}
                         </div>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Cliquez sur un profil pour pré-remplir ou ouvrir directement
+                          {tr.acces.demoSousTitre}
                         </span>
                       </div>
 
@@ -1896,7 +2000,7 @@ export function PageAccueilPublique() {
                           htmlFor="accueil-select-entreprise"
                           className="sr-only"
                         >
-                          Dossier entreprise
+                          {tr.acces.demoSelectLabel}
                         </label>
                         <div className="relative">
                           <Building2 className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1950,7 +2054,7 @@ export function PageAccueilPublique() {
                                   {su.name}
                                 </div>
                                 <div className="text-[11px] text-amber-800 dark:text-amber-300 truncate">
-                                  Superutilisateur plateforme · {su.email}
+                                  {tr.acces.demoSuperuserLabel} · {su.email}
                                 </div>
                               </div>
                             </div>
@@ -1962,7 +2066,7 @@ export function PageAccueilPublique() {
                               }}
                               className="px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 hover:border-amber-500 text-[11px] font-semibold text-amber-800 dark:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              Console plateforme
+                              {tr.acces.demoConsoleBtn}
                             </button>
                           </div>
                         ))}
@@ -2009,7 +2113,7 @@ export function PageAccueilPublique() {
                                 }}
                                 className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                               >
-                                Ouvrir (démo)
+                                {tr.acces.demoOuvrirBtn}
                               </button>
                             </div>
                           );
@@ -2023,11 +2127,11 @@ export function PageAccueilPublique() {
                 {ongletAcces === 'inscription' && !plateforme.allowPublicSignup && (
                   <div className="mt-6 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-600 dark:text-slate-300 space-y-2">
                     <div className="font-bold text-slate-900 dark:text-slate-100">
-                      Création publique de compte désactivée
+                      {tr.acces.insPubDesactiveeTitre}
                     </div>
                     <p>
-                      L'administrateur de {plateforme.platformName} a restreint la création libre d'espaces. Utilisez
-                      l'onglet <strong>Rejoindre sur invitation</strong> ou connectez-vous avec vos identifiants.
+                      {t('accueil.acces.insPubDesactiveeDesc1', undefined, { nom: plateforme.platformName })}{' '}
+                      <strong>{tr.acces.tabInvitation}</strong> {tr.acces.insPubDesactiveeDesc2}
                     </p>
                   </div>
                 )}
@@ -2036,11 +2140,11 @@ export function PageAccueilPublique() {
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
                       <div className="flex items-center gap-2">
                         <UserPlus className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>1. Votre identifiant personnel (Propriétaire du dossier)</span>
+                        <span>{tr.acces.insEtape1}</span>
                       </div>
                       {googleOnboarding && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Vérifié par Google
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {tr.acces.insVerifieGoogle}
                         </span>
                       )}
                     </div>
@@ -2055,13 +2159,13 @@ export function PageAccueilPublique() {
                         >
                           <IconeGoogle className="w-4 h-4" />
                           <span className="whitespace-nowrap">
-                            {googleEnCours ? 'Vérification Google…' : 'Continuer avec Google'}
+                            {googleEnCours ? tr.acces.verifGoogleEnCours : tr.acces.continuerGoogle}
                           </span>
                         </button>
                         <div className="relative flex items-center py-0.5">
                           <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
                           <span className="mx-3 text-[11px] font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
-                            ou remplir vos identifiants manuellement
+                            {tr.acces.ouManuellement}
                           </span>
                           <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
                         </div>
@@ -2071,7 +2175,7 @@ export function PageAccueilPublique() {
                         <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-100">
                           <IconeGoogle className="w-4 h-4" />
                           <span>
-                            Compte Google vérifié : <strong>{googleOnboarding.email}</strong>
+                            {tr.acces.insCompteGoogleVerifie} <strong>{googleOnboarding.email}</strong>
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
@@ -2080,7 +2184,7 @@ export function PageAccueilPublique() {
                             onClick={() => void ouvrirModaleGoogle({ flow: 'register' })}
                             className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                           >
-                            Changer de compte
+                            {tr.acces.changerCompte}
                           </button>
                           <button
                             type="button"
@@ -2091,7 +2195,7 @@ export function PageAccueilPublique() {
                             }}
                             className="font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
                           >
-                            Saisie classique
+                            {tr.acces.insSaisieClassique}
                           </button>
                         </div>
                       </div>
@@ -2100,7 +2204,7 @@ export function PageAccueilPublique() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="ins-nom" className="block text-xs font-semibold mb-1">
-                          Nom et prénom *
+                          {tr.acces.insLabelNom}
                         </label>
                         <input
                           id="ins-nom"
@@ -2109,7 +2213,7 @@ export function PageAccueilPublique() {
                           readOnly={Boolean(googleOnboarding)}
                           value={insNom}
                           onChange={(e) => setInsNom(e.target.value)}
-                          placeholder="Ex : Claire-Rose Auguste"
+                          placeholder={tr.acces.insPlaceholderNom}
                           className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
                             googleOnboarding
                               ? 'bg-slate-100 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 cursor-not-allowed'
@@ -2119,7 +2223,7 @@ export function PageAccueilPublique() {
                       </div>
                       <div>
                         <label htmlFor="ins-courriel" className="block text-xs font-semibold mb-1">
-                          Adresse courriel *
+                          {tr.acces.insLabelCourriel}
                         </label>
                         <input
                           id="ins-courriel"
@@ -2128,7 +2232,7 @@ export function PageAccueilPublique() {
                           readOnly={Boolean(googleOnboarding)}
                           value={insCourriel}
                           onChange={(e) => setInsCourriel(e.target.value)}
-                          placeholder="claire@monentreprise.ht"
+                          placeholder={tr.acces.insPlaceholderCourriel}
                           className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
                             googleOnboarding
                               ? 'bg-slate-100 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 cursor-not-allowed'
@@ -2139,32 +2243,32 @@ export function PageAccueilPublique() {
                       <div className="sm:col-span-2">
                         <ChampTelephoneInternational
                           id="ins-telephone"
-                          label="Numéro de téléphone mobile (optionnel)"
+                          label={tr.acces.insLabelTelOpt}
                           countryCode={insPaysTelephone}
                           value={insTelephone}
                           onChangeCountry={setInsPaysTelephone}
                           onChangeValue={setInsTelephone}
-                          hint="Recommandé pour activer la connexion par téléphone + code SMS (vérifiable ensuite dans Mon profil)."
+                          hint={tr.acces.insAideTelOpt}
                         />
                       </div>
                       {!googleOnboarding && (
                         <>
                           <div className="sm:col-span-2">
                             <label htmlFor="ins-username" className="block text-xs font-semibold mb-1">
-                              Nom d'utilisateur (optionnel)
+                              {tr.acces.insLabelUsernameOpt}
                             </label>
                             <input
                               id="ins-username"
                               type="text"
                               value={insUsername}
                               onChange={(e) => setInsUsername(e.target.value)}
-                              placeholder="Ex : claire.auguste (3 à 50 car., sans @)"
+                              placeholder={tr.acces.insPlaceholderUsernameOpt}
                               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             />
                           </div>
                           <div>
                             <label htmlFor="ins-pass" className="block text-xs font-semibold mb-1">
-                              Mot de passe (8+ car.) *
+                              {tr.acces.insLabelMdp}
                             </label>
                             <ChampMotDePasse
                               id="ins-pass"
@@ -2178,7 +2282,7 @@ export function PageAccueilPublique() {
                           </div>
                           <div>
                             <label htmlFor="ins-confirm" className="block text-xs font-semibold mb-1">
-                              Confirmer le mot de passe *
+                              {tr.acces.insLabelConfirmMdp}
                             </label>
                             <ChampMotDePasse
                               id="ins-confirm"
@@ -2205,13 +2309,13 @@ export function PageAccueilPublique() {
 
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
                       <Building2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>2. Paramétrage initial de l'entreprise &amp; exercice fiscal</span>
+                      <span>{tr.acces.insEtape2}</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="ins-societe" className="block text-xs font-semibold mb-1">
-                          Raison sociale *
+                          {tr.acces.insLabelSociete}
                         </label>
                         <input
                           id="ins-societe"
@@ -2219,13 +2323,13 @@ export function PageAccueilPublique() {
                           required
                           value={insSociete}
                           onChange={(e) => setInsSociete(e.target.value)}
-                          placeholder="Ex : Épicerie Soleil S.A."
+                          placeholder={tr.acces.insPlaceholderSociete}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                       <div>
                         <label htmlFor="ins-secteur" className="block text-xs font-semibold mb-1">
-                          Secteur (plan comptable)
+                          {tr.acces.insLabelSecteur}
                         </label>
                         <select
                           id="ins-secteur"
@@ -2233,56 +2337,81 @@ export function PageAccueilPublique() {
                           onChange={(e) => setInsSecteur(e.target.value as ParametresEntreprise['sector'])}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         >
-                          {SECTEURS_SUPPORTES.map((s) => (
+                          {secteursSupportes.map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.nom}
                             </option>
                           ))}
                         </select>
                       </div>
+                      <div className="sm:col-span-2">
+                        <label htmlFor="ins-pack" className="block text-xs font-semibold mb-1">
+                          {tr.acces.insLabelPackPays}
+                        </label>
+                        <select
+                          id="ins-pack"
+                          value={insPackCode}
+                          onChange={(e) => appliquerPackSignup(e.target.value as CodePackPays)}
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          {packsPays.map((p) => (
+                            <option key={p.code} value={p.code}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <div>
                         <label htmlFor="ins-pays" className="block text-xs font-semibold mb-1">
-                          Pays / Région
+                          {tr.acces.insLabelPays}
                         </label>
                         <input
                           id="ins-pays"
                           type="text"
                           value={insPays}
-                          onChange={(e) => setInsPays(e.target.value)}
+                          onChange={(e) => {
+                            setInsRegionalTouched(true);
+                            setInsPays(e.target.value);
+                          }}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
                       </div>
                       <div>
                         <label htmlFor="ins-ville" className="block text-xs font-semibold mb-1">
-                          Ville
+                          {tr.acces.insLabelVille}
                         </label>
                         <input
                           id="ins-ville"
                           type="text"
                           value={insVille}
                           onChange={(e) => setInsVille(e.target.value)}
+                          placeholder={obtenirPackPays(insPackCode).defaultCity}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         />
                       </div>
                       <div>
                         <label htmlFor="ins-devise" className="block text-xs font-semibold mb-1">
-                          Devise principale
+                          {tr.acces.insLabelDevise}
                         </label>
                         <select
                           id="ins-devise"
                           value={insDevise}
-                          onChange={(e) => setInsDevise(e.target.value as CodeDevise)}
+                          onChange={(e) => {
+                            setInsRegionalTouched(true);
+                            setInsDevise(e.target.value as CodeDevise);
+                          }}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         >
-                          <option value="HTG">HTG — Gourde haïtienne</option>
-                          <option value="USD">USD — Dollar américain</option>
-                          <option value="EUR">EUR — Euro</option>
-                          <option value="CAD">CAD — Dollar canadien</option>
+                          {devisesIso.map((d) => (
+                            <option key={d.code} value={d.code}>
+                              {libelleDeviseSelonLangue(d.code, langue)}
+                            </option>
+                          ))}
                         </select>
                       </div>
                       <div>
                         <label htmlFor="ins-exercice" className="block text-xs font-semibold mb-1">
-                          Exercice fiscal
+                          {tr.acces.insLabelExercice}
                         </label>
                         <select
                           id="ins-exercice"
@@ -2290,22 +2419,26 @@ export function PageAccueilPublique() {
                           onChange={(e) => setInsMoisExercice(Number(e.target.value))}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                         >
-                          <option value={10}>1er octobre – 30 septembre</option>
-                          <option value={1}>1er janvier – 31 décembre</option>
+                          <option value={1}>{tr.acces.insExJanDec}</option>
+                          <option value={10}>{tr.acces.insExOctSep}</option>
+                          <option value={4}>{tr.acces.insExAvrMar}</option>
+                          <option value={7}>{tr.acces.insExJulJun}</option>
                         </select>
                       </div>
                     </div>
 
                     <div>
                       <label htmlFor="ins-nif" className="block text-xs font-semibold mb-1">
-                        NIF / Identifiant fiscal (optionnel)
+                        {t('accueil.acces.insLabelNifOpt', undefined, {
+                          label: obtenirPackPays(insPackCode).taxIdLabel,
+                        })}
                       </label>
                       <input
                         id="ins-nif"
                         type="text"
                         value={insNif}
                         onChange={(e) => setInsNif(e.target.value)}
-                        placeholder="000-000-000-0"
+                        placeholder={obtenirPackPays(insPackCode).taxIdPlaceholder}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                       />
                     </div>
@@ -2329,7 +2462,7 @@ export function PageAccueilPublique() {
                         onChange={(e) => setIns2FA(e.target.checked)}
                         className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
-                      <span>Activer la vérification à deux facteurs (2FA) à la connexion</span>
+                      <span>{tr.acces.insActiver2FA}</span>
                     </label>
 
                     {erreurInscription && (
@@ -2340,7 +2473,7 @@ export function PageAccueilPublique() {
 
                     <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Dossier isolé avec plan comptable, taxes et bilan d'ouverture initialisés.
+                        {tr.acces.insNoteIsolement}
                       </span>
                       <BoutonPrincipal
                         type="submit"
@@ -2352,12 +2485,12 @@ export function PageAccueilPublique() {
                         }
                       >
                         {inscriptionEnCours
-                          ? 'Création en cours…'
+                          ? tr.acces.insCreationEnCours
                           : insPlanCode === 'gratuit_limite'
-                            ? 'Créer mon compte gratuit'
+                            ? tr.acces.insCreerGratuit
                             : insModalite === 'essai'
-                              ? "Démarrer l'essai gratuit 30 jours"
-                              : 'Créer et passer au paiement'}{' '}
+                              ? tr.acces.insDemarrerEssai
+                              : tr.acces.insCreerEtPayer}{' '}
                         <ArrowRight className="w-4 h-4" />
                       </BoutonPrincipal>
                     </div>
@@ -2369,16 +2502,13 @@ export function PageAccueilPublique() {
                   <form onSubmit={gererSoumissionInvitation} className="mt-6 space-y-4">
                     <div className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                       <MailPlus className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                      <p>
-                        Un dirigeant ou administrateur peut inviter un comptable externe, un caissier ou un collaborateur
-                        depuis <strong>Utilisateurs &amp; audit</strong>. Saisissez le code reçu pour créer votre accès.
-                      </p>
+                      <p>{tr.acces.invIntro}</p>
                     </div>
 
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                         <label htmlFor="inv-code" className="text-xs font-semibold">
-                          Code d'invitation ou courriel invité *
+                          {tr.acces.invLabelCode}
                         </label>
                         {invitationsEnAttenteDisponibles[0] && (
                           <button
@@ -2391,7 +2521,9 @@ export function PageAccueilPublique() {
                             }}
                             className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                           >
-                            Essayer l'invitation démo ({invitationsEnAttenteDisponibles[0].code})
+                            {t('accueil.acces.invEssayerDemo', undefined, {
+                              code: invitationsEnAttenteDisponibles[0].code,
+                            })}
                           </button>
                         )}
                       </div>
@@ -2401,7 +2533,7 @@ export function PageAccueilPublique() {
                         required
                         value={invCodeOuEmail}
                         onChange={(e) => setInvCodeOuEmail(e.target.value)}
-                        placeholder="Ex : INV-CARAIBE-2026 ou s.toussaint@cabinet-ht.com"
+                        placeholder={tr.acces.invPlaceholderCode}
                         className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
@@ -2409,11 +2541,13 @@ export function PageAccueilPublique() {
                     {invitationReconnue && (
                       <div className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs space-y-1">
                         <div className="font-bold text-emerald-900 dark:text-emerald-100">
-                          Invitation reconnue · {invitationReconnue.companyName}
+                          {t('accueil.acces.invReconnue', undefined, {
+                            societe: invitationReconnue.companyName,
+                          })}
                         </div>
                         <div className="text-emerald-800 dark:text-emerald-200">
-                          Rôle attribué : <strong>{invitationReconnue.role}</strong> · Destinataire prévu :{' '}
-                          {invitationReconnue.recipientName}
+                          {tr.acces.invRoleAttribue} <strong>{invitationReconnue.role}</strong> ·{' '}
+                          {tr.acces.invDestinatairePrevu} {invitationReconnue.recipientName}
                         </div>
                       </div>
                     )}
@@ -2421,7 +2555,7 @@ export function PageAccueilPublique() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label htmlFor="inv-nom" className="block text-xs font-semibold mb-1">
-                          Votre nom complet *
+                          {tr.acces.invLabelNom}
                         </label>
                         <input
                           id="inv-nom"
@@ -2429,13 +2563,13 @@ export function PageAccueilPublique() {
                           required
                           value={invNom}
                           onChange={(e) => setInvNom(e.target.value)}
-                          placeholder="Ex : Sébastien Toussaint"
+                          placeholder={tr.acces.invPlaceholderNom}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                       <div>
                         <label htmlFor="inv-courriel" className="block text-xs font-semibold mb-1">
-                          Votre courriel *
+                          {tr.acces.invLabelCourriel}
                         </label>
                         <input
                           id="inv-courriel"
@@ -2443,7 +2577,7 @@ export function PageAccueilPublique() {
                           required
                           value={invCourriel}
                           onChange={(e) => setInvCourriel(e.target.value)}
-                          placeholder="s.toussaint@cabinet-ht.com"
+                          placeholder={tr.acces.invPlaceholderCourriel}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
@@ -2453,30 +2587,30 @@ export function PageAccueilPublique() {
                       <div className="sm:col-span-2">
                         <ChampTelephoneInternational
                           id="inv-telephone"
-                          label="Numéro de téléphone mobile (optionnel)"
+                          label={tr.acces.insLabelTelOpt}
                           countryCode={invPaysTelephone}
                           value={invTelephone}
                           onChangeCountry={setInvPaysTelephone}
                           onChangeValue={setInvTelephone}
-                          hint="Recommandé pour activer la connexion par téléphone + code SMS (vérifiable ensuite dans Mon profil)."
+                          hint={tr.acces.insAideTelOpt}
                         />
                       </div>
                       <div>
                         <label htmlFor="inv-username" className="block text-xs font-semibold mb-1">
-                          Nom d'utilisateur (optionnel)
+                          {tr.acces.invLabelUsernameOpt}
                         </label>
                         <input
                           id="inv-username"
                           type="text"
                           value={invUsername}
                           onChange={(e) => setInvUsername(e.target.value)}
-                          placeholder="Ex : s.toussaint"
+                          placeholder={tr.acces.invPlaceholderUsernameOpt}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                       <div>
                         <label htmlFor="inv-pass" className="block text-xs font-semibold mb-1">
-                          Mot de passe (8+ car. pour nouveau compte) *
+                          {tr.acces.invLabelMdp}
                         </label>
                         <ChampMotDePasse
                           id="inv-pass"
@@ -2505,7 +2639,7 @@ export function PageAccueilPublique() {
                         onChange={(e) => setInv2FA(e.target.checked)}
                         className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
-                      <span>Activer la double authentification (2FA simulée)</span>
+                      <span>{tr.acces.invActiver2FA}</span>
                     </label>
 
                     {erreurInvitation && (
@@ -2525,7 +2659,9 @@ export function PageAccueilPublique() {
                               }
                               className="font-semibold underline underline-offset-2 cursor-pointer"
                             >
-                              Changer de compte Google ({googleMismatchInfo.invitedEmail})
+                              {t('accueil.acces.invChangerCompteGoogle', undefined, {
+                                email: googleMismatchInfo.invitedEmail,
+                              })}
                             </button>
                           </div>
                         )}
@@ -2534,7 +2670,7 @@ export function PageAccueilPublique() {
 
                     <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        L'accès est activé immédiatement avec les droits du rôle invité.
+                        {tr.acces.invNoteActivation}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
@@ -2551,10 +2687,10 @@ export function PageAccueilPublique() {
                           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer disabled:opacity-60"
                         >
                           <IconeGoogle className="w-4 h-4" />
-                          <span>Accepter l'invitation avec Google</span>
+                          <span>{tr.acces.invAccepterGoogle}</span>
                         </button>
                         <BoutonPrincipal type="submit">
-                          Accepter et rejoindre <ArrowRight className="w-4 h-4" />
+                          {tr.acces.invAccepterRejoindre} <ArrowRight className="w-4 h-4" />
                         </BoutonPrincipal>
                       </div>
                     </div>
@@ -2564,10 +2700,7 @@ export function PageAccueilPublique() {
 
               <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  Sessions et données persistées côté serveur via l'API REST sécurisée (authentification par mot de
-                  passe ou Google OAuth 2.0).
-                </span>
+                <span>{tr.acces.securitePied}</span>
               </div>
             </div>
 
@@ -2576,25 +2709,26 @@ export function PageAccueilPublique() {
               <div>
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   <Landmark className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Accompagnement &amp; paramétrage fiscal</span>
+                  <span>{tr.contact.badge}</span>
                 </div>
                 <h2 className="mt-2 font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Demander une présentation guidée
+                  {tr.contact.titre}
                 </h2>
                 <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Présentez votre secteur et vos obligations fiscales (TCA, retenues à la source, paie). Formulaire de
-                  démonstration local sans envoi externe.
+                  {tr.contact.sousTitre}
                 </p>
 
                 {demandeEnvoyee ? (
                   <div className="mt-6 p-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-100 space-y-2">
                     <div className="flex items-center gap-2 font-bold">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                      Demande enregistrée pour {contactNom}
+                      {t('accueil.contact.enregistreePour', undefined, { nom: contactNom })}
                     </div>
                     <p className="text-emerald-800 dark:text-emerald-200">
-                      Secteur : {contactSecteur} · Courriel : {contactCourriel}. Vous pouvez ouvrir directement l'espace
-                      ci-contre pour tester tous les modules comptables.
+                      {t('accueil.contact.resume', undefined, {
+                        secteur: contactSecteurLibelle,
+                        courriel: contactCourriel,
+                      })}
                     </p>
                     <button
                       type="button"
@@ -2604,14 +2738,14 @@ export function PageAccueilPublique() {
                       }}
                       className="text-xs font-semibold underline cursor-pointer"
                     >
-                      Envoyer une autre demande
+                      {tr.contact.envoyerAutre}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={gererSoumissionContact} className="mt-5 space-y-3.5">
                     <div>
                       <label htmlFor="contact-nom" className="block text-xs font-semibold mb-1">
-                        Nom et prénom *
+                        {tr.contact.labelNom}
                       </label>
                       <input
                         id="contact-nom"
@@ -2619,13 +2753,13 @@ export function PageAccueilPublique() {
                         required
                         value={contactNom}
                         onChange={(e) => setContactNom(e.target.value)}
-                        placeholder="Ex : Marc-Antoine Delva"
+                        placeholder={tr.contact.placeholderNom}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div>
                       <label htmlFor="contact-courriel" className="block text-xs font-semibold mb-1">
-                        Courriel professionnel *
+                        {tr.contact.labelCourriel}
                       </label>
                       <input
                         id="contact-courriel"
@@ -2633,22 +2767,22 @@ export function PageAccueilPublique() {
                         required
                         value={contactCourriel}
                         onChange={(e) => setContactCourriel(e.target.value)}
-                        placeholder="nom@entreprise.ht"
+                        placeholder={dict.auth.emailPlaceholder}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div>
                       <label htmlFor="contact-secteur" className="block text-xs font-semibold mb-1">
-                        Secteur principal
+                        {tr.contact.labelSecteur}
                       </label>
                       <select
                         id="contact-secteur"
-                        value={contactSecteur}
-                        onChange={(e) => setContactSecteur(e.target.value)}
+                        value={contactSecteurId}
+                        onChange={(e) => setContactSecteurId(e.target.value as ParametresEntreprise['sector'])}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                       >
-                        {SECTEURS_SUPPORTES.map((s) => (
-                          <option key={s.nom} value={s.nom}>
+                        {secteursSupportes.map((s) => (
+                          <option key={s.id} value={s.id}>
                             {s.nom}
                           </option>
                         ))}
@@ -2656,20 +2790,20 @@ export function PageAccueilPublique() {
                     </div>
                     <div>
                       <label htmlFor="contact-message" className="block text-xs font-semibold mb-1">
-                        Besoins prioritaires
+                        {tr.contact.labelMessage}
                       </label>
                       <textarea
                         id="contact-message"
                         rows={2}
                         value={contactMessage}
                         onChange={(e) => setContactMessage(e.target.value)}
-                        placeholder="Facturation HTG/USD, paie mensuelle, consolidation…"
+                        placeholder={tr.contact.placeholderMessage}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div className="pt-1">
                       <BoutonPrincipal type="submit" className="w-full">
-                        Envoyer la demande
+                        {tr.contact.envoyer}
                       </BoutonPrincipal>
                     </div>
                   </form>
@@ -2700,42 +2834,42 @@ export function PageAccueilPublique() {
                 </span>
               </div>
               <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {plateforme.tagline}
+                {plateformeTagline}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-sm">
-                {plateforme.description}
+                {plateformeDescription}
               </p>
               <div className="pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Devise par défaut : {plateforme.defaultCurrency}
+                {tr.pied.deviseParDefaut} {plateforme.defaultCurrency}
                 <span aria-hidden="true"> · </span>
-                {plateforme.cityCountry}
+                {plateformeCityCountry}
               </div>
             </div>
 
             {/* Colonne 2 : Produit & modules */}
             <div className="lg:col-span-3 space-y-3">
               <h3 className="text-xs font-bold tracking-wide text-slate-900 dark:text-slate-100">
-                Plateforme &amp; modules
+                {tr.pied.colPlateforme}
               </h3>
               <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
                 <li>
                   <a href="#modules" className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4">
-                    Capacités comptables
+                    {tr.pied.lienCapacites}
                   </a>
                 </li>
                 <li>
                   <a href="#comptabilite" className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4">
-                    Grand livre &amp; partie double
+                    {tr.pied.lienGrandLivre}
                   </a>
                 </li>
                 <li>
                   <a href="#secteurs" className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4">
-                    Plans comptables par secteur
+                    {tr.pied.lienSecteurs}
                   </a>
                 </li>
                 <li>
                   <a href="#acces-espace" className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4">
-                    Espace de démonstration
+                    {tr.pied.lienDemo}
                   </a>
                 </li>
               </ul>
@@ -2744,7 +2878,7 @@ export function PageAccueilPublique() {
             {/* Colonne 3 : Accès & comptes */}
             <div className="lg:col-span-2 space-y-3">
               <h3 className="text-xs font-bold tracking-wide text-slate-900 dark:text-slate-100">
-                Accès &amp; comptes
+                {tr.pied.colAcces}
               </h3>
               <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
                 <li>
@@ -2753,7 +2887,7 @@ export function PageAccueilPublique() {
                     onClick={() => allerVersAcces('connexion')}
                     className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4 text-left cursor-pointer"
                   >
-                    Se connecter
+                    {tr.acces.tabConnexion}
                   </button>
                 </li>
                 {plateforme.allowPublicSignup && (
@@ -2763,7 +2897,7 @@ export function PageAccueilPublique() {
                       onClick={() => allerVersAcces('inscription')}
                       className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4 text-left cursor-pointer"
                     >
-                      Créer un compte
+                      {tr.acces.tabInscription}
                     </button>
                   </li>
                 )}
@@ -2773,7 +2907,7 @@ export function PageAccueilPublique() {
                     onClick={() => allerVersAcces('invitation')}
                     className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4 text-left cursor-pointer"
                   >
-                    Rejoindre sur invitation
+                    {tr.acces.tabInvitation}
                   </button>
                 </li>
                 <li>
@@ -2781,7 +2915,7 @@ export function PageAccueilPublique() {
                     href="#contact-nom"
                     className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-4"
                   >
-                    Demander une présentation
+                    {tr.contact.titre}
                   </a>
                 </li>
               </ul>
@@ -2790,7 +2924,7 @@ export function PageAccueilPublique() {
             {/* Colonne 4 : Coordonnées & paramétrage */}
             <div className="lg:col-span-3 space-y-3">
               <h3 className="text-xs font-bold tracking-wide text-slate-900 dark:text-slate-100">
-                Coordonnées &amp; conformité
+                {tr.pied.colContact}
               </h3>
               <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
                 {plateforme.supportEmail && (
@@ -2810,15 +2944,15 @@ export function PageAccueilPublique() {
                     <span className="font-mono tabular-nums">{plateforme.supportPhone}</span>
                   </li>
                 )}
-                {plateforme.cityCountry && (
+                {plateformeCityCountry && (
                   <li className="flex items-center gap-2">
                     <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>{plateforme.cityCountry}</span>
+                    <span>{plateformeCityCountry}</span>
                   </li>
                 )}
-                {plateforme.legalNotice && (
+                {plateformeLegalNotice && (
                   <li className="pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                    {plateforme.legalNotice}
+                    {plateformeLegalNotice}
                   </li>
                 )}
               </ul>
@@ -2832,7 +2966,7 @@ export function PageAccueilPublique() {
                     }}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline underline-offset-4 cursor-pointer"
                   >
-                    <Settings className="w-3.5 h-3.5" /> Paramétrer la plateforme
+                    <Settings className="w-3.5 h-3.5" /> {tr.pied.parametrerPlateforme}
                   </button>
                 </div>
               )}
@@ -2840,14 +2974,14 @@ export function PageAccueilPublique() {
           </div>
 
           <div className="mt-10 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-            <div>{plateforme.copyrightText}</div>
+            <div>{plateformeCopyright}</div>
             <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
                 onClick={() => setModaleLegale('mentions')}
                 className="hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
-                Mentions légales
+                {tr.pied.mentionsLegales}
               </button>
               <span aria-hidden="true">·</span>
               <button
@@ -2855,7 +2989,7 @@ export function PageAccueilPublique() {
                 onClick={() => setModaleLegale('confidentialite')}
                 className="hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
-                Confidentialité locale
+                {tr.pied.confidentialite}
               </button>
               <span aria-hidden="true">·</span>
               <button
@@ -2863,7 +2997,7 @@ export function PageAccueilPublique() {
                 onClick={() => setModaleLegale('securite')}
                 className="hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
               >
-                Intégrité SHA-256
+                {tr.pied.integriteSha}
               </button>
             </div>
           </div>
@@ -2874,7 +3008,7 @@ export function PageAccueilPublique() {
       <Modale
         open={modaleGoogleOuverte}
         onClose={() => setModaleGoogleOuverte(false)}
-        title={`Continuer avec Google — ${plateforme.platformName}`}
+        title={t('accueil.modaleGoogle.titrePrefix', undefined, { nom: plateforme.platformName })}
         maxWidthClass="max-w-lg"
       >
         <div className="space-y-4 text-xs">
@@ -2883,14 +3017,13 @@ export function PageAccueilPublique() {
             <div>
               <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
                 {googleFlowActif === 'register'
-                  ? 'Pré-remplir votre identité avec Google'
+                  ? tr.modaleGoogle.preremplir
                   : googleFlowActif === 'invite'
-                    ? "Accepter l'invitation avec Google"
-                    : 'Choisir un compte Google'}
+                    ? tr.modaleGoogle.accepterInv
+                    : tr.modaleGoogle.choisirCompte}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Mode aperçu local actif (renseignez <code>VITE_GOOGLE_CLIENT_ID</code> pour activer la fenêtre OAuth
-                Google officielle).
+                {tr.modaleGoogle.modeApercu}
               </div>
             </div>
           </div>
@@ -2898,7 +3031,7 @@ export function PageAccueilPublique() {
           {comptesGoogleSuggeres.length > 0 && (
             <div className="space-y-2">
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Comptes enregistrés disponibles en un clic
+                {tr.modaleGoogle.comptesDisponibles}
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden max-h-48 overflow-y-auto">
                 {comptesGoogleSuggeres.map((item) => (
@@ -2928,12 +3061,12 @@ export function PageAccueilPublique() {
 
           <form onSubmit={(e) => void validerConnexionGoogle(e)} className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="font-semibold text-slate-800 dark:text-slate-200">
-              Utiliser un autre compte Google
+              {tr.modaleGoogle.utiliserAutre}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="google-email" className="block font-semibold mb-1">
-                  Adresse Google *
+                  {tr.modaleGoogle.labelAdresse}
                 </label>
                 <input
                   id="google-email"
@@ -2941,13 +3074,13 @@ export function PageAccueilPublique() {
                   required
                   value={googleEmail}
                   onChange={(e) => setGoogleEmail(e.target.value)}
-                  placeholder="prenom.nom@gmail.com"
+                  placeholder={tr.modaleGoogle.placeholderEmail}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
               <div>
                 <label htmlFor="google-nom" className="block font-semibold mb-1">
-                  Nom complet *
+                  {tr.modaleGoogle.labelNom}
                 </label>
                 <input
                   id="google-nom"
@@ -2955,7 +3088,7 @@ export function PageAccueilPublique() {
                   required
                   value={googleNom}
                   onChange={(e) => setGoogleNom(e.target.value)}
-                  placeholder="Ex : Taïna Calixte"
+                  placeholder={tr.modaleGoogle.placeholderNom}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
@@ -2969,7 +3102,7 @@ export function PageAccueilPublique() {
 
             {googleCodeInvitation && (
               <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                Code d'invitation appliqué : {googleCodeInvitation}
+                {tr.modaleGoogle.codeInvApplique} {googleCodeInvitation}
               </div>
             )}
 
@@ -2981,11 +3114,11 @@ export function PageAccueilPublique() {
 
             <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
               <BoutonSecondaire onClick={() => setModaleGoogleOuverte(false)}>
-                Annuler
+                {dict.actions.annuler}
               </BoutonSecondaire>
               <BoutonPrincipal type="submit">
                 <IconeGoogle className="w-4 h-4" />
-                Continuer avec ce compte
+                {tr.modaleGoogle.continuerAvecCompte}
               </BoutonPrincipal>
             </div>
           </form>
@@ -2997,10 +3130,10 @@ export function PageAccueilPublique() {
         onClose={() => setModaleLegale(null)}
         title={
           modaleLegale === 'mentions'
-            ? `Mentions légales — ${plateforme.platformName}`
+            ? t('accueil.modaleLegale.titreMentions', undefined, { nom: plateforme.platformName })
             : modaleLegale === 'confidentialite'
-              ? 'Confidentialité & persistance API'
-              : 'Chaînage cryptographique SHA-256'
+              ? tr.modaleLegale.titreConf
+              : tr.modaleLegale.titreSha
         }
         maxWidthClass="max-w-lg"
       >
@@ -3008,42 +3141,30 @@ export function PageAccueilPublique() {
           {modaleLegale === 'mentions' && (
             <>
               <p>
-                <strong>{plateforme.platformName}</strong> — {plateforme.tagline}.
+                <strong>{plateforme.platformName}</strong> — {plateformeTagline}.
               </p>
               <p>
-                Siège de démonstration : {plateforme.cityCountry} · Contact : {plateforme.supportEmail}
+                {tr.modaleLegale.siegeLabel} {plateformeCityCountry} · {tr.modaleLegale.contactLabel}{' '}
+                {plateforme.supportEmail}
                 {plateforme.supportPhone ? ` · ${plateforme.supportPhone}` : ''}.
               </p>
-              <p>{plateforme.legalNotice}</p>
+              <p>{plateformeLegalNotice}</p>
             </>
           )}
           {modaleLegale === 'confidentialite' && (
             <>
-              <p>
-                Toutes les données saisies (écritures comptables, factures, photos de profil, logos et paramètres)
-                transitent exclusivement par l'API REST <code>/api/v1/</code> vers le serveur applicatif et la base de
-                données MySQL (aucun stockage <code>localStorage</code> dans le navigateur).
-              </p>
-              <p>
-                Les sessions sont authentifiées côté serveur via cookies <code>HttpOnly</code> ou jetons JWT. Utilisez
-                le menu <strong>Utilisateurs &amp; audit → Sauvegarde</strong> pour exporter une archive JSON signée.
-              </p>
+              <p>{tr.modaleLegale.confP1}</p>
+              <p>{tr.modaleLegale.confP2}</p>
             </>
           )}
           {modaleLegale === 'securite' && (
             <>
-              <p>
-                Chaque écriture validée et chaque événement de la piste d'audit sont chaînés par empreinte SHA-256. Toute
-                modification manuelle d'une ligne ou d'une sauvegarde exportée est immédiatement détectée.
-              </p>
-              <p>
-                Les mots de passe créés localement sont hachés avec un condensat SHA-256 salé par identifiant avant
-                persistance.
-              </p>
+              <p>{tr.modaleLegale.shaP1}</p>
+              <p>{tr.modaleLegale.shaP2}</p>
             </>
           )}
           <div className="pt-2 flex justify-end">
-            <BoutonPrincipal onClick={() => setModaleLegale(null)}>Fermer</BoutonPrincipal>
+            <BoutonPrincipal onClick={() => setModaleLegale(null)}>{dict.actions.fermer}</BoutonPrincipal>
           </div>
         </div>
       </Modale>

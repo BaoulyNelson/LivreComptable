@@ -16,6 +16,7 @@ import {
   verifierAccesFonctionnalite,
   verifierLimiteUtilisateurs,
 } from '../../services/serviceAbonnement';
+import { definirLangueActive, obtenirDictionnaire, traduire } from '../../traductions';
 import type {
   DocumentAchat,
   DocumentVente,
@@ -66,12 +67,13 @@ export function creerActionsAutomatisationEtEspace(
         attachments: [piece, ...c.attachments],
       }));
       ctx.lireEtat().afficherNotification({
-        title: `Pièce jointe « ${piece.fileName} » ajoutée`,
+        title: traduire('notifications.pieceJointeAjoutee', { nom: piece.fileName }),
         variant: 'succes',
       });
     },
 
     basculerIntegration: (id) => {
+      const notifDict = obtenirDictionnaire().notifications;
       ctx.modifierEntrepriseActive((c) => ({
         ...c,
         integrations: c.integrations.map((intg) =>
@@ -85,8 +87,8 @@ export function creerActionsAutomatisationEtEspace(
                     date: new Date().toISOString(),
                     message:
                       intg.status === 'connectée'
-                        ? 'Intégration déconnectée (simulation).'
-                        : 'Connexion établie et synchronisée (simulation).',
+                        ? notifDict.integrationDeconnecteeSim
+                        : notifDict.integrationConnecteeSim,
                     status: 'info',
                   },
                   ...intg.syncLogs,
@@ -96,7 +98,7 @@ export function creerActionsAutomatisationEtEspace(
         ),
       }));
       ctx.lireEtat().afficherNotification({
-        title: "État de l'intégration mis à jour (simulation)",
+        title: notifDict.etatIntegrationMaj,
         variant: 'info',
       });
     },
@@ -124,7 +126,7 @@ export function creerActionsAutomatisationEtEspace(
         ],
       }));
       ctx.lireEtat().afficherNotification({
-        title: 'Commentaire comptable ajouté',
+        title: obtenirDictionnaire().notifications.commentaireComptableAjoute,
         variant: 'succes',
       });
     },
@@ -146,7 +148,7 @@ export function creerActionsAutomatisationEtEspace(
         const controle = verifierLimiteUtilisateurs(entreprise, etat.workspace.plans);
         if (!controle.allowed) {
           etat.afficherNotification({
-            title: "Limite d'utilisateurs atteinte",
+            title: obtenirDictionnaire().notifications.limiteUtilisateursAtteinte,
             description: controle.reason,
             variant: 'erreur',
           });
@@ -179,7 +181,7 @@ export function creerActionsAutomatisationEtEspace(
         });
       }
       ctx.lireEtat().afficherNotification({
-        title: `Utilisateur ${utilisateur.name} enregistré`,
+        title: traduire('notifications.utilisateurEnregistre', { nom: utilisateur.name }),
         variant: 'succes',
       });
     },
@@ -216,13 +218,18 @@ export function creerActionsAutomatisationEtEspace(
           ),
         };
       });
-      if (utilisateurId === ctx.lireEtat().currentUserId && modifs.name) {
-        ctx.ecrireEtat({ currentUserName: modifs.name });
+      if (utilisateurId === ctx.lireEtat().currentUserId) {
+        if (modifs.name) {
+          ctx.ecrireEtat({ currentUserName: modifs.name });
+        }
+        if (modifs.preferredLanguage) {
+          definirLangueActive(modifs.preferredLanguage);
+        }
       }
       if (nomMisAJour) {
         ctx.lireEtat().afficherNotification({
-          title: 'Profil mis à jour',
-          description: `Modifications enregistrées pour ${nomMisAJour}.`,
+          title: obtenirDictionnaire().notifications.profilMisAJour,
+          description: traduire('notifications.modifsPourNom', { nom: nomMisAJour }),
           variant: 'succes',
         });
       }
@@ -231,13 +238,12 @@ export function creerActionsAutomatisationEtEspace(
     creerInvitationUtilisateur: ({ recipientName, email, role }) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
+      const notifDict = obtenirDictionnaire().notifications;
       const controleLimite = verifierLimiteUtilisateurs(entreprise, etat.workspace.plans);
       if (!controleLimite.allowed) {
-        const error =
-          controleLimite.reason ||
-          "Limite d'utilisateurs atteinte pour votre forfait actuel.";
+        const error = controleLimite.reason || notifDict.limiteAtteinteForfaitActuel;
         etat.afficherNotification({
-          title: 'Forfait limité à 1 utilisateur',
+          title: notifDict.forfaitLimite1User,
           description: error,
           variant: 'erreur',
         });
@@ -246,8 +252,12 @@ export function creerActionsAutomatisationEtEspace(
       const nomNet = recipientName.trim();
       const emailNet = email.trim().toLowerCase();
       if (!nomNet || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
-        const error = 'Veuillez indiquer un nom complet et une adresse courriel valide.';
-        etat.afficherNotification({ title: 'Invitation invalide', description: error, variant: 'erreur' });
+        const error = notifDict.invitationInvalideReq;
+        etat.afficherNotification({
+          title: notifDict.invitationInvalide,
+          description: error,
+          variant: 'erreur',
+        });
         return { ok: false, error };
       }
 
@@ -255,8 +265,12 @@ export function creerActionsAutomatisationEtEspace(
         (u) => u.email.trim().toLowerCase() === emailNet && u.isActive
       );
       if (utilisateurExistant) {
-        const error = `Un membre actif utilise déjà le courriel ${emailNet} sur ce dossier.`;
-        etat.afficherNotification({ title: 'Compte déjà membre', description: error, variant: 'erreur' });
+        const error = traduire('notifications.membreDejaActif', { email: emailNet });
+        etat.afficherNotification({
+          title: notifDict.compteDejaMembre,
+          description: error,
+          variant: 'erreur',
+        });
         return { ok: false, error };
       }
 
@@ -264,8 +278,12 @@ export function creerActionsAutomatisationEtEspace(
         (inv) => inv.email.trim().toLowerCase() === emailNet && inv.status === 'en_attente'
       );
       if (invitationEnAttente) {
-        const error = `Une invitation est déjà en attente pour ${emailNet}.`;
-        etat.afficherNotification({ title: 'Invitation déjà émise', description: error, variant: 'erreur' });
+        const error = traduire('notifications.invitationDejaAttente', { email: emailNet });
+        etat.afficherNotification({
+          title: notifDict.invitationDejaEmise,
+          description: error,
+          variant: 'erreur',
+        });
         return { ok: false, error };
       }
 
@@ -314,8 +332,11 @@ export function creerActionsAutomatisationEtEspace(
       }
 
       etat.afficherNotification({
-        title: `Invitation créée (${invitation.code})`,
-        description: `Transmettez ce code à ${nomNet} pour qu'il rejoigne ${entreprise.settings.name}.`,
+        title: traduire('notifications.invitationCreee', { code: invitation.code }),
+        description: traduire('notifications.invitationCreeeDesc', {
+          nom: nomNet,
+          entreprise: entreprise.settings.name,
+        }),
         variant: 'succes',
       });
       return { ok: true, invitation };
@@ -346,7 +367,7 @@ export function creerActionsAutomatisationEtEspace(
         void clientApi.revoquerInvitationServeur(invitationId);
       }
       etat.afficherNotification({
-        title: `Invitation ${cible.code} révoquée`,
+        title: traduire('notifications.invitationRevoquee', { code: cible.code }),
         variant: 'info',
       });
     },
@@ -362,7 +383,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Succursale « ${etablissement.name} » enregistrée`,
+        title: traduire('notifications.succursaleEnregistree', { nom: etablissement.name }),
         variant: 'succes',
       });
     },
@@ -378,7 +399,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Entrepôt « ${entrepot.name} » enregistré`,
+        title: traduire('notifications.entrepotEnregistre', { nom: entrepot.name }),
         variant: 'succes',
       });
     },
@@ -394,7 +415,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Classe / Centre « ${centreCout.name} » enregistré`,
+        title: traduire('notifications.centreCoutEnregistre', { nom: centreCout.name }),
         variant: 'succes',
       });
     },
@@ -410,7 +431,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Champ personnalisé « ${champ.label} » enregistré`,
+        title: traduire('notifications.champPersoEnregistre', { label: champ.label }),
         variant: 'succes',
       });
     },
@@ -430,7 +451,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Modèle récurrent « ${modele.name} » enregistré`,
+        title: traduire('notifications.modeleRecurrentEnregistre', { nom: modele.name }),
         variant: 'succes',
       });
     },
@@ -449,11 +470,17 @@ export function creerActionsAutomatisationEtEspace(
       const entreprise = etat.obtenirEntrepriseActive();
       const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'automation');
       if (!acces.allowed) {
-        etat.afficherNotification({ title: 'Fonctionnalité Pro requise', description: acces.reason, variant: 'erreur' });
+        etat.afficherNotification({
+          title: obtenirDictionnaire().notifications.fonctionProRequise,
+          description: acces.reason,
+          variant: 'erreur',
+        });
         return { ok: false, error: acces.reason };
       }
       const tpl = (entreprise.recurringTemplates || []).find((r) => r.id === id);
-      if (!tpl) return { ok: false, error: 'Modèle récurrent introuvable.' };
+      if (!tpl) {
+        return { ok: false, error: obtenirDictionnaire().notifications.modeleRecurrentIntrouvable };
+      }
       const dateAUtiliser = dateExecution || tpl.nextRunDate || '2026-11-22';
 
       if (tpl.docCategory === 'facture') {
@@ -527,7 +554,7 @@ export function creerActionsAutomatisationEtEspace(
             description: jl.description,
             debitCents: jl.debitCents,
             creditCents: jl.creditCents,
-            currency: 'HTG',
+            currency: tpl.currency || entreprise.settings.primaryCurrency,
           };
         });
         const res = etat.comptabiliserEcritureManuelle({
@@ -571,12 +598,12 @@ export function creerActionsAutomatisationEtEspace(
       }
       if (compteurGenerees > 0) {
         etat.afficherNotification({
-          title: `${compteurGenerees} opération(s) récurrente(s) générée(s)`,
+          title: traduire('notifications.operationsRecurrentesGenerees', { count: compteurGenerees }),
           variant: 'succes',
         });
       } else {
         etat.afficherNotification({
-          title: 'Aucune échéance récurrente arrivée à terme',
+          title: obtenirDictionnaire().notifications.aucuneEcheanceRecurrente,
           variant: 'info',
         });
       }
@@ -594,7 +621,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Règle d'automatisation « ${regle.name} » enregistrée`,
+        title: traduire('notifications.regleAutoEnregistree', { nom: regle.name }),
         variant: 'succes',
       });
     },
@@ -614,7 +641,7 @@ export function creerActionsAutomatisationEtEspace(
         deferredSchedules: [calendrier, ...(c.deferredSchedules || [])],
       }));
       ctx.lireEtat().afficherNotification({
-        title: `Échéancier d'étalement ${calendrier.code} créé`,
+        title: traduire('notifications.echeancierEtalementCree', { code: calendrier.code }),
         variant: 'succes',
       });
     },
@@ -623,7 +650,7 @@ export function creerActionsAutomatisationEtEspace(
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const cal = (entreprise.deferredSchedules || []).find((s) => s.id === calendrierId);
-      if (!cal) return { ok: false, error: 'Échéancier introuvable.' };
+      if (!cal) return { ok: false, error: obtenirDictionnaire().notifications.echeancierIntrouvable };
       try {
         const je = comptabiliserEcheanceEtalement({
           schedule: cal,
@@ -654,14 +681,22 @@ export function creerActionsAutomatisationEtEspace(
           ),
         }), true);
         etat.afficherNotification({
-          title: `Tranche ${indiceTranche}/${cal.monthsCount} comptabilisée`,
+          title: traduire('notifications.trancheEtalementComptabilisee', {
+            index: indiceTranche,
+            total: cal.monthsCount,
+          }),
           variant: 'succes',
           canUndo: true,
         });
         return { ok: true };
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Erreur';
-        etat.afficherNotification({ title: 'Étalement refusé', description: msg, variant: 'erreur' });
+        const notifDict = obtenirDictionnaire().notifications;
+        const msg = err instanceof Error ? err.message : notifDict.erreurGenerique;
+        etat.afficherNotification({
+          title: notifDict.etalementRefuse,
+          description: msg,
+          variant: 'erreur',
+        });
         return { ok: false, error: msg };
       }
     },
@@ -677,7 +712,7 @@ export function creerActionsAutomatisationEtEspace(
         savedReports: [creee, ...(c.savedReports || [])],
       }));
       ctx.lireEtat().afficherNotification({
-        title: `Vue de rapport « ${vue.name} » mémorisée`,
+        title: traduire('notifications.vueRapportMemorisee', { nom: vue.name }),
         variant: 'succes',
       });
     },
@@ -699,7 +734,7 @@ export function creerActionsAutomatisationEtEspace(
         };
       });
       ctx.lireEtat().afficherNotification({
-        title: `Tâche « ${tache.title} » enregistrée`,
+        title: traduire('notifications.tacheInterneEnregistree', { titre: tache.title }),
         variant: 'succes',
       });
     },

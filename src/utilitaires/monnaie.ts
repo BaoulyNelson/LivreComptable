@@ -1,32 +1,73 @@
 // ============================================================================
-// ARITHMÉTIQUE FINANCIÈRE EXACTE EN CENTIMES (ENTIERS UNIQUEMENT)
-// Évite toute erreur d'arrondi en virgule flottante IEEE 754.
+// ARITHMÉTIQUE FINANCIÈRE EXACTE EN UNITÉS MINEURES (ENTIERS UNIQUEMENT)
+// ET FORMATAGE RÉGIONAL DYNAMIQUE MULTI-DEVISES / MULTI-FUSEAUX HORAIRES
 // ============================================================================
 
+import { obtenirDecimalesDevise, obtenirSymboleDevise } from '../configuration/devises';
+import type { FormatDatePreference } from '../configuration/packsPays';
 import type { CodeDevise } from '../types/comptabilite';
 
-/** Convertit un montant décimal saisi (ex: 1250.50) en centimes entiers (125050). */
-export function versCentimes(montant: number): number {
+export interface ContexteFormatageActif {
+  primaryCurrency: CodeDevise;
+  locale: string;
+  timeZone: string;
+  dateFormat: FormatDatePreference;
+}
+
+let contexteFormatageActif: ContexteFormatageActif = {
+  primaryCurrency: 'USD',
+  locale: typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'fr-FR',
+  timeZone:
+    typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+      : 'UTC',
+  dateFormat: 'DD/MM/YYYY',
+};
+
+export function definirContexteFormatageActif(
+  partiel: Partial<ContexteFormatageActif>
+): void {
+  contexteFormatageActif = {
+    primaryCurrency: (partiel.primaryCurrency || contexteFormatageActif.primaryCurrency || 'USD').toUpperCase(),
+    locale: partiel.locale || contexteFormatageActif.locale || 'fr-FR',
+    timeZone: partiel.timeZone || contexteFormatageActif.timeZone || 'UTC',
+    dateFormat: partiel.dateFormat || contexteFormatageActif.dateFormat || 'DD/MM/YYYY',
+  };
+}
+
+export function obtenirContexteFormatageActif(): ContexteFormatageActif {
+  return contexteFormatageActif;
+}
+
+function facteurUniteMineure(devise?: CodeDevise): number {
+  const decimales = devise ? obtenirDecimalesDevise(devise) : 2;
+  return 10 ** decimales;
+}
+
+/** Convertit un montant décimal saisi (ex: 1250.50) en unité mineure entière selon la devise. */
+export function versCentimes(montant: number, devise?: CodeDevise): number {
   if (!Number.isFinite(montant)) return 0;
-  return Math.round((montant + Number.EPSILON) * 100);
+  const facteur = facteurUniteMineure(devise);
+  return Math.round((montant + Number.EPSILON) * facteur);
 }
 
-/** Convertit des centimes entiers (125050) en nombre décimal pour affichage/saisie. */
-export function depuisCentimes(centimes: number): number {
-  return Math.round(centimes) / 100;
+/** Convertit des unités mineures entières en nombre décimal pour affichage/saisie. */
+export function depuisCentimes(centimes: number, devise?: CodeDevise): number {
+  const facteur = facteurUniteMineure(devise);
+  return Math.round(centimes) / facteur;
 }
 
-/** Multiplie des centimes par un facteur (quantité, taux) avec arrondi bancaire standard. */
+/** Multiplie des unités mineures par un facteur (quantité, taux) avec arrondi standard. */
 export function multiplierCentimes(centimes: number, facteur: number): number {
   return Math.round(centimes * facteur);
 }
 
-/** Calcule un pourcentage exact sur des centimes. */
+/** Calcule un pourcentage exact sur des unités mineures. */
 export function pourcentageDeCentimes(centimes: number, pourcent: number): number {
   return Math.round((centimes * pourcent) / 100);
 }
 
-/** Convertit des centimes d'une devise étrangère vers la devise de base (HTG). */
+/** Convertit des montants d'une devise étrangère vers la devise de base de l'entreprise. */
 export function convertirCentimesVersBase(centimesDevise: number, tauxChange: number): number {
   return Math.round(centimesDevise * tauxChange);
 }
@@ -65,9 +106,6 @@ export function calculerLigneDocument(parametres: {
 
 /**
  * Calcule une ligne de document avec une ou plusieurs taxes (dont taxes composées et retenues).
- * - Les taxes non composées et non retenues s'appliquent sur le sous-total HT.
- * - Les taxes composées (`isCompound: true`) s'appliquent sur (sous-total HT + taxes simples).
- * - Les retenues (`isWithholding: true`) s'appliquent sur le sous-total HT et réduisent le net à encaisser/payer.
  */
 export function calculerLigneDocumentComposee(parametres: {
   quantity: number;
@@ -128,72 +166,155 @@ export function calculerLigneDocumentComposee(parametres: {
   };
 }
 
-/** Formate un nombre selon la locale française sans espace fine insécable U+202F (incompatible PDF WinAnsi). */
+/** Formate un nombre selon la locale active (sans U+202F incompatible PDF WinAnsi). */
+export function formaterNombre(
+  valeur: number,
+  minimumFractionDigits = 2,
+  maximumFractionDigits = 2,
+  locale?: string
+): string {
+  const loc = locale || contexteFormatageActif.locale || 'fr-FR';
+  try {
+    return new Intl.NumberFormat(loc, {
+      minimumFractionDigits,
+      maximumFractionDigits,
+    })
+      .format(valeur)
+      .replace(/[\u202F\u2009\u2007]/g, '\u00A0');
+  } catch {
+    return new Intl.NumberFormat('fr-FR', {
+      minimumFractionDigits,
+      maximumFractionDigits,
+    })
+      .format(valeur)
+      .replace(/[\u202F\u2009\u2007]/g, '\u00A0');
+  }
+}
+
+/** Alias conservé pour rétrocompatibilité, déléguant à la locale active du tenant. */
 export function formaterNombreFr(
   valeur: number,
   minimumFractionDigits = 2,
   maximumFractionDigits = 2
 ): string {
-  return new Intl.NumberFormat('fr-FR', {
-    minimumFractionDigits,
-    maximumFractionDigits,
-  })
-    .format(valeur)
-    .replace(/[\u202F\u2009\u2007]/g, '\u00A0');
+  return formaterNombre(valeur, minimumFractionDigits, maximumFractionDigits);
 }
 
-/** Formate un montant en centimes selon la locale française (espace insécable, virgule, devise). */
+/** Formate un montant en unité mineure selon la devise et la locale du tenant actif. */
 export function formaterMontant(
   centimes: number,
-  devise: CodeDevise = 'HTG',
-  afficherCode = true
+  devise?: CodeDevise,
+  afficherCode = true,
+  options?: { locale?: string }
 ): string {
-  const valeur = depuisCentimes(centimes);
-  const formate = formaterNombreFr(valeur, 2, 2);
+  const dev = (devise || contexteFormatageActif.primaryCurrency || 'USD').toUpperCase();
+  const decimales = obtenirDecimalesDevise(dev);
+  const valeur = depuisCentimes(centimes, dev);
+  const formate = formaterNombre(valeur, decimales, decimales, options?.locale);
 
   if (!afficherCode) return formate;
-  const carteSymboles: Record<CodeDevise, string> = {
-    HTG: 'HTG',
-    USD: '$ USD',
-    EUR: '€',
-    CAD: '$ CAD',
-  };
-  return `${formate}\u00A0${carteSymboles[devise] ?? devise}`;
+  const symbole = obtenirSymboleDevise(dev) || dev;
+  return `${formate}\u00A0${symbole}`;
 }
 
 /** Formate un montant compact pour les graphiques et cartes étroites. */
-export function formaterMontantCompact(centimes: number, devise: CodeDevise = 'HTG'): string {
-  const valeur = depuisCentimes(centimes);
+export function formaterMontantCompact(
+  centimes: number,
+  devise?: CodeDevise,
+  options?: { locale?: string }
+): string {
+  const dev = (devise || contexteFormatageActif.primaryCurrency || 'USD').toUpperCase();
+  const valeur = depuisCentimes(centimes, dev);
   const abs = Math.abs(valeur);
   const signe = valeur < 0 ? '-' : '';
-  if (abs >= 1_000_000) {
-    return `${signe}${(abs / 1_000_000).toFixed(2).replace('.', ',')}\u00A0M\u00A0${devise}`;
+  const loc = options?.locale || contexteFormatageActif.locale || 'fr-FR';
+  const lang = loc.slice(0, 2).toLowerCase();
+  if (abs >= 999_950_000) {
+    const md = formaterNombre(abs / 1_000_000_000, 2, 2, loc);
+    const suffixeMilliards = lang === 'fr' || lang === 'ht' ? 'Md' : 'B';
+    return `${signe}${md}\u00A0${suffixeMilliards}\u00A0${dev}`;
+  }
+  if (abs >= 999_950) {
+    const m = formaterNombre(abs / 1_000_000, 2, 2, loc);
+    return `${signe}${m}\u00A0M\u00A0${dev}`;
   }
   if (abs >= 10_000) {
-    return `${signe}${(abs / 1_000).toFixed(1).replace('.', ',')}\u00A0k\u00A0${devise}`;
+    const k = formaterNombre(abs / 1_000, 1, 1, loc);
+    return `${signe}${k}\u00A0k\u00A0${dev}`;
   }
-  return formaterMontant(centimes, devise);
+  return formaterMontant(centimes, dev, true, options);
 }
 
-/** Formate une date ISO (AAAA-MM-JJ) au format français JJ/MM/AAAA. */
-export function formaterDateFr(dateIso: string): string {
+/** Formate une date ISO (AAAA-MM-JJ) selon le format préféré du tenant (`DD/MM/YYYY`, `MM/DD/YYYY`, `YYYY-MM-DD`). */
+export function formaterDate(
+  dateIso: string,
+  options?: { format?: FormatDatePreference }
+): string {
   if (!dateIso) return '—';
   const propre = dateIso.slice(0, 10);
   const parties = propre.split('-');
   if (parties.length !== 3) return dateIso;
-  return `${parties[2]}/${parties[1]}/${parties[0]}`;
+  const [annee, mois, jour] = parties;
+  const fmt = options?.format || contexteFormatageActif.dateFormat || 'DD/MM/YYYY';
+  if (fmt === 'MM/DD/YYYY') return `${mois}/${jour}/${annee}`;
+  if (fmt === 'YYYY-MM-DD') return `${annee}-${mois}-${jour}`;
+  return `${jour}/${mois}/${annee}`;
 }
 
-/** Formate une date ISO en forme lisible (ex: 22 nov. 2026). */
-export function formaterDateLongueFr(dateIso: string): string {
+/** Alias conservé pour rétrocompatibilité, utilisant le format de date de l'entreprise active. */
+export function formaterDateFr(dateIso: string): string {
+  return formaterDate(dateIso);
+}
+
+/** Formate une date ISO en forme lisible selon la locale et le fuseau horaire IANA du tenant actif. */
+export function formaterDateLongue(
+  dateIso: string,
+  options?: { locale?: string; timeZone?: string }
+): string {
   if (!dateIso) return '—';
-  const d = new Date(dateIso.length === 10 ? `${dateIso}T12:00:00` : dateIso);
+  const d = new Date(dateIso.length === 10 ? `${dateIso}T12:00:00Z` : dateIso);
   if (Number.isNaN(d.getTime())) return dateIso;
-  return new Intl.DateTimeFormat('fr-FR', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(d);
+  const loc = options?.locale || contexteFormatageActif.locale || 'fr-FR';
+  const tz = options?.timeZone || contexteFormatageActif.timeZone || 'UTC';
+  try {
+    return new Intl.DateTimeFormat(loc, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: tz,
+    }).format(d);
+  } catch {
+    return new Intl.DateTimeFormat('fr-FR', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    }).format(d);
+  }
+}
+
+/** Alias conservé pour rétrocompatibilité, utilisant la locale et le fuseau actifs. */
+export function formaterDateLongueFr(dateIso: string): string {
+  return formaterDateLongue(dateIso);
+}
+
+/** Retourne la date du jour au format YYYY-MM-DD dans le fuseau horaire du tenant actif. */
+export function dateDuJourDansFuseau(timeZone?: string): string {
+  const tz = timeZone || contexteFormatageActif.timeZone || 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback ISO UTC
+  }
+  return new Date().toISOString().slice(0, 10);
 }
 
 /** Calcule le nombre de jours entre deux dates ISO (fin - debut). */

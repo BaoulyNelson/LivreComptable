@@ -117,8 +117,14 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
-LANGUAGE_CODE = "fr-fr"
-TIME_ZONE = "America/Port-au-Prince"
+LANGUAGE_CODE = "fr"
+LANGUAGES = [
+    ("fr", "Français"),
+    ("en", "English"),
+    ("ht", "Kreyòl ayisyen"),
+    ("es", "Español"),
+]
+TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
@@ -183,8 +189,10 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID") or os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
 GOOGLE_OAUTH_CLIENT_ID = GOOGLE_CLIENT_ID
 
-# Authentification par téléphone & codes OTP SMS
-DEFAULT_PHONE_REGION = (os.environ.get("DEFAULT_PHONE_REGION") or "HT").strip().upper()
+# Authentification par téléphone & codes OTP SMS (E.164 international)
+DEFAULT_PHONE_REGION = (os.environ.get("DEFAULT_PHONE_REGION") or "").strip().upper()
+DEFAULT_PLATFORM_CURRENCY = (os.environ.get("DEFAULT_PLATFORM_CURRENCY") or "USD").strip().upper()
+SMS_SENDER_ROUTING = os.environ.get("SMS_SENDER_ROUTING", "").strip()
 SMS_PROVIDER = (os.environ.get("SMS_PROVIDER") or ("console" if DEBUG else "")).strip().lower()
 OTP_HMAC_SECRET = os.environ.get("OTP_HMAC_SECRET") or SECRET_KEY
 OTP_TTL_SECONDS = int(os.environ.get("OTP_TTL_SECONDS", "300"))

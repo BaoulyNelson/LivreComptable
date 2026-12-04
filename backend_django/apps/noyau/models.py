@@ -4,6 +4,7 @@ import json
 import uuid
 from django.db import models
 from django.utils import timezone
+from .devises import valider_code_devise_iso
 
 
 class CodeDevise(models.TextChoices):
@@ -20,14 +21,16 @@ class PlateformeConfig(models.Model):
     platform_name = models.CharField(max_length=120, default="ClairLivre")
     tagline = models.CharField(max_length=255, default="Comptabilité & gestion d'entreprise")
     description = models.TextField(
-        default="Plateforme complète de comptabilité en partie double, facturation multi-devises, rapprochement bancaire, stocks et paie locale pour PME."
+        default="Plateforme complète de comptabilité en partie double, facturation multi-devises, rapprochement bancaire, stocks et paie multi-pays pour PME."
     )
     logo_data_url = models.TextField(blank=True, default="")
     accent_color = models.CharField(max_length=16, default="#059669")
-    support_email = models.EmailField(default="contact@clairlivre.ht")
-    support_phone = models.CharField(max_length=60, blank=True, default="+509 2811-4000")
-    city_country = models.CharField(max_length=120, default="Port-au-Prince, Haïti")
-    default_currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    support_email = models.EmailField(default="contact@clairlivre.example")
+    support_phone = models.CharField(max_length=60, blank=True, default="")
+    city_country = models.CharField(max_length=120, blank=True, default="")
+    default_currency = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     copyright_text = models.CharField(max_length=255, default="© 2026 ClairLivre. Tous droits réservés.")
     legal_notice = models.CharField(max_length=255, default="Stockage sécurisé · Empreintes SHA-256")
     allow_public_signup = models.BooleanField(default=True)
@@ -81,17 +84,29 @@ class Entreprise(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=180)
     sector = models.CharField(max_length=24, choices=Secteur.choices, default=Secteur.COMMERCE)
-    country = models.CharField(max_length=80, default="Haïti")
-    city = models.CharField(max_length=80, default="Port-au-Prince")
+    country_code = models.CharField(max_length=8, blank=True, default="")
+    country = models.CharField(max_length=80, blank=True, default="")
+    city = models.CharField(max_length=80, blank=True, default="")
     address = models.TextField(blank=True, default="")
     phone = models.CharField(max_length=60, blank=True, default="")
     email = models.EmailField(blank=True, default="")
     nif = models.CharField(max_length=60, blank=True, default="")
     registre_commerce = models.CharField(max_length=60, blank=True, default="")
-    primary_currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    primary_currency = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     secondary_currencies = models.JSONField(default=list, blank=True)
-    fiscal_year_start_month = models.PositiveSmallIntegerField(default=10)
-    fiscal_year_label = models.CharField(max_length=80, default="Exercice 2026-2027")
+    locale = models.CharField(max_length=16, blank=True, default="fr-FR")
+    language = models.CharField(max_length=8, blank=True, default="fr")
+    timezone = models.CharField(max_length=64, blank=True, default="UTC")
+    date_format = models.CharField(max_length=16, blank=True, default="DD/MM/YYYY")
+    country_pack_code = models.CharField(max_length=32, blank=True, default="INTL_IFRS")
+    accounting_standard = models.CharField(max_length=32, blank=True, default="IFRS_SME")
+    tax_id_label = models.CharField(max_length=40, blank=True, default="Tax ID / NIF")
+    indirect_tax_label = models.CharField(max_length=40, blank=True, default="TVA")
+    tax_authority_name = models.CharField(max_length=80, blank=True, default="Administration fiscale")
+    fiscal_year_start_month = models.PositiveSmallIntegerField(default=1)
+    fiscal_year_label = models.CharField(max_length=80, default="Exercice 2026")
     costing_method = models.CharField(max_length=8, choices=ValorisationStock.choices, default=ValorisationStock.CMUP)
     invoice_prefix = models.CharField(max_length=16, default="FAC")
     quote_prefix = models.CharField(max_length=16, default="DEV")
@@ -165,7 +180,7 @@ class CentreCout(ModeleEntreprise):
 
 
 class TauxChange(ModeleEntreprise):
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices)
+    currency = models.CharField(max_length=3, validators=[valider_code_devise_iso])
     rate_to_base = models.DecimalField(max_digits=14, decimal_places=6)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -193,6 +208,9 @@ class TauxTaxe(ModeleEntreprise):
 
     class Categorie(models.TextChoices):
         TCA = "tca", "TCA"
+        TVA = "tva", "TVA / VAT"
+        TAXE_VENTE = "taxe_vente", "Taxe de vente / Sales Tax"
+        ITBIS = "itbis", "ITBIS"
         RETENUE = "retenue_source", "Retenue à la source"
         ACOMPTE = "acompte", "Acompte"
         EXONERE = "exonere", "Exonéré"
@@ -338,7 +356,9 @@ class PlanAbonnement(models.Model):
     name = models.CharField(max_length=120)
     tagline = models.CharField(max_length=180, blank=True, default="")
     description = models.TextField(blank=True, default="")
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     monthly_price_cents = models.BigIntegerField(default=0)
     annual_price_cents = models.BigIntegerField(default=0)
     allows_monthly = models.BooleanField(default=True)
@@ -391,7 +411,9 @@ class AbonnementEntreprise(models.Model):
     modality = models.CharField(max_length=16, choices=Modalite.choices, default=Modalite.ESSAI)
     billing_cycle = models.CharField(max_length=16, choices=Frequence.choices, default=Frequence.MENSUEL)
     unit_price_cents_snapshot = models.BigIntegerField(default=0)
-    currency_snapshot = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency_snapshot = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     trial_days_snapshot = models.PositiveSmallIntegerField(default=0)
     started_at = models.DateTimeField(default=timezone.now)
     trial_start_at = models.DateTimeField(null=True, blank=True)
@@ -438,7 +460,9 @@ class PaiementAbonnement(models.Model):
     plan_name_snapshot = models.CharField(max_length=120)
     billing_cycle = models.CharField(max_length=16, choices=AbonnementEntreprise.Frequence.choices)
     amount_cents = models.BigIntegerField()
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     status = models.CharField(max_length=16, choices=Statut.choices, default=Statut.EN_ATTENTE, db_index=True)
     gateway_code = models.CharField(max_length=40, default="non_configuree")
     transaction_reference = models.CharField(max_length=80, unique=True, db_index=True)
@@ -475,7 +499,9 @@ class HistoriqueAbonnement(models.Model):
     previous_cycle = models.CharField(max_length=16, blank=True, default="")
     new_cycle = models.CharField(max_length=16, blank=True, default="")
     amount_cents = models.BigIntegerField(default=0)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(
+        max_length=3, default="USD", validators=[valider_code_devise_iso]
+    )
     actor_user_id = models.CharField(max_length=64, blank=True, default="")
     actor_name = models.CharField(max_length=160, blank=True, default="")
     reason = models.TextField(blank=True, default="")

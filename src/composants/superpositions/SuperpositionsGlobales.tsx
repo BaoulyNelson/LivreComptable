@@ -21,11 +21,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { obtenirPackPays } from '../../configuration/packsPays';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
 import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
 import { clientApi } from '../../services/clientApi';
+import { utiliserTraduction } from '../../traductions';
 import type { RouteApplication } from '../../types/comptabilite';
-import { formaterDateFr, formaterMontant } from '../../utilitaires/monnaie';
+import { dateDuJourDansFuseau, formaterDateFr, formaterMontant } from '../../utilitaires/monnaie';
 import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
 import {
   BadgeStatut,
@@ -50,6 +52,7 @@ export function SuperpositionsGlobales() {
 // 1. PALETTE DE COMMANDES GLOBALE (CTRL+K)
 // ----------------------------------------------------------------------------
 function ModalePaletteCommandes() {
+  const { dict, t } = utiliserTraduction();
   const {
     searchOpen,
     definirRechercheOuverte,
@@ -63,30 +66,36 @@ function ModalePaletteCommandes() {
   } = utiliserMagasinApplication();
   const [requete, setRequete] = useState('');
   const entreprise = obtenirEntrepriseActive();
+  const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
+  const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
 
   const resultats = useMemo(() => {
     const terme = requete.trim().toLowerCase();
     const elements: { group: string; title: string; subtitle: string; onSelect: () => void }[] = [];
 
     const raccourcisNav: [string, string, RouteApplication][] = [
-      ['Tableau de bord', 'Synthèse trésorerie, KPI et graphiques', 'tableau-de-bord'],
-      ['Banque & rapprochement', 'Flux à catégoriser, règles, chèques', 'banque'],
-      ['Ventes & facturation', 'Clients, devis, factures, encaissements', 'ventes'],
-      ['Dépenses & fournisseurs', 'Factures fournisseurs, reçus, achats', 'depenses'],
-      ['Comptabilité & grand livre', 'Plan comptable, écritures, clôture, budgets', 'comptabilite'],
-      ['Taxes & TCA', 'Déclaration TCA 10 %, retenues à la source', 'taxes'],
-      ['Rapports financiers', 'Bilan, compte de résultat, flux, balances âgées', 'rapports'],
-      ['Paie & employés', 'Calcul paie, bulletins PDF, congés', 'paie'],
-      ['Temps & projets', 'Chronomètre, feuilles de temps, rentabilité', 'projets'],
-      ['Mon profil & photo', 'Photo de profil, coordonnées et activité du compte', 'profil'],
-      ['Paramètres entreprise', 'Identité, exercice, modèles, devises', 'parametres'],
+      [dict.superpositions.recherche.nav.tableauTitre, dict.superpositions.recherche.nav.tableauDesc, 'tableau-de-bord'],
+      [dict.superpositions.recherche.nav.banqueTitre, dict.superpositions.recherche.nav.banqueDesc, 'banque'],
+      [dict.superpositions.recherche.nav.ventesTitre, dict.superpositions.recherche.nav.ventesDesc, 'ventes'],
+      [dict.superpositions.recherche.nav.depensesTitre, dict.superpositions.recherche.nav.depensesDesc, 'depenses'],
+      [dict.superpositions.recherche.nav.comptaTitre, dict.superpositions.recherche.nav.comptaDesc, 'comptabilite'],
+      [
+        t('superpositions.recherche.nav.taxesTitre', undefined, { taxLabel }),
+        t('superpositions.recherche.nav.taxesDesc', undefined, { taxLabel }),
+        'taxes',
+      ],
+      [dict.superpositions.recherche.nav.rapportsTitre, dict.superpositions.recherche.nav.rapportsDesc, 'rapports'],
+      [dict.superpositions.recherche.nav.paieTitre, dict.superpositions.recherche.nav.paieDesc, 'paie'],
+      [dict.superpositions.recherche.nav.projetsTitre, dict.superpositions.recherche.nav.projetsDesc, 'projets'],
+      [dict.superpositions.recherche.nav.profilTitre, dict.superpositions.recherche.nav.profilDesc, 'profil'],
+      [dict.superpositions.recherche.nav.parametresTitre, dict.superpositions.recherche.nav.parametresDesc, 'parametres'],
     ];
 
     raccourcisNav.forEach(([titre, sousTitre, route]) => {
       if (!peutAccederRoute(currentUserRole, route, isSuperuser)) return;
       if (!terme || titre.toLowerCase().includes(terme) || sousTitre.toLowerCase().includes(terme)) {
         elements.push({
-          group: 'Navigation & Rapports',
+          group: dict.superpositions.recherche.groupeNav,
           title: titre,
           subtitle: sousTitre,
           onSelect: () => definirRoute(route),
@@ -100,7 +109,7 @@ function ModalePaletteCommandes() {
         .slice(0, 5)
         .forEach((c) => {
           elements.push({
-            group: 'Clients',
+            group: dict.superpositions.recherche.groupeClients,
             title: c.name,
             subtitle: `${c.code} · ${c.city} · ${c.currency}`,
             onSelect: () => definirRoute('ventes', 'clients'),
@@ -112,7 +121,7 @@ function ModalePaletteCommandes() {
         .slice(0, 4)
         .forEach((v) => {
           elements.push({
-            group: 'Fournisseurs',
+            group: dict.superpositions.recherche.groupeFournisseurs,
             title: v.name,
             subtitle: `${v.code} · ${v.city}`,
             onSelect: () => definirRoute('depenses', 'fournisseurs'),
@@ -124,7 +133,7 @@ function ModalePaletteCommandes() {
         .slice(0, 5)
         .forEach((d) => {
           elements.push({
-            group: 'Factures & Devis',
+            group: dict.superpositions.recherche.groupeFactures,
             title: d.number,
             subtitle: `${formaterDateFr(d.date)} · ${formaterMontant(d.totalCents, d.currency)}`,
             onSelect: () => definirJetonFacturePublique(d.shareToken),
@@ -136,16 +145,16 @@ function ModalePaletteCommandes() {
         .slice(0, 5)
         .forEach((a) => {
           elements.push({
-            group: 'Plan comptable',
+            group: dict.superpositions.recherche.groupePlan,
             title: `${a.code} — ${a.name}`,
-            subtitle: `Nature : ${a.nature}`,
+            subtitle: t('superpositions.recherche.naturePrefix', undefined, { nature: a.nature }),
             onSelect: () => definirCompteDetailId(a.id),
           });
         });
     }
 
     return elements.slice(0, 14);
-  }, [requete, entreprise, currentUserRole, isSuperuser, definirRoute, definirJetonFacturePublique, definirCompteDetailId]);
+  }, [requete, entreprise, taxLabel, currentUserRole, isSuperuser, definirRoute, definirJetonFacturePublique, definirCompteDetailId, dict, t]);
 
   if (!searchOpen) return null;
 
@@ -159,7 +168,7 @@ function ModalePaletteCommandes() {
             autoFocus
             value={requete}
             onChange={(e) => setRequete(e.target.value)}
-            placeholder="Rechercher un client, une facture, un compte (ex: 4100), un rapport…"
+            placeholder={dict.superpositions.recherche.placeholder}
             className="flex-1 text-sm bg-transparent focus:outline-none"
           />
           <button
@@ -181,7 +190,7 @@ function ModalePaletteCommandes() {
               }}
               className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 cursor-pointer"
             >
-              + Nouvelle facture
+              {dict.superpositions.recherche.nouvelleFacture}
             </button>
             <button
               type="button"
@@ -191,7 +200,7 @@ function ModalePaletteCommandes() {
               }}
               className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
             >
-              + Nouvelle dépense
+              {dict.superpositions.recherche.nouvelleDepense}
             </button>
             <button
               type="button"
@@ -201,7 +210,7 @@ function ModalePaletteCommandes() {
               }}
               className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
             >
-              + Écriture manuelle
+              {dict.superpositions.recherche.ecritureManuelle}
             </button>
           </div>
 
@@ -253,19 +262,24 @@ function rendreLigneAvecGras(ligne: string): React.ReactNode {
   });
 }
 
-function messageBienvenueAssistant(nomEntreprise: string, roleUtilisateur: string): MessageChatAssistant {
-  return {
-    role: 'assistant',
-    text: `Bonjour ! Je suis l'assistant financier IA de ${nomEntreprise}. Mes analyses s'appuient directement côté serveur sur vos écritures vérifiées, votre bilan et vos contrôles comptables (périmètre de votre rôle : ${roleUtilisateur}). Posez-moi n'importe quelle question ou utilisez un raccourci ci-dessous.`,
-  };
-}
-
 function TiroirAssistantIntelligent() {
+  const { dict, t } = utiliserTraduction();
   const { assistantOpen, definirAssistantOuvert, obtenirEntrepriseActive, currentUserRole } =
     utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
   const companyId = entreprise.settings.id;
   const companyName = entreprise.settings.name;
+  const roleTraduit = (dict.roles as Record<string, string>)[currentUserRole] || currentUserRole;
+  const msgBienvenue: MessageChatAssistant = useMemo(
+    () => ({
+      role: 'assistant',
+      text: t('superpositions.assistant.bienvenue', undefined, {
+        entreprise: companyName,
+        role: roleTraduit,
+      }),
+    }),
+    [companyName, roleTraduit, t]
+  );
 
   const [question, setQuestion] = useState('');
   const [chargement, setChargement] = useState(false);
@@ -273,9 +287,8 @@ function TiroirAssistantIntelligent() {
   const finListeRef = useRef<HTMLDivElement | null>(null);
 
   const messages = useMemo(
-    () =>
-      conversations[companyId] ?? [messageBienvenueAssistant(companyName, currentUserRole)],
-    [conversations, companyId, companyName, currentUserRole]
+    () => conversations[companyId] ?? [msgBienvenue],
+    [conversations, companyId, msgBienvenue]
   );
 
   useEffect(() => {
@@ -290,7 +303,7 @@ function TiroirAssistantIntelligent() {
     if (chargement) return;
     setConversations((prev) => ({
       ...prev,
-      [companyId]: [messageBienvenueAssistant(companyName, currentUserRole)],
+      [companyId]: [msgBienvenue],
     }));
   };
 
@@ -304,7 +317,7 @@ function TiroirAssistantIntelligent() {
       .map((m) => ({ role: m.role, text: m.text }));
 
     setConversations((prev) => {
-      const base = prev[companyId] ?? [messageBienvenueAssistant(companyName, currentUserRole)];
+      const base = prev[companyId] ?? [msgBienvenue];
       return {
         ...prev,
         [companyId]: [...base, { role: 'user', text: texteQuestion }],
@@ -320,7 +333,7 @@ function TiroirAssistantIntelligent() {
       });
 
       setConversations((prev) => {
-        const base = prev[companyId] ?? [messageBienvenueAssistant(companyName, currentUserRole)];
+        const base = prev[companyId] ?? [msgBienvenue];
         if (!res.ok || !res.answer) {
           return {
             ...prev,
@@ -328,9 +341,7 @@ function TiroirAssistantIntelligent() {
               ...base,
               {
                 role: 'assistant',
-                text:
-                  res.error ||
-                  "Impossible de joindre l'assistant IA pour le moment. Veuillez réessayer.",
+                text: res.error || dict.superpositions.assistant.erreurJoindre,
                 isError: true,
                 retryQuestion: texteQuestion,
               },
@@ -354,11 +365,11 @@ function TiroirAssistantIntelligent() {
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
             <div className="min-w-0">
-              <div className="text-sm font-bold truncate">Assistant financier IA</div>
+              <div className="text-sm font-bold truncate">{dict.superpositions.assistant.titre}</div>
               <div className="text-[11px] text-slate-500 flex items-center gap-1 truncate">
                 <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
                 <span className="truncate">
-                  {companyName} · {currentUserRole}
+                  {companyName} · {roleTraduit}
                 </span>
               </div>
             </div>
@@ -368,7 +379,7 @@ function TiroirAssistantIntelligent() {
               type="button"
               onClick={reinitialiserConversation}
               disabled={chargement}
-              title="Nouvelle conversation"
+              title={dict.superpositions.assistant.nouvelleConvTitre}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
             >
               <RotateCcw className="w-4 h-4" />
@@ -377,7 +388,7 @@ function TiroirAssistantIntelligent() {
               type="button"
               onClick={() => definirAssistantOuvert(false)}
               className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Fermer l'assistant"
+              aria-label={dict.superpositions.assistant.fermerAria}
             >
               <X className="w-4 h-4" />
             </button>
@@ -385,12 +396,7 @@ function TiroirAssistantIntelligent() {
         </div>
 
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap gap-1.5 bg-slate-50 dark:bg-slate-950/50">
-          {[
-            'Quels clients me doivent le plus ?',
-            'Analyse mes dépenses sur 90 jours',
-            "Vérifie l'équilibre du bilan et anomalies",
-            'Synthèse de l’exercice en cours',
-          ].map((preset) => (
+          {dict.superpositions.assistant.presets.map((preset) => (
             <button
               key={preset}
               type="button"
@@ -428,7 +434,7 @@ function TiroirAssistantIntelligent() {
                     onClick={() => void repondreQuestion(m.retryQuestion!)}
                     className="text-[11px] font-semibold underline hover:no-underline cursor-pointer"
                   >
-                    Réessayer cette question
+                    {dict.superpositions.assistant.reessayer}
                   </button>
                 </div>
               )}
@@ -437,7 +443,7 @@ function TiroirAssistantIntelligent() {
           {chargement && (
             <div className="p-3 rounded-lg text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 mr-4 flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
-              <span>Analyse des données comptables vérifiées…</span>
+              <span>{dict.superpositions.assistant.chargement}</span>
             </div>
           )}
           <div ref={finListeRef} />
@@ -459,7 +465,7 @@ function TiroirAssistantIntelligent() {
             onChange={(e) => setQuestion(e.target.value)}
             disabled={chargement}
             maxLength={2000}
-            placeholder="Posez une question libre sur vos chiffres…"
+            placeholder={dict.superpositions.assistant.placeholder}
             className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
           />
           <BoutonPrincipal type="submit" disabled={chargement || !question.trim()}>
@@ -475,8 +481,10 @@ function TiroirAssistantIntelligent() {
 // 3. TIROIR DE FORAGE (DRILL-DOWN) SUR UN COMPTE COMPTABLE
 // ----------------------------------------------------------------------------
 function TiroirDetailCompte() {
+  const { dict, t } = utiliserTraduction();
   const { drillDownAccountId, definirCompteDetailId, obtenirEntrepriseActive } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
 
   if (!drillDownAccountId) return null;
   const compte = entreprise.accounts.find((a) => a.id === drillDownAccountId);
@@ -509,7 +517,7 @@ function TiroirDetailCompte() {
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div>
             <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
-              Registre du compte {compte.code}
+              {t('superpositions.forageCompte.registreCompte', undefined, { code: compte.code })}
             </div>
             <h3 className="text-base font-bold">{compte.name}</h3>
           </div>
@@ -523,18 +531,18 @@ function TiroirDetailCompte() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs">
-          <div>
-            <div className="text-slate-500">Total Débits</div>
-            <div className="font-mono font-bold tabular-nums mt-0.5">{formaterMontant(totalDebit, 'HTG')}</div>
+          <div className="min-w-0">
+            <div className="text-slate-500 truncate">{dict.superpositions.forageCompte.totalDebits}</div>
+            <div className="font-mono font-bold tabular-nums mt-0.5 break-words">{formaterMontant(totalDebit, baseCurrency)}</div>
           </div>
-          <div>
-            <div className="text-slate-500">Total Crédits</div>
-            <div className="font-mono font-bold tabular-nums mt-0.5">{formaterMontant(totalCredit, 'HTG')}</div>
+          <div className="min-w-0">
+            <div className="text-slate-500 truncate">{dict.superpositions.forageCompte.totalCredits}</div>
+            <div className="font-mono font-bold tabular-nums mt-0.5 break-words">{formaterMontant(totalCredit, baseCurrency)}</div>
           </div>
-          <div>
-            <div className="text-slate-500">Solde net</div>
-            <div className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-              {formaterMontant(soldeNet, 'HTG')}
+          <div className="min-w-0">
+            <div className="text-slate-500 truncate">{dict.superpositions.forageCompte.soldeNet}</div>
+            <div className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 break-words">
+              {formaterMontant(soldeNet, baseCurrency)}
             </div>
           </div>
         </div>
@@ -542,16 +550,16 @@ function TiroirDetailCompte() {
         <div className="flex-1 overflow-y-auto p-4">
           {lignes.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-              Aucun mouvement comptable enregistré sur ce compte.
+              {dict.superpositions.forageCompte.aucunMouvement}
             </div>
           ) : (
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                  <th className="py-2 text-left">Date</th>
-                  <th className="py-2 text-left">Pièce / Libellé</th>
-                  <th className="py-2 text-right">Débit</th>
-                  <th className="py-2 text-right">Crédit</th>
+                  <th className="py-2 text-left">{dict.superpositions.forageCompte.colDate}</th>
+                  <th className="py-2 text-left">{dict.superpositions.forageCompte.colPiece}</th>
+                  <th className="py-2 text-right">{dict.superpositions.forageCompte.colDebit}</th>
+                  <th className="py-2 text-right">{dict.superpositions.forageCompte.colCredit}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -565,10 +573,10 @@ function TiroirDetailCompte() {
                       </div>
                     </td>
                     <td className="py-2 text-right font-mono tabular-nums">
-                      {l.debitCents > 0 ? formaterMontant(l.debitCents, 'HTG', false) : '—'}
+                      {l.debitCents > 0 ? formaterMontant(l.debitCents, baseCurrency, false) : '—'}
                     </td>
                     <td className="py-2 text-right font-mono tabular-nums">
-                      {l.creditCents > 0 ? formaterMontant(l.creditCents, 'HTG', false) : '—'}
+                      {l.creditCents > 0 ? formaterMontant(l.creditCents, baseCurrency, false) : '—'}
                     </td>
                   </tr>
                 ))}
@@ -585,15 +593,18 @@ function TiroirDetailCompte() {
 // 4. PORTAIL PUBLIC SIMULÉ DE FACTURE PARTAGEABLE (PAIEMENT EN LIGNE SIMULÉ)
 // ----------------------------------------------------------------------------
 function ModalePortailFacturePublique() {
+  const { dict, t } = utiliserTraduction();
   const { publicInvoiceToken, definirJetonFacturePublique, obtenirEntrepriseActive, enregistrerEncaissementClient } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
-  const [modePaiement, setModePaiement] = useState<'moncash' | 'carte' | 'virement'>('moncash');
+  const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
+  const [modePaiement, setModePaiement] = useState<'mobile_money' | 'carte' | 'virement'>('mobile_money');
 
   if (!publicInvoiceToken) return null;
   const doc = entreprise.salesDocuments.find((d) => d.shareToken === publicInvoiceToken);
   if (!doc) return null;
   const client = entreprise.customers.find((c) => c.id === doc.customerId);
   const soldeOuvert = Math.max(0, doc.totalCents - (doc.withholdingCents || 0) - doc.paidCents);
+  const bankLabel = entreprise.bankAccounts[0]?.bankName || pack.defaultBankName;
 
   const gererPaiementEnLigneSimule = () => {
     if (soldeOuvert <= 0) return;
@@ -602,15 +613,15 @@ function ModalePortailFacturePublique() {
       id: identifiantSuivantMoteur('cpay'),
       number: `WEB-${Date.now().toString().slice(-5)}`,
       customerId: doc.customerId,
-      date: '2026-11-22',
+      date: dateDuJourDansFuseau(entreprise.settings.timezone),
       bankAccountId: compteBancaire.id,
-      method: modePaiement === 'moncash' ? 'mobile_money' : modePaiement === 'carte' ? 'carte' : 'virement',
+      method: modePaiement,
       currency: doc.currency,
       exchangeRate: doc.exchangeRate || 1,
       amountCents: soldeOuvert,
       allocations: [{ documentId: doc.id, documentNumber: doc.number, amountCents: soldeOuvert }],
       reference: `LIEN-${modePaiement.toUpperCase()}`,
-      notes: 'Paiement en ligne simulé depuis le lien client partagé.',
+      notes: dict.superpositions.portailFacture.notesPaiementSimule,
       createdAt: new Date().toISOString(),
     });
   };
@@ -619,14 +630,14 @@ function ModalePortailFacturePublique() {
     <Modale
       open={Boolean(publicInvoiceToken)}
       onClose={() => definirJetonFacturePublique(null)}
-      title={`Portail client partagé — ${doc.number}`}
-      subtitle="Aperçu de la page publique reçue par votre client (paiement en ligne simulé)."
+      title={t('superpositions.portailFacture.titre', undefined, { numero: doc.number })}
+      subtitle={dict.superpositions.portailFacture.sousTitre}
       maxWidthClass="max-w-3xl"
     >
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
           <div>
-            <div className="text-xs text-slate-500">Émetteur</div>
+            <div className="text-xs text-slate-500">{dict.superpositions.portailFacture.emetteur}</div>
             <div className="font-bold text-sm">{entreprise.settings.name}</div>
             <div className="text-xs text-slate-500">{entreprise.settings.address}</div>
           </div>
@@ -635,22 +646,28 @@ function ModalePortailFacturePublique() {
             <div className="mt-1 text-lg font-bold font-mono tabular-nums">
               {formaterMontant(soldeOuvert, doc.currency)}
             </div>
-            <div className="text-[11px] text-slate-500">Solde restant dû</div>
+            <div className="text-[11px] text-slate-500">{dict.superpositions.portailFacture.soldeRestantDu}</div>
           </div>
         </div>
 
         <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
           <div className="flex justify-between text-xs">
-            <span className="text-slate-500">Client : <strong className="text-slate-900 dark:text-slate-100">{client?.name}</strong></span>
-            <span className="text-slate-500">Échéance : <strong className="font-mono">{formaterDateFr(doc.dueDate)}</strong></span>
+            <span className="text-slate-500">
+              {dict.superpositions.portailFacture.clientLabel}{' '}
+              <strong className="text-slate-900 dark:text-slate-100">{client?.name}</strong>
+            </span>
+            <span className="text-slate-500">
+              {dict.superpositions.portailFacture.echeanceLabel}{' '}
+              <strong className="font-mono">{formaterDateFr(doc.dueDate)}</strong>
+            </span>
           </div>
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                <th className="py-2 text-left">Désignation</th>
-                <th className="py-2 text-right">Qté</th>
-                <th className="py-2 text-right">P.U.</th>
-                <th className="py-2 text-right">Total TTC</th>
+                <th className="py-2 text-left">{dict.superpositions.portailFacture.colDesignation}</th>
+                <th className="py-2 text-right">{dict.superpositions.portailFacture.colQte}</th>
+                <th className="py-2 text-right">{dict.superpositions.portailFacture.colPu}</th>
+                <th className="py-2 text-right">{dict.superpositions.portailFacture.colTotalTtc}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -669,14 +686,14 @@ function ModalePortailFacturePublique() {
         {soldeOuvert > 0 && doc.type === 'facture' ? (
           <div className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 space-y-3">
             <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-              Régler cette facture en ligne (Simulation)
+              {dict.superpositions.portailFacture.reglerEnLigne}
             </div>
             <div className="flex flex-wrap gap-2">
               {(
                 [
-                  ['moncash', 'MonCash Business'],
-                  ['carte', 'Carte Visa / Mastercard'],
-                  ['virement', 'Virement Unibank / Sogebank'],
+                  ['mobile_money', pack.mobileMoneyLabel],
+                  ['carte', dict.superpositions.portailFacture.carteBancaire],
+                  ['virement', t('superpositions.portailFacture.virement', undefined, { banque: bankLabel })],
                 ] as const
               ).map(([m, libelle]) => (
                 <button
@@ -695,18 +712,20 @@ function ModalePortailFacturePublique() {
             </div>
             <div className="flex items-center justify-between pt-1">
               <span className="text-xs text-slate-600 dark:text-slate-400">
-                Aucun prélèvement réel — comptabilise un encaissement dans ClairLivre.
+                {dict.superpositions.portailFacture.aucunPrelevement}
               </span>
               <BoutonPrincipal onClick={gererPaiementEnLigneSimule}>
                 <CreditCard className="w-4 h-4" />
-                Payer {formaterMontant(soldeOuvert, doc.currency)}
+                {t('superpositions.portailFacture.payerMontant', undefined, {
+                  montant: formaterMontant(soldeOuvert, doc.currency),
+                })}
               </BoutonPrincipal>
             </div>
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">
             <CheckCircle2 className="w-4 h-4" />
-            Ce document est soldé ou ne nécessite aucun règlement immédiat.
+            {dict.superpositions.portailFacture.dejaSolde}
           </div>
         )}
       </div>
@@ -718,17 +737,56 @@ function ModalePortailFacturePublique() {
 // 5. ASSISTANT DE CONFIGURATION / LISTE PREMIERS PAS
 // ----------------------------------------------------------------------------
 function ModaleChecklistDemarrage() {
+  const { dict, t } = utiliserTraduction();
   const { onboardingOpen, definirDemarrageOuvert, obtenirEntrepriseActive, definirRoute, definirModaleRapide } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
 
   if (!onboardingOpen) return null;
+  const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
+  const taxIdLabel = entreprise.settings.taxIdLabel || pack.taxIdLabel;
+  const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
+  const primaryCurrency = entreprise.settings.primaryCurrency || 'USD';
   const etapes = entreprise.settings.onboardingSteps;
   const elements = [
-    { key: 'identity', done: etapes.identity, title: "1. Configurer l'identité fiscale et la devise", desc: 'Nom, adresse, NIF, exercice du 1er oct. au 30 sept.', action: () => definirRoute('parametres') },
-    { key: 'taxes', done: etapes.taxes, title: '2. Vérifier le moteur de taxes (TCA 10 %, retenues)', desc: 'Comptes de taxe collectée et déductible.', action: () => definirRoute('taxes') },
-    { key: 'bank', done: etapes.bank, title: '3. Connecter ou importer vos comptes bancaires', desc: 'Unibank HTG, Sogebank USD, Caisse.', action: () => definirRoute('banque') },
-    { key: 'firstInvoice', done: etapes.firstInvoice, title: '4. Créer et envoyer votre première facture client', desc: 'Génération automatique des écritures de vente.', action: () => definirModaleRapide('invoice') },
-    { key: 'firstExpense', done: etapes.firstExpense, title: '5. Enregistrer une dépense ou un reçu fournisseur', desc: 'Capture de reçu et imputation comptable.', action: () => definirModaleRapide('expense') },
+    {
+      key: 'identity',
+      done: etapes.identity,
+      title: dict.superpositions.demarrage.etape1Titre,
+      desc: t('superpositions.demarrage.etape1Desc', undefined, {
+        taxIdLabel,
+        currency: primaryCurrency,
+        exercice: entreprise.settings.fiscalYearLabel,
+      }),
+      action: () => definirRoute('parametres'),
+    },
+    {
+      key: 'taxes',
+      done: etapes.taxes,
+      title: t('superpositions.demarrage.etape2Titre', undefined, { taxLabel }),
+      desc: dict.superpositions.demarrage.etape2Desc,
+      action: () => definirRoute('taxes'),
+    },
+    {
+      key: 'bank',
+      done: etapes.bank,
+      title: dict.superpositions.demarrage.etape3Titre,
+      desc: t('superpositions.demarrage.etape3Desc', undefined, { bankName: pack.defaultBankName }),
+      action: () => definirRoute('banque'),
+    },
+    {
+      key: 'firstInvoice',
+      done: etapes.firstInvoice,
+      title: dict.superpositions.demarrage.etape4Titre,
+      desc: dict.superpositions.demarrage.etape4Desc,
+      action: () => definirModaleRapide('invoice'),
+    },
+    {
+      key: 'firstExpense',
+      done: etapes.firstExpense,
+      title: dict.superpositions.demarrage.etape5Titre,
+      desc: dict.superpositions.demarrage.etape5Desc,
+      action: () => definirModaleRapide('expense'),
+    },
   ];
 
   const completees = elements.filter((i) => i.done).length;
@@ -737,8 +795,12 @@ function ModaleChecklistDemarrage() {
     <Modale
       open={onboardingOpen}
       onClose={() => definirDemarrageOuvert(false)}
-      title="Assistant de démarrage — Premiers pas"
-      subtitle={`Progression : ${completees} sur ${elements.length} étapes complétées pour ${entreprise.settings.name}`}
+      title={dict.superpositions.demarrage.titre}
+      subtitle={t('superpositions.demarrage.sousTitre', undefined, {
+        completees,
+        total: elements.length,
+        entreprise: entreprise.settings.name,
+      })}
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-3">
@@ -764,12 +826,12 @@ function ModaleChecklistDemarrage() {
                 it.action();
               }}
             >
-              Ouvrir
+              {dict.superpositions.demarrage.ouvrir}
             </BoutonSecondaire>
           </div>
         ))}
         <div className="flex justify-end pt-2">
-          <BoutonPrincipal onClick={() => definirDemarrageOuvert(false)}>Fermer</BoutonPrincipal>
+          <BoutonPrincipal onClick={() => definirDemarrageOuvert(false)}>{dict.superpositions.demarrage.fermer}</BoutonPrincipal>
         </div>
       </div>
     </Modale>

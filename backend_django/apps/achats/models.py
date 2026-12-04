@@ -3,7 +3,8 @@ import uuid
 from django.db import models
 from django.utils import timezone
 
-from apps.noyau.models import CodeDevise, ModeleEntreprise
+from apps.noyau.devises import valider_code_devise_iso
+from apps.noyau.models import ModeleEntreprise
 
 
 class Fournisseur(ModeleEntreprise):
@@ -12,10 +13,10 @@ class Fournisseur(ModeleEntreprise):
     email = models.EmailField(blank=True, default="")
     phone = models.CharField(max_length=60, blank=True, default="")
     address = models.TextField(blank=True, default="")
-    city = models.CharField(max_length=80, blank=True, default="Port-au-Prince")
+    city = models.CharField(max_length=80, blank=True, default="")
     nif = models.CharField(max_length=60, blank=True, default="")
     payment_terms_days = models.PositiveSmallIntegerField(default=30)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     default_expense_account_id = models.UUIDField(null=True, blank=True)
     default_tax_id = models.UUIDField(null=True, blank=True)
     subject_to_withholding = models.BooleanField(default=False)
@@ -47,7 +48,7 @@ class BonCommandeAchat(ModeleEntreprise):
     location_id = models.UUIDField(null=True, blank=True)
     date = models.DateField(default=timezone.localdate)
     expected_date = models.DateField(default=timezone.localdate)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
     subtotal_cents = models.BigIntegerField(default=0)
     tax_total_cents = models.BigIntegerField(default=0)
@@ -110,7 +111,7 @@ class DocumentAchat(ModeleEntreprise):
     vendor = models.ForeignKey(Fournisseur, on_delete=models.PROTECT, related_name="documents_achat")
     date = models.DateField(default=timezone.localdate)
     due_date = models.DateField(default=timezone.localdate)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
     payment_method = models.CharField(max_length=20, blank=True, default="")
     bank_account_id = models.UUIDField(null=True, blank=True)
@@ -168,7 +169,7 @@ class PaiementFournisseur(ModeleEntreprise):
     date = models.DateField(default=timezone.localdate)
     bank_account_id = models.UUIDField()
     method = models.CharField(max_length=20, choices=ModePaiement.choices, default=ModePaiement.VIREMENT)
-    currency = models.CharField(max_length=3, choices=CodeDevise.choices, default=CodeDevise.HTG)
+    currency = models.CharField(max_length=3, default="USD", validators=[valider_code_devise_iso])
     exchange_rate = models.DecimalField(max_digits=14, decimal_places=6, default=1)
     amount_cents = models.BigIntegerField()
     allocations = models.JSONField(default=list, blank=True)

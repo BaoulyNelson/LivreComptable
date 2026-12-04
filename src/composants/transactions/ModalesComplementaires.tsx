@@ -4,11 +4,20 @@
 
 import React, { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { obtenirDecimalesDevise } from '../../configuration/devises';
+import { obtenirPackPays } from '../../configuration/packsPays';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
 import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
+import { utiliserTraduction } from '../../traductions';
 import type { EncaissementClient, TacheInterne } from '../../types/comptabilite';
-import { depuisCentimes, formaterMontant, versCentimes } from '../../utilitaires/monnaie';
+import { dateDuJourDansFuseau, depuisCentimes, formaterMontant, versCentimes } from '../../utilitaires/monnaie';
 import { BoutonPrincipal, BoutonSecondaire, Modale } from '../interface/ComposantsCommuns';
+
+function ajouterJoursIso(dateIso: string, jours: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + jours));
+  return dt.toISOString().slice(0, 10);
+}
 
 // ----------------------------------------------------------------------------
 // 1. REÇU DE REMBOURSEMENT CLIENT
@@ -23,17 +32,25 @@ export function ModaleRemboursementClient({
   onClose: () => void;
 }) {
   const { obtenirEntrepriseActive, enregistrerRemboursementClient } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
 
   const [customerId, setCustomerId] = useState(
     initialCustomerId || entreprise.customers[0]?.id || ''
   );
   const [creditNoteId, setCreditNoteId] = useState(initialCreditNoteId || '');
   const [bankAccountId, setBankAccountId] = useState(entreprise.bankAccounts[0]?.id || '');
-  const [date, setDate] = useState('2026-11-22');
+  const [date, setDate] = useState(todayIso);
   const [method, setMethod] = useState<EncaissementClient['method']>('virement');
   const [reference, setReference] = useState('RMB-CLIENT');
-  const [notes, setNotes] = useState('Remboursement de trop-perçu / note de crédit');
+  const [notes, setNotes] = useState(dict.modalesTx.remboursement.motifDefaut);
+
+  const selectedBank = entreprise.bankAccounts.find((b) => b.id === bankAccountId);
+  const refundCurrency = selectedBank?.currency || baseCurrency;
+  const refundStep = obtenirDecimalesDevise(refundCurrency) === 0 ? '1' : '0.01';
 
   const avoirsDisponibles = useMemo(
     () =>
@@ -57,7 +74,8 @@ export function ModaleRemboursementClient({
             avoirSelectionne.totalCents -
               (avoirSelectionne.withholdingCents || 0) -
               avoirSelectionne.paidCents
-          )
+          ),
+          avoirSelectionne.currency
         )
       )
     : '2500';
@@ -70,7 +88,7 @@ export function ModaleRemboursementClient({
       creditNoteId: creditNoteId || undefined,
       bankAccountId,
       date,
-      amountCents: versCentimes(parseFloat(amount) || 0),
+      amountCents: versCentimes(parseFloat(amount) || 0, refundCurrency),
       method,
       reference,
       notes,
@@ -82,14 +100,14 @@ export function ModaleRemboursementClient({
     <Modale
       open={true}
       onClose={onClose}
-      title="Reçu de remboursement client"
-      subtitle="Débite le compte client (1200) et crédite le compte bancaire ou la caisse."
+      title={dict.modalesTx.remboursement.titre}
+      subtitle={dict.modalesTx.remboursement.sousTitre}
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="space-y-3 text-xs">
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Client *</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.clientReq}</label>
             <select
               value={customerId}
               onChange={(e) => {
@@ -106,7 +124,7 @@ export function ModaleRemboursementClient({
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Avoir lié (optionnel)</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.avoirLieOpt}</label>
             <select
               value={creditNoteId}
               onChange={(e) => {
@@ -117,7 +135,8 @@ export function ModaleRemboursementClient({
                   setAmount(
                     String(
                       depuisCentimes(
-                        Math.max(0, av.totalCents - (av.withholdingCents || 0) - av.paidCents)
+                        Math.max(0, av.totalCents - (av.withholdingCents || 0) - av.paidCents),
+                        av.currency
                       )
                     )
                   );
@@ -125,14 +144,16 @@ export function ModaleRemboursementClient({
               }}
               className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="">Remboursement direct sans avoir lié</option>
+              <option value="">{dict.modalesTx.remboursement.rembDirect}</option>
               {avoirsDisponibles.map((av) => (
                 <option key={av.id} value={av.id}>
-                  {av.number} (Dispo{' '}
-                  {formaterMontant(
-                    av.totalCents - (av.withholdingCents || 0) - av.paidCents,
-                    av.currency
-                  )}
+                  {av.number} (
+                  {t('modalesTx.remboursement.dispo', {
+                    montant: formaterMontant(
+                      av.totalCents - (av.withholdingCents || 0) - av.paidCents,
+                      av.currency
+                    ),
+                  })}
                   )
                 </option>
               ))}
@@ -142,7 +163,7 @@ export function ModaleRemboursementClient({
 
         <div className="grid grid-cols-3 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Date</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.dateLabel}</label>
             <input
               type="date"
               value={date}
@@ -151,7 +172,7 @@ export function ModaleRemboursementClient({
             />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Compte payeur</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.comptePayeur}</label>
             <select
               value={bankAccountId}
               onChange={(e) => setBankAccountId(e.target.value)}
@@ -165,10 +186,12 @@ export function ModaleRemboursementClient({
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Montant remboursé</label>
+            <label className="block font-semibold mb-1">
+              {t('modalesTx.remboursement.montantRembourse', { devise: refundCurrency })}
+            </label>
             <input
               type="number"
-              step="0.01"
+              step={refundStep}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="w-full px-2.5 py-1.5 text-right font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -178,22 +201,25 @@ export function ModaleRemboursementClient({
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Mode</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.modeLabel}</label>
             <select
               value={method}
               onChange={(e) => setMethod(e.target.value as EncaissementClient['method'])}
               className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="virement">Virement bancaire</option>
-              <option value="cheque">Chèque</option>
-              <option value="especes">Espèces</option>
-              <option value="moncash">MonCash</option>
-              <option value="natcash">NatCash</option>
-              <option value="carte">Carte bancaire</option>
+              <option value="virement">{dict.modalesTx.encaissement.methodes.virement}</option>
+              <option value="cheque">{dict.modalesTx.encaissement.methodes.cheque}</option>
+              <option value="especes">{dict.modalesTx.encaissement.methodes.especes}</option>
+              <option value="mobile_money">
+                {pack.mobileMoneyLabel || dict.modalesTx.remboursement.portefeuilleDefaut}
+              </option>
+              {pack.countryCode === 'HT' && <option value="moncash">MonCash</option>}
+              {pack.countryCode === 'HT' && <option value="natcash">NatCash</option>}
+              <option value="carte">{dict.modalesTx.encaissement.methodes.carte}</option>
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Référence</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.referenceLabel}</label>
             <input
               type="text"
               value={reference}
@@ -204,7 +230,7 @@ export function ModaleRemboursementClient({
         </div>
 
         <div>
-          <label className="block font-semibold mb-1">Motif / notes</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.remboursement.motifNotesLabel}</label>
           <input
             type="text"
             value={notes}
@@ -214,8 +240,8 @@ export function ModaleRemboursementClient({
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonPrincipal type="submit">Comptabiliser le remboursement</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.remboursement.annuler}</BoutonSecondaire>
+          <BoutonPrincipal type="submit">{dict.modalesTx.remboursement.valider}</BoutonPrincipal>
         </div>
       </form>
     </Modale>
@@ -227,7 +253,10 @@ export function ModaleRemboursementClient({
 // ----------------------------------------------------------------------------
 export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, comptabiliserDepotBancaire } = utiliserMagasinApplication();
+  const { dict } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
 
   const banqueDefaut =
     entreprise.bankAccounts.find((b) => b.type !== 'caisse')?.id ||
@@ -239,27 +268,29 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
     '';
 
   const [targetBankAccountId, setTargetBankAccountId] = useState(banqueDefaut);
-  const [date, setDate] = useState('2026-11-22');
-  const [memo, setMemo] = useState('Bordereau de remise espèces et chèques');
+  const [date, setDate] = useState(todayIso);
+  const [memo, setMemo] = useState(dict.modalesTx.depot.memoDefaut);
   const [rows, setRows] = useState<
     { id: string; sourceAccountId: string; description: string; amount: string }[]
   >([
     {
       id: identifiantSuivantMoteur('dep_l'),
       sourceAccountId: compteCaisseParDefaut,
-      description: 'Remise recettes caisse du jour',
+      description: dict.modalesTx.depot.ligne1Defaut,
       amount: '15000',
     },
     {
       id: identifiantSuivantMoteur('dep_l'),
       sourceAccountId: compteCaisseParDefaut,
-      description: 'Remise chèque client #4021',
+      description: dict.modalesTx.depot.ligne2Defaut,
       amount: '10000',
     },
   ]);
 
   const targetBank = entreprise.bankAccounts.find((b) => b.id === targetBankAccountId);
-  const totalCents = rows.reduce((s, r) => s + versCentimes(parseFloat(r.amount) || 0), 0);
+  const depositCurrency = targetBank?.currency || baseCurrency;
+  const depositStep = obtenirDecimalesDevise(depositCurrency) === 0 ? '1' : '0.01';
+  const totalCents = rows.reduce((s, r) => s + versCentimes(parseFloat(r.amount) || 0, depositCurrency), 0);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,7 +301,7 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
       items: rows.map((r) => ({
         sourceAccountId: r.sourceAccountId,
         description: r.description,
-        amountCents: versCentimes(parseFloat(r.amount) || 0),
+        amountCents: versCentimes(parseFloat(r.amount) || 0, depositCurrency),
       })),
     });
     if (res.ok) onClose();
@@ -280,14 +311,14 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Dépôt bancaire groupé (bordereau de remise)"
-      subtitle="Regroupe plusieurs encaissements caisse, chèques ou produits vers un compte bancaire."
+      title={dict.modalesTx.depot.titre}
+      subtitle={dict.modalesTx.depot.sousTitre}
       maxWidthClass="max-w-2xl"
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Compte bancaire crédité *</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.depot.compteCrediteReq}</label>
             <select
               value={targetBankAccountId}
               onChange={(e) => setTargetBankAccountId(e.target.value)}
@@ -301,7 +332,7 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Date de remise</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.depot.dateRemise}</label>
             <input
               type="date"
               value={date}
@@ -310,7 +341,7 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
             />
           </div>
           <div>
-            <label className="block font-semibold mb-1">Libellé du bordereau</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.depot.libelleBordereau}</label>
             <input
               type="text"
               value={memo}
@@ -324,9 +355,9 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
           <table className="w-full">
             <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
               <tr>
-                <th className="px-2 py-2 text-left">Compte d'origine (Crédit)</th>
-                <th className="px-2 py-2 text-left">Détail de l'effet / remise</th>
-                <th className="px-2 py-2 text-right w-32">Montant</th>
+                <th className="px-2 py-2 text-left">{dict.modalesTx.depot.colCompteOrigine}</th>
+                <th className="px-2 py-2 text-left">{dict.modalesTx.depot.colDetailEffet}</th>
+                <th className="px-2 py-2 text-right w-32">{dict.modalesTx.depot.colMontant}</th>
                 <th className="px-2 py-2 w-8" />
               </tr>
             </thead>
@@ -371,7 +402,7 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
                   <td className="p-1.5">
                     <input
                       type="number"
-                      step="0.01"
+                      step={depositStep}
                       value={r.amount}
                       onChange={(e) =>
                         setRows((prev) =>
@@ -387,7 +418,7 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
                         type="button"
                         onClick={() => setRows((prev) => prev.filter((x) => x.id !== r.id))}
                         className="text-slate-400 hover:text-red-600 cursor-pointer"
-                        aria-label="Supprimer ligne"
+                        aria-label={dict.modalesTx.depot.supprimerLigneAria}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -406,27 +437,27 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
                   {
                     id: identifiantSuivantMoteur('dep_l'),
                     sourceAccountId: compteCaisseParDefaut,
-                    description: 'Effet supplémentaire',
+                    description: dict.modalesTx.depot.effetSupDefaut,
                     amount: '0',
                   },
                 ])
               }
               className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" /> Ajouter une remise
+              <Plus className="w-3.5 h-3.5" /> {dict.modalesTx.depot.ajouterRemise}
             </button>
             <div className="font-semibold">
-              Total bordereau :{' '}
+              {dict.modalesTx.depot.totalBordereau}{' '}
               <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                {formaterMontant(totalCents, targetBank?.currency || 'HTG')}
+                {formaterMontant(totalCents, depositCurrency)}
               </span>
             </div>
           </div>
         </div>
 
         <div className="flex justify-end gap-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonPrincipal type="submit">Comptabiliser le dépôt</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.depot.annuler}</BoutonSecondaire>
+          <BoutonPrincipal type="submit">{dict.modalesTx.depot.valider}</BoutonPrincipal>
         </div>
       </form>
     </Modale>
@@ -438,11 +469,18 @@ export function ModaleDepotBancaire({ onClose }: { onClose: () => void }) {
 // ----------------------------------------------------------------------------
 export function ModaleTacheInterne({ onClose }: { onClose: () => void }) {
   const { obtenirEntrepriseActive, enregistrerTacheInterne } = utiliserMagasinApplication();
+  const { dict, t } = utiliserTraduction();
   const entreprise = obtenirEntrepriseActive();
+  const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
+  const taxLabel =
+    entreprise.settings.indirectTaxLabel ||
+    obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode).indirectTaxName;
 
   const [title, setTitle] = useState('');
-  const [assigneeName, setAssigneeName] = useState(entreprise.users[0]?.name || 'Équipe');
-  const [dueDate, setDueDate] = useState('2026-11-30');
+  const [assigneeName, setAssigneeName] = useState(
+    entreprise.users[0]?.name || dict.modalesTx.tache.equipeDefaut
+  );
+  const [dueDate, setDueDate] = useState(ajouterJoursIso(todayIso, 7));
   const [priority, setPriority] = useState<TacheInterne['priority']>('normale');
   const [notes, setNotes] = useState('');
 
@@ -466,25 +504,25 @@ export function ModaleTacheInterne({ onClose }: { onClose: () => void }) {
     <Modale
       open={true}
       onClose={onClose}
-      title="Nouvelle tâche interne"
-      subtitle="Assigne une action comptable, fiscale ou commerciale à votre équipe."
+      title={dict.modalesTx.tache.titre}
+      subtitle={dict.modalesTx.tache.sousTitre}
       maxWidthClass="max-w-md"
     >
       <form onSubmit={handleSubmit} className="space-y-3 text-xs">
         <div>
-          <label className="block font-semibold mb-1">Titre de la tâche *</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.tache.titreReq}</label>
           <input
             type="text"
             required
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Ex. : Relancer créance > 30 jours ou préparer TCA"
+            placeholder={t('modalesTx.tache.titrePlaceholder', { taxLabel })}
             className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block font-semibold mb-1">Responsable</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.tache.responsableLabel}</label>
             <select
               value={assigneeName}
               onChange={(e) => setAssigneeName(e.target.value)}
@@ -498,20 +536,20 @@ export function ModaleTacheInterne({ onClose }: { onClose: () => void }) {
             </select>
           </div>
           <div>
-            <label className="block font-semibold mb-1">Priorité</label>
+            <label className="block font-semibold mb-1">{dict.modalesTx.tache.prioriteLabel}</label>
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value as TacheInterne['priority'])}
               className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="basse">Basse</option>
-              <option value="normale">Normale</option>
-              <option value="haute">Haute</option>
+              <option value="basse">{dict.modalesTx.tache.priorites.basse}</option>
+              <option value="normale">{dict.modalesTx.tache.priorites.normale}</option>
+              <option value="haute">{dict.modalesTx.tache.priorites.haute}</option>
             </select>
           </div>
         </div>
         <div>
-          <label className="block font-semibold mb-1">Échéance</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.tache.echeanceLabel}</label>
           <input
             type="date"
             value={dueDate}
@@ -520,7 +558,7 @@ export function ModaleTacheInterne({ onClose }: { onClose: () => void }) {
           />
         </div>
         <div>
-          <label className="block font-semibold mb-1">Notes</label>
+          <label className="block font-semibold mb-1">{dict.modalesTx.tache.notesLabel}</label>
           <textarea
             rows={2}
             value={notes}
@@ -529,8 +567,8 @@ export function ModaleTacheInterne({ onClose }: { onClose: () => void }) {
           />
         </div>
         <div className="flex justify-end gap-2 pt-2">
-          <BoutonSecondaire onClick={onClose}>Annuler</BoutonSecondaire>
-          <BoutonPrincipal type="submit">Créer la tâche</BoutonPrincipal>
+          <BoutonSecondaire onClick={onClose}>{dict.modalesTx.tache.annuler}</BoutonSecondaire>
+          <BoutonPrincipal type="submit">{dict.modalesTx.tache.creer}</BoutonPrincipal>
         </div>
       </form>
     </Modale>
