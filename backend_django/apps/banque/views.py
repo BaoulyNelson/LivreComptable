@@ -40,12 +40,21 @@ class TransactionBancaireViewSet(BaseEntrepriseViewSet):
 
     @action(detail=True, methods=["post"])
     def categoriser(self, request, pk=None):
+        from apps.comptabilite.models import CompteComptable
+        from apps.noyau.models import TauxTaxe
+
         tx = self.get_object()
         account_id = request.data.get("category_account_id")
         if not account_id:
             return Response({"detail": "Le compte comptable de catégorisation est requis."}, status=status.HTTP_400_BAD_REQUEST)
+        if not CompteComptable.objects.filter(entreprise=tx.entreprise, id=account_id).exists():
+            return Response({"detail": "Compte comptable introuvable dans l'entreprise active."}, status=status.HTTP_400_BAD_REQUEST)
+        tax_rate_id = request.data.get("tax_rate_id")
+        if tax_rate_id and not TauxTaxe.objects.filter(entreprise=tx.entreprise, id=tax_rate_id).exists():
+            return Response({"detail": "Taux de taxe introuvable dans l'entreprise active."}, status=status.HTTP_400_BAD_REQUEST)
+
         tx.category_account_id = account_id
-        tx.tax_rate_id = request.data.get("tax_rate_id") or tx.tax_rate_id
+        tx.tax_rate_id = tax_rate_id or tx.tax_rate_id
         tx.matched_doc_id = request.data.get("matched_doc_id") or tx.matched_doc_id
         tx.matched_doc_type = request.data.get("matched_doc_type") or tx.matched_doc_type
         tx.status = TransactionBancaire.Statut.CATEGORISEE

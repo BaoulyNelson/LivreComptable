@@ -1,0 +1,358 @@
+"""Tests API et régressions sécurité : achats, approbations hiérarchiques, seuils et verrouillages."""
+import uuid
+from rest_framework import status
+from rest_framework.test import APIClient, APITestCase
+
+from apps.achats.models import DocumentAchat, Fournisseur, NoteFraisEmploye, PaiementFournisseur
+from apps.banque.models import CompteBancaire
+from apps.comptabilite.models import CompteComptable
+from apps.noyau.models import Entreprise
+from apps.paie_projets.models import Employe
+from apps.utilisateurs.models import MembreEntreprise, Utilisateur
+
+
+class AchatsApprobationsAPITests(APITestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.ent_a = Entreprise.objects.create(
+            name="Alpha SA",
+            primary_currency="HTG",
+            country_pack_code="HT_PCGH",
+            expense_approval_threshold_cents=500_000,
+        )
+        self.ent_b = Entreprise.objects.create(
+            name="Beta SA",
+            primary_currency="USD",
+            country_pack_code="US_GAAP",
+            expense_approval_threshold_cents=100_000,
+        )
+
+        self.owner = Utilisateur.objects.create_user(email="owner@alpha.test", full_name="Owner Alpha")
+        self.comptable = Utilisateur.objects.create_user(email="comptable@alpha.test", full_name="Comptable Alpha")
+        self.acheteur = Utilisateur.objects.create_user(email="acheteur@alpha.test", full_name="Acheteur Alpha")
+        self.lecture = Utilisateur.objects.create_user(email="lecture@alpha.test", full_name="Lecture Alpha")
+        self.employe_user = Utilisateur.objects.create_user(email="employe@alpha.test", full_name="Employe Alpha")
+
+        MembreEntreprise.objects.create(
+            utilisateur=self.owner, entreprise=self.ent_a, role=MembreEntreprise.Role.PROPRIETAIRE
+        )
+        MembreEntreprise.objects.create(
+            utilisateur=self.comptable, entreprise=self.ent_a, role=MembreEntreprise.Role.COMPTABLE
+        )
+        MembreEntreprise.objects.create(
+            utilisateur=self.acheteur,
+            entreprise=self.ent_a,
+            role=MembreEntreprise.Role.GESTIONNAIRE_ACHATS,
+            approval_limit_cents=200_000,
+        )
+        MembreEntreprise.objects.create(
+            utilisateur=self.lecture, entreprise=self.ent_a, role=MembreEntreprise.Role.LECTURE_SEULE
+        )
+        MembreEntreprise.objects.create(
+            utilisateur=self.employe_user, entreprise=self.ent_a, role=MembreEntreprise.Role.EMPLOYE
+        )
+
+        self.fourn_a = Fournisseur.objects.create(entreprise=self.ent_a, code="FRN-A1", name="Fournisseur Alpha")
+        self.fourn_a2 = Fournisseur.objects.create(entreprise=self.ent_a, code="FRN-A2", name="Fournisseur Alpha 2")
+        self.fourn_b = Fournisseur.objects.create(entreprise=self.ent_b, code="FRN-B1", name="Fournisseur Beta")
+
+        self.compte_charge_a = CompteComptable.objects.create(
+            entreprise=self.ent_a, code="6140", name="Fournitures", type="charge", nature="charges"
+        )
+        self.compte_charge_b = CompteComptable.objects.create(
+            entreprise=self.ent_b, code="6140", name="Fournitures B", type="charge", nature="charges"
+        )
+        self.banque_a = CompteBancaire.objects.create(
+            entreprise=self.ent_a, name="Banque Alpha", bank_name="Unibank", account_number_masked="****1001", currency="HTG"
+        )
+        self.banque_b = CompteBancaire.objects.create(
+            entreprise=self.ent_b, name="Banque Beta", bank_name="Chase", account_number_masked="****2002", currency="USD"
+        )
+        self.emp_a = Employe.objects.create(
+            entreprise=self.ent_a, code="EMP-A1", first_name="Jean", last_name="Dupont", role_title="Technicien"
+        )
+        self.emp_b = Employe.objects.create(
+            entreprise=self.ent_b, code="EMP-B1", first_name="Jane", last_name="Doe", role_title="Manager"
+        )
+
+    def _auth(self, user, company=None):
+        self.client.force_authenticate(user=user)
+        ent = company or self.ent_a
+        self.client.credentials(HTTP_X_COMPANY_ID=str(ent.id))
+
+    def _payload_document(self, number="FFR-001", total_cents=100_000, doc_status=None, vendor=None):
+        data = {
+            "type": "facture_fournisseur",
+            "number": number,
+            "vendor": str((vendor or self.fourn_a).id),
+            "date": "2026-11-10",
+            "due_date": "2026-12-10",
+            "currency": "HTG",
+            "exchange_rate": "1.000000",
+            "subtotal_cents": total_cents,
+            "tax_total_cents": 0,
+            "withholding_cents": 0,
+            "total_cents": total_cents,
+            "lines": [
+                {
+                    "description": "Prestation fournisseur",
+                    "quantity": "1.000",
+                    "unit_price_cents": total_cents,
+                    "discount_percent": "0.00",
+                    "account_id": str(self.compte_charge_a.id),
+                    "subtotal_cents": total_cents,
+                    "tax_cents": 0,
+                    "total_cents": total_cents,
+                }
+            ],
+        }
+        if doc_status is not None:
+            data["status"] = doc_status
+        return data
+
+    def test_seuil_approbation_modifiable_uniquement_par_administration(self):
+        url = f"/api/v1/noyau/entreprises/{self.ent_a.id}/"
+        for role_user in (self.comptable, self.acheteur, self.lecture, self.employe_user):
+            self._auth(role_user)
+            resp = self.client.patch(url, {"expense_approval_threshold_cents": 99_999_999}, format="json")
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.ent_a.refresh_from_db()
+        self.assertEqual(self.ent_a.expense_approval_threshold_cents, 500_000)
+
+        self._auth(self.owner)
+        resp_ok = self.client.patch(url, {"expense_approval_threshold_cents": 250_000}, format="json")
+        self.assertEqual(resp_ok.status_code, status.HTTP_200_OK)
+        self.ent_a.refresh_from_db()
+        self.assertEqual(self.ent_a.expense_approval_threshold_cents, 250_000)
+
+    def test_creation_et_patch_direct_ne_peuvent_contourner_approbation_ni_comptabilisation(self):
+        self._auth(self.acheteur)
+
+        # Création directe en statut approuvée ou payée interdite
+        for statut_interdit in ("approuvée", "payée", "partiellement_payée", "annulée"):
+            resp = self.client.post(
+                "/api/v1/achats/documents/",
+                self._payload_document(number=f"FFR-{statut_interdit}", doc_status=statut_interdit),
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.assertEqual(DocumentAchat.objects.filter(entreprise=self.ent_a).count(), 0)
+
+        # Montant au-dessus du seuil (500_000) par gestionnaire d'achats => forcé à "à_approuver"
+        resp_high = self.client.post(
+            "/api/v1/achats/documents/",
+            self._payload_document(number="FFR-SEUIL-1", total_cents=900_000, doc_status="brouillon"),
+            format="json",
+        )
+        self.assertEqual(resp_high.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp_high.data["status"], DocumentAchat.Statut.A_APPROUVER)
+        doc_id = resp_high.data["id"]
+
+        # PATCH direct vers approuvée ou injection de paid_cents / journal_entry_id interdits
+        resp_patch_status = self.client.patch(
+            f"/api/v1/achats/documents/{doc_id}/", {"status": "approuvée"}, format="json"
+        )
+        self.assertEqual(resp_patch_status.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_patch_paid = self.client.patch(
+            f"/api/v1/achats/documents/{doc_id}/", {"paid_cents": 900_000}, format="json"
+        )
+        self.assertEqual(resp_patch_paid.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_patch_je = self.client.patch(
+            f"/api/v1/achats/documents/{doc_id}/", {"journal_entry_id": str(uuid.uuid4())}, format="json"
+        )
+        self.assertEqual(resp_patch_je.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_document_a_approuver_refuse_paiement_avant_approbation_explicite(self):
+        self._auth(self.acheteur)
+        resp_doc = self.client.post(
+            "/api/v1/achats/documents/",
+            self._payload_document(number="FFR-APPRO-1", total_cents=800_000),
+            format="json",
+        )
+        self.assertEqual(resp_doc.status_code, status.HTTP_201_CREATED)
+        doc_id = resp_doc.data["id"]
+
+        # Tentative de paiement avant approbation
+        resp_pay_early = self.client.post(
+            "/api/v1/achats/paiements/",
+            {
+                "number": "PFR-EARLY-1",
+                "vendor": str(self.fourn_a.id),
+                "date": "2026-11-12",
+                "bank_account_id": str(self.banque_a.id),
+                "method": "virement",
+                "currency": "HTG",
+                "exchange_rate": "1.000000",
+                "amount_cents": 800_000,
+                "allocations": [{"documentId": doc_id, "amountCents": 800_000}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp_pay_early.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(PaiementFournisseur.objects.count(), 0)
+        doc = DocumentAchat.objects.get(id=doc_id)
+        self.assertEqual(doc.paid_cents, 0)
+        self.assertEqual(doc.status, DocumentAchat.Statut.A_APPROUVER)
+
+        # Le gestionnaire d'achats dépasse le seuil et son plafond -> 403 sur approuver
+        resp_approve_denied = self.client.post(f"/api/v1/achats/documents/{doc_id}/approuver/", {}, format="json")
+        self.assertEqual(resp_approve_denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Lecture seule -> 403 sur approuver
+        self._auth(self.lecture)
+        resp_lecture_approve = self.client.post(f"/api/v1/achats/documents/{doc_id}/approuver/", {}, format="json")
+        self.assertEqual(resp_lecture_approve.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Comptable approuve -> 200 puis paiement accepté -> 201
+        self._auth(self.comptable)
+        resp_approve_ok = self.client.post(f"/api/v1/achats/documents/{doc_id}/approuver/", {}, format="json")
+        self.assertEqual(resp_approve_ok.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_approve_ok.data["status"], DocumentAchat.Statut.APPROUVEE)
+
+        resp_pay_ok = self.client.post(
+            "/api/v1/achats/paiements/",
+            {
+                "number": "PFR-OK-1",
+                "vendor": str(self.fourn_a.id),
+                "date": "2026-11-12",
+                "bank_account_id": str(self.banque_a.id),
+                "method": "virement",
+                "currency": "HTG",
+                "exchange_rate": "1.000000",
+                "amount_cents": 800_000,
+                "allocations": [{"documentId": doc_id, "amountCents": 800_000}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp_pay_ok.status_code, status.HTTP_201_CREATED)
+        doc.refresh_from_db()
+        self.assertEqual(doc.paid_cents, 800_000)
+        self.assertEqual(doc.status, DocumentAchat.Statut.PAYEE)
+
+    def test_verrouillage_document_approuve_paye_et_creation_avoir_fournisseur(self):
+        self._auth(self.comptable)
+        resp_doc = self.client.post(
+            "/api/v1/achats/documents/",
+            self._payload_document(number="FFR-LOCK-1", total_cents=120_000),
+            format="json",
+        )
+        self.assertEqual(resp_doc.status_code, status.HTTP_201_CREATED)
+        doc_id = resp_doc.data["id"]
+
+        self.assertEqual(
+            self.client.post(f"/api/v1/achats/documents/{doc_id}/approuver/", {}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # Toute modification, annulation ou suppression directe est refusée
+        self.assertEqual(
+            self.client.patch(f"/api/v1/achats/documents/{doc_id}/", {"notes": "modif"}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post(f"/api/v1/achats/documents/{doc_id}/annuler/", {}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/v1/achats/documents/{doc_id}/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Un document comptabilisé (journal_entry_id renseigné) même en brouillon reste verrouillé
+        doc_posted = DocumentAchat.objects.create(
+            entreprise=self.ent_a,
+            type=DocumentAchat.TypeDocument.DEPENSE,
+            number="DEP-POSTED-1",
+            vendor=self.fourn_a,
+            total_cents=50_000,
+            subtotal_cents=50_000,
+            status=DocumentAchat.Statut.BROUILLON,
+            journal_entry_id=uuid.uuid4(),
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/v1/achats/documents/{doc_posted.id}/", {"notes": "x"}, format="json").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/v1/achats/documents/{doc_posted.id}/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # La correction passe par la création d'un avoir fournisseur
+        payload_avoir = self._payload_document(number="AVF-CORR-1", total_cents=120_000)
+        payload_avoir["type"] = "avoir_fournisseur"
+        resp_avoir = self.client.post("/api/v1/achats/documents/", payload_avoir, format="json")
+        self.assertEqual(resp_avoir.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp_avoir.data["type"], "avoir_fournisseur")
+
+    def test_isolation_multi_entreprises_achats_et_notes_frais(self):
+        self._auth(self.comptable)
+
+        # Fournisseur d'une autre entreprise => 400
+        resp_cross_vendor = self.client.post(
+            "/api/v1/achats/documents/",
+            self._payload_document(number="FFR-CROSS-1", vendor=self.fourn_b),
+            format="json",
+        )
+        self.assertEqual(resp_cross_vendor.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(DocumentAchat.objects.filter(number="FFR-CROSS-1").count(), 0)
+
+        # Paiement utilisant une banque d'une autre entreprise => 400
+        resp_cross_bank = self.client.post(
+            "/api/v1/achats/paiements/",
+            {
+                "number": "PFR-CROSS-BK",
+                "vendor": str(self.fourn_a.id),
+                "date": "2026-11-12",
+                "bank_account_id": str(self.banque_b.id),
+                "method": "virement",
+                "currency": "HTG",
+                "exchange_rate": "1.000000",
+                "amount_cents": 10_000,
+                "allocations": [],
+            },
+            format="json",
+        )
+        self.assertEqual(resp_cross_bank.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(PaiementFournisseur.objects.filter(number="PFR-CROSS-BK").count(), 0)
+
+        # Note de frais : employé ou compte d'une autre entreprise => 400
+        resp_note_cross_emp = self.client.post(
+            "/api/v1/achats/notes-frais/",
+            {
+                "number": "NDF-CROSS-1",
+                "employee_id": str(self.emp_b.id),
+                "employee_name": "Jane Doe",
+                "date": "2026-11-12",
+                "category_account_id": str(self.compte_charge_a.id),
+                "description": "Déplacement",
+                "subtotal_cents": 5_000,
+                "tax_cents": 0,
+                "total_cents": 5_000,
+            },
+            format="json",
+        )
+        self.assertEqual(resp_note_cross_emp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(NoteFraisEmploye.objects.count(), 0)
+
+        resp_note_cross_acc = self.client.post(
+            "/api/v1/achats/notes-frais/",
+            {
+                "number": "NDF-CROSS-2",
+                "employee_id": str(self.emp_a.id),
+                "employee_name": "Jean Dupont",
+                "date": "2026-11-12",
+                "category_account_id": str(self.compte_charge_b.id),
+                "description": "Déplacement",
+                "subtotal_cents": 5_000,
+                "tax_cents": 0,
+                "total_cents": 5_000,
+            },
+            format="json",
+        )
+        self.assertEqual(resp_note_cross_acc.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(NoteFraisEmploye.objects.count(), 0)

@@ -56,11 +56,21 @@ class EcritureComptableViewSet(BaseEntrepriseViewSet):
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def extourner(self, request, pk=None):
-        originale = self.get_object()
+        from datetime import date as dt_date
+
+        originale = EcritureComptable.objects.select_for_update().get(pk=self.get_object().pk)
         if originale.status == EcritureComptable.Statut.EXTOURNEE:
             return Response({"detail": "Cette écriture est déjà extournée."}, status=status.HTTP_400_BAD_REQUEST)
 
-        date_extourne = request.data.get("reversal_date") or timezone.localdate()
+        brut_date = request.data.get("reversal_date")
+        if brut_date:
+            try:
+                date_extourne = dt_date.fromisoformat(str(brut_date)[:10])
+            except ValueError:
+                return Response({"detail": "Format de date d'extourne invalide (AAAA-MM-JJ requis)."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            date_extourne = timezone.localdate()
+
         motif = (request.data.get("reason") or "Extourne comptable").strip()
         lignes_inverses = [
             {

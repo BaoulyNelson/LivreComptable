@@ -30,6 +30,7 @@ from .permissions import (
     ROLES_ADMINISTRATION,
     ROLES_COMPTABILITE,
     ROLES_COMPTABILITE_ET_EXTERNE,
+    ROLES_TOUS,
     EstMembreEntreprise,
 )
 from .serializers import (
@@ -368,10 +369,39 @@ class ReinitialiserEspaceView(APIView):
 
 class EntrepriseViewSet(viewsets.ModelViewSet):
     serializer_class = EntrepriseSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [EstMembreEntreprise]
+    roles_autorises = ROLES_ADMINISTRATION
+    roles_lecture = ROLES_TOUS
 
     def get_queryset(self):
         return Entreprise.objects.filter(membres__utilisateur=self.request.user, membres__is_active=True).distinct()
+
+    def perform_create(self, serializer):
+        from apps.utilisateurs.models import MembreEntreprise
+
+        entreprise = serializer.save()
+        MembreEntreprise.objects.get_or_create(
+            utilisateur=self.request.user,
+            entreprise=entreprise,
+            defaults={"role": MembreEntreprise.Role.PROPRIETAIRE, "is_active": True},
+        )
+
+    def perform_update(self, serializer):
+        ancien_seuil = serializer.instance.expense_approval_threshold_cents
+        entreprise = serializer.save()
+        if entreprise.expense_approval_threshold_cents != ancien_seuil:
+            JournalAudit.enregistrer_scelle(
+                entreprise=entreprise,
+                user_id=str(self.request.user.id),
+                user_name=self.request.user.full_name or self.request.user.email,
+                user_role=self.request.membre_entreprise.role,
+                action=JournalAudit.Action.MODIFICATION,
+                entity_type="Paramètres entreprise",
+                entity_id=str(entreprise.id),
+                entity_label=entreprise.name,
+                before_summary=f"Seuil approbation : {ancien_seuil}",
+                after_summary=f"Seuil approbation : {entreprise.expense_approval_threshold_cents}",
+            )
 
 
 class EtablissementViewSet(BaseEntrepriseViewSet):
@@ -404,8 +434,9 @@ class PeriodeFiscaleViewSet(BaseEntrepriseViewSet):
     roles_autorises = ROLES_COMPTABILITE_ET_EXTERNE
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def verrouiller(self, request, pk=None):
-        periode = self.get_object()
+        periode = PeriodeFiscale.objects.select_for_update().get(pk=self.get_object().pk)
         periode.is_locked = not periode.is_locked
         periode.locked_at = timezone.now() if periode.is_locked else None
         periode.locked_by = request.user.full_name or request.user.email if periode.is_locked else ""

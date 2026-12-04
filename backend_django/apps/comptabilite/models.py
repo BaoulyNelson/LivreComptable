@@ -1,4 +1,5 @@
 """Modèles comptables : plan comptable, écritures scellées SHA-256, immobilisations, budgets et étalements."""
+from datetime import date as dt_date
 import hashlib
 import json
 import uuid
@@ -69,12 +70,23 @@ class EcritureComptable(ModeleEntreprise):
 
     @classmethod
     def verifier_periode_ouverte(cls, entreprise: Entreprise, date_ecriture):
-        periode_bloquee = PeriodeFiscale.objects.filter(
-            entreprise=entreprise,
-            is_locked=True,
-            start_date__lte=date_ecriture,
-            end_date__gte=date_ecriture,
-        ).first()
+        if isinstance(date_ecriture, str):
+            try:
+                date_ecriture = dt_date.fromisoformat(date_ecriture[:10])
+            except ValueError as exc:
+                raise ValidationError("Date d'écriture comptable invalide.") from exc
+
+        periodes = PeriodeFiscale.objects.filter(entreprise=entreprise)
+        if not periodes.exists():
+            raise ValidationError(
+                "Écriture refusée : aucune période fiscale n'est configurée pour cette entreprise."
+            )
+        couvrantes = periodes.filter(start_date__lte=date_ecriture, end_date__gte=date_ecriture)
+        if not couvrantes.exists():
+            raise ValidationError(
+                f"Écriture refusée : la date {date_ecriture} est hors de toute période fiscale configurée."
+            )
+        periode_bloquee = couvrantes.filter(is_locked=True).first()
         if periode_bloquee:
             raise ValidationError(f"Écriture refusée : la période « {periode_bloquee.name} » est verrouillée.")
 
@@ -82,7 +94,21 @@ class EcritureComptable(ModeleEntreprise):
     @transaction.atomic
     def comptabiliser_avec_lignes(cls, *, entreprise: Entreprise, lignes_data: list[dict], **kwargs) -> "EcritureComptable":
         cls.verifier_periode_ouverte(entreprise, kwargs["date"])
-        lignes_actives = [l for l in lignes_data if (l.get("debit_cents", 0) > 0 or l.get("credit_cents", 0) > 0)]
+
+        lignes_actives = []
+        for ligne in lignes_data:
+            debit = int(ligne.get("debit_cents", 0) or 0)
+            credit = int(ligne.get("credit_cents", 0) or 0)
+            if debit < 0 or credit < 0:
+                raise ValidationError("Les montants débit et crédit d'une ligne ne peuvent pas être négatifs.")
+            if debit > 0 and credit > 0:
+                raise ValidationError("Une même ligne comptable ne peut pas porter simultanément un débit et un crédit.")
+            compte = ligne.get("account")
+            if compte is not None and str(compte.entreprise_id) != str(entreprise.id):
+                raise ValidationError("Un compte comptable utilisé n'appartient pas à l'entreprise active.")
+            if debit > 0 or credit > 0:
+                lignes_actives.append(ligne)
+
         if len(lignes_actives) < 2:
             raise ValidationError("Une écriture comptable valide doit comporter au moins deux lignes non nulles.")
         total_debit = sum(int(l.get("debit_cents", 0)) for l in lignes_actives)
@@ -126,6 +152,30 @@ class EcritureComptable(ModeleEntreprise):
         ecriture.save(update_fields=["hash"])
         return ecriture
 
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            update_fields = set(kwargs.get("update_fields") or [])
+            actuelle = EcritureComptable.objects.filter(pk=self.pk).values("hash", "status").first()
+            if actuelle:
+                if update_fields == {"hash"} and not actuelle["hash"] and self.hash:
+                    return super().save(*args, **kwargs)
+                if (
+                    update_fields
+                    and update_fields <= {"status", "reversed_by_id"}
+                    and actuelle["status"] == self.Statut.VALIDEE
+                    and self.status == self.Statut.EXTOURNEE
+                ):
+                    return super().save(*args, **kwargs)
+                raise ValidationError(
+                    "Une écriture comptable scellée est immuable et ne peut pas être modifiée ; utilisez une extourne."
+                )
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Une écriture comptable scellée est immuable et ne peut pas être supprimée ; utilisez une extourne."
+        )
+
 
 class LigneEcriture(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -145,6 +195,16 @@ class LigneEcriture(models.Model):
     location_id = models.CharField(max_length=64, blank=True, default="")
     project_id = models.CharField(max_length=64, blank=True, default="")
     tax_rate_id = models.CharField(max_length=64, blank=True, default="")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Une ligne d'écriture comptable scellée est immuable.")
+        if self.ecriture_id and self.ecriture.hash:
+            raise ValidationError("Impossible d'ajouter une ligne à une écriture comptable déjà scellée.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Impossible de supprimer une ligne d'écriture comptable scellée.")
 
 
 class Immobilisation(ModeleEntreprise):

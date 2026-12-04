@@ -41,6 +41,9 @@ class PlateformeConfigSerializer(serializers.ModelSerializer):
         return norm
 
 
+from .validators import obtenir_entreprise_contexte, valider_appartenance_entreprise
+
+
 class EntrepriseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Entreprise
@@ -51,6 +54,16 @@ class EntrepriseSerializer(serializers.ModelSerializer):
         if not est_devise_valide_iso(norm):
             raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
         return norm
+
+    def validate_expense_approval_threshold_cents(self, value: int) -> int:
+        if value is not None and value < 0:
+            raise serializers.ValidationError("Le seuil d'approbation des achats ne peut pas être négatif.")
+        return value
+
+    def validate_fiscal_year_start_month(self, value: int) -> int:
+        if value is not None and not (1 <= int(value) <= 12):
+            raise serializers.ValidationError("Le mois de début d'exercice doit être compris entre 1 et 12.")
+        return value
 
 
 class EtablissementSerializer(serializers.ModelSerializer):
@@ -65,6 +78,11 @@ class EntrepotSerializer(serializers.ModelSerializer):
         model = Entrepot
         fields = "__all__"
         read_only_fields = ["entreprise"]
+
+    def validate(self, attrs: dict) -> dict:
+        entreprise = obtenir_entreprise_contexte(self)
+        valider_appartenance_entreprise(attrs.get("location"), entreprise, "location", "L'établissement")
+        return attrs
 
 
 class CentreCoutSerializer(serializers.ModelSerializer):
@@ -86,12 +104,26 @@ class TauxChangeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Code devise ISO 4217 invalide (3 lettres requises).")
         return norm
 
+    def validate_rate_to_base(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError("Le taux de change doit être strictement positif.")
+        return value
+
 
 class PeriodeFiscaleSerializer(serializers.ModelSerializer):
     class Meta:
         model = PeriodeFiscale
         fields = "__all__"
-        read_only_fields = ["entreprise"]
+        read_only_fields = ["entreprise", "locked_at", "locked_by"]
+
+    def validate(self, attrs: dict) -> dict:
+        start_date = attrs.get("start_date", getattr(self.instance, "start_date", None))
+        end_date = attrs.get("end_date", getattr(self.instance, "end_date", None))
+        if start_date and end_date and end_date < start_date:
+            raise serializers.ValidationError(
+                {"end_date": "La date de fin de la période fiscale doit être postérieure ou égale à la date de début."}
+            )
+        return attrs
 
 
 class TauxTaxeSerializer(serializers.ModelSerializer):

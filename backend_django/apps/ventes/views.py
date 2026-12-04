@@ -5,7 +5,7 @@ from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.noyau.models import JournalAudit
+from apps.noyau.models import Entreprise, JournalAudit
 from apps.noyau.views import BaseEntrepriseViewSet
 from .models import (
     AvisClient,
@@ -19,6 +19,7 @@ from .models import (
     Produit,
 )
 from .permissions import PeutGererVentes
+from .services import generer_prochain_numero_document_vente
 from .serializers import (
     AvisClientSerializer,
     ClientSerializer,
@@ -61,7 +62,8 @@ class DocumentVenteViewSet(BaseEntrepriseViewSet):
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def convertir_en_facture(self, request, pk=None):
-        source = self.get_object()
+        Entreprise.objects.select_for_update().get(pk=request.membre_entreprise.entreprise_id)
+        source = DocumentVente.objects.select_for_update().get(pk=self.get_object().pk)
         if source.type not in (
             DocumentVente.TypeDocument.DEVIS,
             DocumentVente.TypeDocument.PREFACTURE,
@@ -76,8 +78,7 @@ class DocumentVenteViewSet(BaseEntrepriseViewSet):
 
         entreprise = source.entreprise
         prefixe = entreprise.invoice_prefix or "FAC"
-        compteur = DocumentVente.objects.filter(entreprise=entreprise, type=DocumentVente.TypeDocument.FACTURE).count() + 1
-        numero_facture = f"{prefixe}-{timezone.localdate().year}-{compteur:04d}"
+        numero_facture = generer_prochain_numero_document_vente(entreprise, prefixe=prefixe)
 
         facture = DocumentVente.objects.create(
             entreprise=entreprise,
@@ -157,15 +158,15 @@ class OpportuniteCrmViewSet(BaseEntrepriseViewSet):
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def convertir_en_devis(self, request, pk=None):
-        opp = self.get_object()
+        Entreprise.objects.select_for_update().get(pk=request.membre_entreprise.entreprise_id)
+        opp = OpportuniteCrm.objects.select_for_update().get(pk=self.get_object().pk)
         entreprise = opp.entreprise
         client = opp.customer or Client.objects.filter(entreprise=entreprise).first()
         if not client:
             return Response({"detail": "Aucun client disponible pour créer le devis."}, status=status.HTTP_400_BAD_REQUEST)
 
         prefixe = entreprise.quote_prefix or "DEV"
-        compteur = DocumentVente.objects.filter(entreprise=entreprise, type=DocumentVente.TypeDocument.DEVIS).count() + 1
-        numero = f"{prefixe}-{timezone.localdate().year}-{compteur:04d}"
+        numero = generer_prochain_numero_document_vente(entreprise, prefixe=prefixe)
 
         devis = DocumentVente.objects.create(
             entreprise=entreprise,
