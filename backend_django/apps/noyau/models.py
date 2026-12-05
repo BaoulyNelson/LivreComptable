@@ -142,6 +142,27 @@ class Entreprise(models.Model):
         verbose_name_plural = "Entreprises"
         ordering = ["name"]
 
+    def save(self, *args, **kwargs):
+        from .compat_schema import sauvegarder_avec_compat_colonnes_legacy_mysql
+
+        libelle_taxe = (self.indirect_tax_label or "").strip() or "TVA"
+        devise_principale = (self.primary_currency or "").strip().upper() or "USD"
+        valeurs_legacy = {
+            "indirect_tax_name": libelle_taxe,
+            "tax_label": libelle_taxe,
+            "regional_currency": devise_principale,
+            "secondary_currency": devise_principale,
+            "currency": devise_principale,
+            "country_pack": (self.country_pack_code or "").strip() or "INTL_IFRS",
+        }
+        return sauvegarder_avec_compat_colonnes_legacy_mysql(
+            self,
+            super().save,
+            *args,
+            valeurs_connues=valeurs_legacy,
+            **kwargs,
+        )
+
     def __str__(self) -> str:
         return self.name
 

@@ -634,8 +634,16 @@ export const clientApi = {
     if (res.data.workspace?.activeCompanyId) {
       entrepriseActiveMemoire = res.data.workspace.activeCompanyId;
     }
-    if (!res.ok && !res.data.error && res.data.detail) {
-      return { ok: false, error: res.data.detail };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(
+          res.data,
+          res.status >= 500
+            ? `Erreur serveur (${res.status}) lors de la création de l'espace.`
+            : "Impossible de créer l'espace."
+        ),
+      };
     }
     return res.data;
   },
@@ -953,7 +961,12 @@ export const clientApi = {
     if (!res.ok) {
       return {
         ok: false,
-        error: res.data.error || res.data.detail || 'Connexion Google impossible.',
+        error: extraireMessageErreurApi(
+          res.data,
+          res.status >= 500
+            ? `Erreur serveur (${res.status}) lors de la connexion Google.`
+            : 'Connexion Google impossible.'
+        ),
         code: res.data.code,
         invitedEmail: res.data.invitedEmail || res.data.invited_email,
         googleEmail: res.data.googleEmail || res.data.google_email,
@@ -1557,7 +1570,12 @@ export const clientApi = {
     if (!res.ok || !res.data.ok) {
       return {
         ok: false,
-        error: res.data.error || res.data.detail || "Impossible de créer l'entreprise.",
+        error: extraireMessageErreurApi(
+          res.data,
+          res.status >= 500
+            ? `Erreur serveur (${res.status}) lors de la création de l'entreprise.`
+            : "Impossible de créer l'entreprise."
+        ),
       };
     }
     return {

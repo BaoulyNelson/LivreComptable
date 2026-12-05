@@ -5,12 +5,44 @@ from django.contrib.auth import get_user_model, password_validation
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from django.db import DatabaseError, connection
+
+from apps.noyau.compat_schema import auditer_schema_mysql
 from apps.noyau.models import PlateformeConfig
 from apps.utilisateurs.services_mot_de_passe import revoquer_jetons_utilisateur
 
 
 class Command(BaseCommand):
     help = "Crée la configuration initiale et, si demandé via variables d'environnement, le superutilisateur ClairLivre."
+
+    def _verifier_schema_mysql(self) -> None:
+        if connection.vendor != "mysql":
+            return
+        try:
+            rapport = auditer_schema_mysql(connection)
+        except DatabaseError:
+            return
+        legacy = rapport["legacy_sans_defaut"]
+        manquantes = rapport["colonnes_manquantes"]
+        if legacy:
+            noms = ", ".join(f"{c.table_name}.{c.column_name}" for c in legacy[:8])
+            suite = f" (+{len(legacy) - 8} autre(s))" if len(legacy) > 8 else ""
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Attention : {len(legacy)} colonne(s) MySQL historique(s) NOT NULL sans défaut "
+                    f"détectée(s) ({noms}{suite}). Exécutez "
+                    f"« python manage.py reconcilier_schema_mysql --appliquer »."
+                )
+            )
+        if manquantes:
+            noms = ", ".join(f"{t}.{c}" for t, c in manquantes[:8])
+            suite = f" (+{len(manquantes) - 8} autre(s))" if len(manquantes) > 8 else ""
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Attention : {len(manquantes)} colonne(s) attendue(s) absente(s) en base "
+                    f"({noms}{suite}). Exécutez « python manage.py makemigrations && python manage.py migrate »."
+                )
+            )
 
     def handle(self, *args, **options):
         _, created = PlateformeConfig.objects.get_or_create(id=1)
@@ -28,6 +60,7 @@ class Command(BaseCommand):
             "on",
         }
         if not email and not password and not reset_password:
+            self._verifier_schema_mysql()
             return
 
         if not email or not password:
@@ -62,8 +95,10 @@ class Command(BaseCommand):
                             "Mot de passe administrateur mis à jour et anciennes sessions révoquées."
                         )
                     )
+                    self._verifier_schema_mysql()
                     return
                 self.stdout.write("Le superutilisateur existe déjà; aucune modification effectuée.")
+                self._verifier_schema_mysql()
                 return
             raise CommandError(
                 "Un compte non-superutilisateur utilise déjà cette adresse; aucun privilège n'a été modifié."
@@ -79,3 +114,4 @@ class Command(BaseCommand):
             password_updated_at=timezone.now(),
         )
         self.stdout.write(self.style.SUCCESS("Superutilisateur initialisé."))
+        self._verifier_schema_mysql()

@@ -2,7 +2,7 @@
 import logging
 from django.conf import settings
 from django.core.mail import send_mail
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -19,6 +19,7 @@ from apps.utilisateurs.services_otp import (
     verifier_limite,
 )
 from apps.utilisateurs.services_telephone import extraire_ip_cliente
+from .compat_schema import message_erreur_schema_mysql
 from .packs_pays import resoudre_geo_depuis_requete
 from .services_snapshot import (
     assurer_entreprises_utilisateur_dans_snapshot,
@@ -746,20 +747,33 @@ class EntrepriseViewSet(viewsets.ModelViewSet):
 
         serializer = self.get_serializer(data=data)
         serializer.is_valid(raise_exception=True)
-        entreprise = serializer.save()
-        MembreEntreprise.objects.get_or_create(
-            utilisateur=request.user,
-            entreprise=entreprise,
-            defaults={"role": MembreEntreprise.Role.PROPRIETAIRE, "is_active": True},
-        )
-        request.user.last_active_company = entreprise
-        request.user.save(update_fields=["last_active_company"])
-        workspace = enregistrer_entreprise_dans_snapshot(
-            entreprise,
-            request.user,
-            role=MembreEntreprise.Role.PROPRIETAIRE,
-            set_active=True,
-        )
+        try:
+            with transaction.atomic():
+                entreprise = serializer.save()
+                MembreEntreprise.objects.get_or_create(
+                    utilisateur=request.user,
+                    entreprise=entreprise,
+                    defaults={"role": MembreEntreprise.Role.PROPRIETAIRE, "is_active": True},
+                )
+                request.user.last_active_company = entreprise
+                request.user.save(update_fields=["last_active_company"])
+                workspace = enregistrer_entreprise_dans_snapshot(
+                    entreprise,
+                    request.user,
+                    role=MembreEntreprise.Role.PROPRIETAIRE,
+                    set_active=True,
+                )
+        except DatabaseError as exc:
+            msg_schema = message_erreur_schema_mysql(exc, debug=bool(settings.DEBUG))
+            if msg_schema:
+                logging.getLogger("clairlivre.noyau").exception(
+                    "Erreur de schéma MySQL lors de la création d'entreprise."
+                )
+                return Response(
+                    {"ok": False, "error": msg_schema, "detail": msg_schema},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+            raise
         nb_dossiers = request.user.appartenances.filter(is_active=True).count()
         headers = self.get_success_headers(serializer.data)
         return Response(

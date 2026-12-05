@@ -6,7 +6,7 @@ from django.conf import settings
 from django.contrib.auth import login, logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 from google.auth.transport import requests as google_requests
@@ -20,6 +20,7 @@ from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from apps.noyau.compat_schema import message_erreur_schema_mysql
 from apps.noyau.devises import normaliser_code_devise
 from apps.noyau.models import Entreprise, EspaceSnapshot, JournalAudit, PeriodeFiscale, PlateformeConfig
 from apps.noyau.packs_pays import resoudre_geo_depuis_requete, resoudre_pack_pays
@@ -966,8 +967,21 @@ class DeconnexionJwtView(APIView):
 class InscriptionEspaceView(APIView):
     permission_classes = [permissions.AllowAny]
 
-    @transaction.atomic
     def post(self, request):
+        try:
+            with transaction.atomic():
+                return self._creer_espace(request)
+        except DatabaseError as exc:
+            msg_schema = message_erreur_schema_mysql(exc, debug=bool(settings.DEBUG))
+            if msg_schema:
+                logger.exception("Erreur de schéma MySQL lors de l'inscription d'un espace.")
+                return Response(
+                    {"ok": False, "error": msg_schema, "detail": msg_schema},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+            raise
+
+    def _creer_espace(self, request):
         cfg, _ = PlateformeConfig.objects.get_or_create(id=1)
         if not cfg.allow_public_signup:
             return Response(
