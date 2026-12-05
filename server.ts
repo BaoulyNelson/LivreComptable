@@ -25,6 +25,7 @@ const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const OTP_FILE = path.join(DATA_DIR, 'otp-challenges.json');
 const RATELIMIT_FILE = path.join(DATA_DIR, 'auth-limits.json');
 const IDEMPOTENCY_FILE = path.join(DATA_DIR, 'idempotency.json');
+const CONTACT_REQUESTS_FILE = path.join(DATA_DIR, 'contact-requests.json');
 const OTP_SECRET_FILE = path.join(DATA_DIR, '.otp-secret');
 const COOKIE_NAME = 'clairlivre_sid';
 
@@ -35,6 +36,7 @@ const SMS_RATE_LIMIT_PHONE_15M = Math.max(1, Number(process.env.SMS_RATE_LIMIT_P
 const SMS_RATE_LIMIT_IP_15M = Math.max(1, Number(process.env.SMS_RATE_LIMIT_IP_15M || 10));
 const AUTH_RATE_LIMIT_IP_15M = Math.max(1, Number(process.env.AUTH_RATE_LIMIT_IP_15M || 20));
 const AUTH_RATE_LIMIT_IDENT_15M = Math.max(1, Number(process.env.AUTH_RATE_LIMIT_IDENT_15M || 10));
+const CONTACT_RATE_LIMIT_IP_15M = Math.max(1, Number(process.env.CONTACT_RATE_LIMIT_IP_15M || 10));
 const PASSWORD_RESET_TTL_SECONDS = Math.max(120, Number(process.env.PASSWORD_RESET_TTL_SECONDS || 900));
 
 interface SessionServeur {
@@ -1622,40 +1624,138 @@ function construireUtilisateursGlobauxPlateforme(ws: any) {
     .sort((a, b) => Number(b.isSuperuser) - Number(a.isSuperuser) || a.email.localeCompare(b.email));
 }
 
+function construireEntetesProxyDjango(
+  req: Request,
+  cible: URL
+): Record<string, string | string[] | undefined> {
+  const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: cible.host };
+  const hoteOriginal = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+  if (hoteOriginal) {
+    headers['x-forwarded-host'] = hoteOriginal;
+  }
+  const protoExistant = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  headers['x-forwarded-proto'] = protoExistant || (req.secure ? 'https' : 'http');
+  const ipClient = String(req.socket?.remoteAddress || '').trim();
+  const xffExistant = String(req.headers['x-forwarded-for'] || '').trim();
+  if (ipClient) {
+    headers['x-forwarded-for'] = xffExistant ? `${xffExistant}, ${ipClient}` : ipClient;
+  }
+  return headers;
+}
+
+function copierEntetesReponseProxy(proxyRes: http.IncomingMessage, res: Response): void {
+  res.status(proxyRes.statusCode || 502);
+  for (const [k, v] of Object.entries(proxyRes.headers)) {
+    if (v === undefined) continue;
+    if (k.toLowerCase() === 'location' && typeof v === 'string' && DJANGO_API_TARGET) {
+      if (v.startsWith(`${DJANGO_API_TARGET}/`) || v === DJANGO_API_TARGET) {
+        res.setHeader(k, v.slice(DJANGO_API_TARGET.length) || '/');
+        continue;
+      }
+    }
+    res.setHeader(k, v);
+  }
+}
+
+function proxyBrutVersDjango(req: Request, res: Response): void {
+  const cible = new URL(`${DJANGO_API_TARGET}${req.originalUrl}`);
+  const clientHttp = cible.protocol === 'https:' ? https : http;
+  const headers = construireEntetesProxyDjango(req, cible);
+
+  const proxyReq = clientHttp.request(
+    cible,
+    { method: req.method, headers },
+    (proxyRes) => {
+      copierEntetesReponseProxy(proxyRes, res);
+      proxyRes.pipe(res);
+    }
+  );
+  proxyReq.on('error', (err) => {
+    if (res.headersSent) return;
+    if (req.accepts('html') && !req.originalUrl.startsWith('/api/')) {
+      res
+        .status(502)
+        .type('text/plain; charset=utf-8')
+        .send(`Impossible de joindre le serveur Django (${DJANGO_API_TARGET}).`);
+      return;
+    }
+    res.status(502).json({
+      detail: `Impossible de joindre le serveur Django (${DJANGO_API_TARGET}) : ${err.message}`,
+    });
+  });
+  if (req.method && !['GET', 'HEAD'].includes(req.method.toUpperCase())) {
+    req.pipe(proxyReq);
+  } else {
+    proxyReq.end();
+  }
+}
+
 function proxyVersDjango(req: Request, res: Response): void {
   const cible = new URL(`${DJANGO_API_TARGET}${req.originalUrl}`);
   const clientHttp = cible.protocol === 'https:' ? https : http;
-  const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: cible.host };
-  delete headers['content-length'];
+  const headers = construireEntetesProxyDjango(req, cible);
+  const methodeAvecCorps = Boolean(req.method && !['GET', 'HEAD'].includes(req.method.toUpperCase()));
+  const rawBody = (req as Request & { rawBody?: string }).rawBody;
+  const dejaConsomme = Boolean(req.readableEnded || rawBody !== undefined);
 
-  const corps =
-    req.method && !['GET', 'HEAD'].includes(req.method.toUpperCase()) && req.body !== undefined
-      ? JSON.stringify(req.body)
-      : undefined;
-  if (corps !== undefined) {
-    headers['content-length'] = String(Buffer.byteLength(corps));
+  let corps: string | undefined;
+  if (methodeAvecCorps && dejaConsomme) {
+    delete headers['content-length'];
+    corps = typeof rawBody === 'string' ? rawBody : req.body !== undefined ? JSON.stringify(req.body) : '';
+    headers['content-length'] = String(Buffer.byteLength(corps, 'utf-8'));
   }
 
   const proxyReq = clientHttp.request(
     cible,
     { method: req.method, headers },
     (proxyRes) => {
-      res.status(proxyRes.statusCode || 502);
-      for (const [k, v] of Object.entries(proxyRes.headers)) {
-        if (v !== undefined) res.setHeader(k, v);
-      }
+      copierEntetesReponseProxy(proxyRes, res);
       proxyRes.pipe(res);
     }
   );
   proxyReq.on('error', (err) => {
+    if (res.headersSent) return;
     res.status(502).json({
       detail: `Impossible de joindre le serveur Django (${DJANGO_API_TARGET}) : ${err.message}`,
     });
   });
-  if (corps !== undefined) {
-    proxyReq.write(corps);
+  if (methodeAvecCorps && !dejaConsomme) {
+    req.pipe(proxyReq);
+  } else {
+    if (corps !== undefined && corps.length > 0) {
+      proxyReq.write(corps);
+    }
+    proxyReq.end();
   }
-  proxyReq.end();
+}
+
+interface DemandeContactLocale {
+  id: string;
+  name: string;
+  email: string;
+  sector: string;
+  message: string;
+  language: string;
+  status: string;
+  sourceIp: string;
+  emailNotified: boolean;
+  createdAt: string;
+}
+
+function chargerDemandesContactLocales(): DemandeContactLocale[] {
+  assurerDossierDonnees();
+  if (!fs.existsSync(CONTACT_REQUESTS_FILE)) return [];
+  try {
+    const brut = JSON.parse(fs.readFileSync(CONTACT_REQUESTS_FILE, 'utf-8'));
+    return Array.isArray(brut) ? brut : [];
+  } catch {
+    return [];
+  }
+}
+
+function sauvegarderDemandesContactLocales(liste: DemandeContactLocale[]): void {
+  assurerDossierDonnees();
+  fs.writeFileSync(CONTACT_REQUESTS_FILE, JSON.stringify(liste, null, 2), 'utf-8');
 }
 
 function trouverEntrepriseEtMembrePourSession(ws: any, session: SessionServeur, companyIdParam?: string) {
@@ -1881,6 +1981,33 @@ function appliquerTransitionPaiementServeur(parametres: {
 
 async function demarrerServeur(): Promise<void> {
   const app = express();
+  app.set('trust proxy', 1);
+
+  // Relais brut AVANT express.json() pour conserver les formulaires URL-encoded / multipart de l'admin Django et les fichiers statiques.
+  if (DJANGO_API_TARGET) {
+    app.use(['/admin', '/static', '/media'], proxyBrutVersDjango);
+  } else {
+    app.use('/admin', (req: Request, res: Response) => {
+      const msg =
+        "L'interface d'administration Django (/admin/) nécessite le backend Django actif et la variable DJANGO_API_TARGET (ex. http://127.0.0.1:8000).";
+      if (req.accepts('json') && !req.accepts('html')) {
+        res.status(503).json({ detail: msg });
+        return;
+      }
+      res
+        .status(503)
+        .type('text/html; charset=utf-8')
+        .send(
+          '<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Admin Django indisponible</title></head>' +
+            '<body style="font-family:system-ui,sans-serif;max-width:560px;margin:4rem auto;padding:1.5rem;color:#0f172a;line-height:1.6">' +
+            '<h1 style="font-size:1.25rem;margin-bottom:0.75rem">Administration Django (/admin/) non connectée</h1>' +
+            '<p>Démarrez le backend Django sur le port 8000 puis définissez <code>DJANGO_API_TARGET=http://127.0.0.1:8000</code> dans <code>.env</code> avant de relancer le serveur.</p>' +
+            '<p><a href="/" style="color:#047857;font-weight:600">Retourner à ClairLivre</a></p>' +
+            '</body></html>'
+        );
+    });
+  }
+
   app.use(
     express.json({
       limit: '15mb',
@@ -2173,32 +2300,128 @@ async function demarrerServeur(): Promise<void> {
       });
     });
 
+    const gererCreationDemandeContact = (req: Request, res: Response) => {
+      const ip = extraireIpCliente(req);
+      const limIp = verifierLimiteDebit('contact_ip', ip, CONTACT_RATE_LIMIT_IP_15M);
+      if (!limIp.ok) {
+        res.setHeader('Retry-After', String(limIp.retryAfterSeconds));
+        res.status(429).json({
+          ok: false,
+          error: 'Trop de demandes envoyées depuis cette adresse. Veuillez patienter avant de réessayer.',
+          retryAfterSeconds: limIp.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const corps = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const nom = String(corps.name ?? corps.fullName ?? corps.nom ?? '').trim();
+      const courriel = String(corps.email ?? corps.courriel ?? '').trim().toLowerCase();
+      const secteur = String(corps.sector ?? corps.sectorLabel ?? corps.secteur ?? 'autre').trim();
+      const message = String(corps.message ?? '').trim();
+      const langueBrute = String(corps.language ?? corps.langue ?? 'fr').trim().toLowerCase();
+      const langue = ['fr', 'en', 'ht', 'es'].includes(langueBrute) ? langueBrute : 'fr';
+
+      if (!nom || nom.length < 2 || nom.length > 160) {
+        res.status(400).json({
+          ok: false,
+          error: 'Veuillez indiquer un nom complet valide (2 à 160 caractères).',
+        });
+        return;
+      }
+      if (!courriel || courriel.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(courriel)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Veuillez renseigner une adresse courriel professionnelle valide.',
+        });
+        return;
+      }
+      if (secteur.length > 120) {
+        res.status(400).json({
+          ok: false,
+          error: "Le secteur d'activité est trop long (120 caractères maximum).",
+        });
+        return;
+      }
+      if (message.length > 2000) {
+        res.status(400).json({
+          ok: false,
+          error: 'Le message ne peut pas dépasser 2 000 caractères.',
+        });
+        return;
+      }
+
+      enregistrerEvenementLimite('contact_ip', ip);
+      const entree: DemandeContactLocale = {
+        id: `cnt-${crypto.randomUUID().slice(0, 12)}`,
+        name: nom,
+        email: courriel,
+        sector: secteur || 'autre',
+        message,
+        language: langue,
+        status: 'nouvelle',
+        sourceIp: ip,
+        emailNotified: false,
+        createdAt: new Date().toISOString(),
+      };
+      const liste = chargerDemandesContactLocales();
+      liste.unshift(entree);
+      sauvegarderDemandesContactLocales(liste);
+
+      res.status(201).json({
+        ok: true,
+        id: entree.id,
+        createdAt: entree.createdAt,
+        emailNotified: false,
+        message: 'Votre demande de présentation guidée a bien été enregistrée.',
+      });
+    };
+
+    const gererListeDemandesContact = (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      if (!session.isSuperuser) {
+        res.status(403).json({ detail: 'Réservé au superutilisateur de la plateforme.' });
+        return;
+      }
+      res.json({ ok: true, results: chargerDemandesContactLocales() });
+    };
+
+    app.post('/api/v1/contact/demandes/', gererCreationDemandeContact);
+    app.post('/api/v1/noyau/contact/demandes/', gererCreationDemandeContact);
+    app.get('/api/v1/contact/demandes/', gererListeDemandesContact);
+    app.get('/api/v1/noyau/contact/demandes/', gererListeDemandesContact);
+
     app.get('/api/v1/noyau/plateforme/', async (_req: Request, res: Response) => {
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
       res.json({ ...seed.CONFIG_PLATEFORME_DEFAUT, ...(ws.platform || {}) });
     });
 
-    app.patch('/api/v1/noyau/plateforme/', async (req: Request, res: Response) => {
+    const majConfigPlateforme = async (req: Request, res: Response) => {
       const session = extraireSession(req);
       if (!session) {
         res.status(401).json({ detail: 'Authentification requise.' });
         return;
       }
-      const ws = await chargerEspaceServeur();
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(req.headers['x-company-id'] || ''));
-      const estAdmin =
-        Boolean(session.isSuperuser) ||
-        Boolean(info && (info.member.role === 'Propriétaire' || info.member.role === 'Administrateur'));
-      if (!estAdmin) {
-        res.status(403).json({ detail: 'Seul un propriétaire, administrateur ou superutilisateur peut configurer la plateforme.' });
+      if (!session.isSuperuser) {
+        res.status(403).json({
+          detail:
+            'Accès refusé : seuls les super-administrateurs de la plateforme peuvent modifier la configuration globale.',
+        });
         return;
       }
+      const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
       ws.platform = { ...seed.CONFIG_PLATEFORME_DEFAUT, ...(ws.platform || {}), ...(req.body || {}) };
       sauvegarderEspaceServeur(ws);
       res.json(ws.platform);
-    });
+    };
+    app.patch('/api/v1/noyau/plateforme/', majConfigPlateforme);
+    app.put('/api/v1/noyau/plateforme/', majConfigPlateforme);
+    app.post('/api/v1/noyau/plateforme/', majConfigPlateforme);
 
     app.get('/api/v1/noyau/plateforme-admin/apercu/', async (req: Request, res: Response) => {
       const session = extraireSession(req);
@@ -2889,6 +3112,9 @@ async function demarrerServeur(): Promise<void> {
         }
       }
       payload.plans = seed.obtenirCataloguePlans(existant.plans);
+      if (!session.isSuperuser && existant.platform) {
+        payload.platform = existant.platform;
+      }
       payload.platformSuperusers = Array.isArray(existant.platformSuperusers)
         ? existant.platformSuperusers
         : [];
@@ -6495,7 +6721,14 @@ async function demarrerServeur(): Promise<void> {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.use((req: Request, res: Response, next: NextFunction) => {
-      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) {
+      if (
+        (req.method !== 'GET' && req.method !== 'HEAD') ||
+        req.path.startsWith('/api/') ||
+        req.path === '/admin' ||
+        req.path.startsWith('/admin/') ||
+        req.path.startsWith('/static/') ||
+        req.path.startsWith('/media/')
+      ) {
         next();
         return;
       }

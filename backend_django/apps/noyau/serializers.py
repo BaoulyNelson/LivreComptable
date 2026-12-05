@@ -23,10 +23,57 @@ from .models import (
 
 
 class DemandeContactSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(min_length=2, max_length=160, trim_whitespace=True)
+    email = serializers.EmailField(max_length=254)
+    sector = serializers.CharField(max_length=80, required=False, default="commerce", trim_whitespace=True)
+    message = serializers.CharField(max_length=3000, required=False, allow_blank=True, default="")
+    language = serializers.CharField(max_length=8, required=False, allow_blank=True, default="fr")
+
     class Meta:
         model = DemandeContact
-        fields = ["id", "name", "email", "sector", "message", "created_at"]
-        read_only_fields = ["id", "created_at"]
+        fields = [
+            "id",
+            "name",
+            "email",
+            "sector",
+            "message",
+            "language",
+            "status",
+            "email_notified",
+            "created_at",
+        ]
+        read_only_fields = ["id", "status", "email_notified", "created_at"]
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            mapped = dict(data)
+            aliases = {
+                "nom": "name",
+                "fullName": "name",
+                "courriel": "email",
+                "secteur": "sector",
+                "sectorLabel": "sector",
+                "langue": "language",
+            }
+            for src, dst in aliases.items():
+                if src in mapped and dst not in mapped:
+                    mapped[dst] = mapped[src]
+            data = mapped
+        return super().to_internal_value(data)
+
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
+    def validate_message(self, value: str) -> str:
+        return (value or "").strip()
+
+    def validate_sector(self, value: str) -> str:
+        nettoye = (value or "").strip()
+        return nettoye or "commerce"
+
+    def validate_language(self, value: str) -> str:
+        code = (value or "fr").strip().lower()[:8]
+        return code if code in {"fr", "en", "ht", "es"} else "fr"
 
 
 _PLATEFORME_CAMEL_TO_SNAKE = {

@@ -56,14 +56,31 @@ class EspaceSnapshot(models.Model):
 
 
 class DemandeContact(models.Model):
+    """Demande de présentation guidée / prise de contact soumise depuis la page publique."""
+
+    class Statut(models.TextChoices):
+        NOUVELLE = "nouvelle", "Nouvelle"
+        CONTACTEE = "contactee", "Contactée"
+        PLANIFIEE = "planifiee", "Présentation planifiée"
+        ARCHIVEE = "archivee", "Archivée"
+
     name = models.CharField(max_length=160)
     email = models.EmailField()
-    sector = models.CharField(max_length=80)
-    message = models.TextField()
+    sector = models.CharField(max_length=80, default="commerce")
+    message = models.TextField(blank=True, default="")
+    language = models.CharField(max_length=8, blank=True, default="fr")
+    status = models.CharField(max_length=20, choices=Statut.choices, default=Statut.NOUVELLE, db_index=True)
+    source_ip = models.GenericIPAddressField(null=True, blank=True)
+    email_notified = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        verbose_name = "Demande de présentation"
+        verbose_name_plural = "Demandes de présentation"
         ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.name} <{self.email}> ({self.sector})"
 
 
 class Entreprise(models.Model):

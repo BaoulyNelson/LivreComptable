@@ -3,7 +3,12 @@
 // ============================================================================
 
 import React, { useEffect } from 'react';
-import { ConteneurNotifications } from './composants/interface/ComposantsCommuns';
+import { Building2, LogOut, Plus, User } from 'lucide-react';
+import {
+  BoutonPrincipal,
+  BoutonSecondaire,
+  ConteneurNotifications,
+} from './composants/interface/ComposantsCommuns';
 import { CadreApplication } from './composants/miseEnPage/CadreApplication';
 import { ModaleChangementMotDePasseRequis } from './composants/superpositions/ModaleChangementMotDePasseRequis';
 import { ModaleDeconnexion } from './composants/superpositions/ModaleDeconnexion';
@@ -49,7 +54,14 @@ export default function Application() {
   const initialiserDepuisApi = utiliserMagasinApplication((s) => s.initialiserDepuisApi);
   const viewingPublicLanding = utiliserMagasinApplication((s) => s.viewingPublicLanding);
   const obtenirConfigPlateforme = utiliserMagasinApplication((s) => s.obtenirConfigPlateforme);
+  const definirModaleNouvelleEntrepriseOuverte = utiliserMagasinApplication(
+    (s) => s.definirModaleNouvelleEntrepriseOuverte
+  );
+  const definirModaleDeconnexionOuverte = utiliserMagasinApplication(
+    (s) => s.definirModaleDeconnexionOuverte
+  );
   const plateforme = workspace.platform ?? obtenirConfigPlateforme();
+  const entrepriseActive = workspace.companies[workspace.activeCompanyId];
   const estSuperuserSansDossier = isAuthenticated && isSuperuser && attachedCompaniesCount === 0;
 
   useEffect(() => {
@@ -114,6 +126,36 @@ export default function Application() {
       if (activeRoute === 'aide') return <PageAide />;
       if (activeRoute === 'profil') return <PageProfil />;
       return <PageAdminPlateforme />;
+    }
+    if (!entrepriseActive) {
+      if (activeRoute === 'aide') return <PageAide />;
+      if (activeRoute === 'profil') return <PageProfil />;
+      return (
+        <div className="max-w-xl mx-auto my-12 p-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-center space-y-5 shadow-sm">
+          <div className="w-12 h-12 mx-auto rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+            <Building2 className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
+              Aucune entreprise rattachée à votre compte
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+              Votre espace est connecté à la base de données et ne contient encore aucun dossier comptable. Créez votre première entreprise pour démarrer.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            <BoutonPrincipal onClick={() => definirModaleNouvelleEntrepriseOuverte(true)}>
+              <Plus className="w-4 h-4" /> Créer mon entreprise
+            </BoutonPrincipal>
+            <BoutonSecondaire onClick={() => definirRoute('profil')}>
+              <User className="w-4 h-4" /> Mon profil
+            </BoutonSecondaire>
+            <BoutonSecondaire onClick={() => definirModaleDeconnexionOuverte(true)}>
+              <LogOut className="w-4 h-4" /> Se déconnecter
+            </BoutonSecondaire>
+          </div>
+        </div>
+      );
     }
     switch (activeRoute) {
       case 'tableau-de-bord':
@@ -181,8 +223,8 @@ export default function Application() {
           <CadreApplication>
             <div key={`${workspace.activeCompanyId}-${companySwitchCount}`}>{afficherPage()}</div>
           </CadreApplication>
-          <ModalesCreationRapide />
-          <SuperpositionsGlobales />
+          {Boolean(entrepriseActive) && <ModalesCreationRapide />}
+          {Boolean(entrepriseActive) && <SuperpositionsGlobales />}
         </>
       )}
       <ModaleChangementMotDePasseRequis />

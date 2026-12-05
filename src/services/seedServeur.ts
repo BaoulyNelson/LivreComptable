@@ -4,9 +4,46 @@
 // hachage et journal d'audit SHA-256 pour le serveur API Node/Express.
 // ============================================================================
 
+import { construireEntrepriseDemoPrincipale } from '../donnees/donneesDemo';
+import { creerEntrepriseDepuisModele } from '../donnees/modelesSectoriels';
+import { construirePlansAbonnementParDefaut } from './serviceAbonnement';
+import {
+  CONFIG_PLATEFORME_DEFAUT,
+  VERSION_SCHEMA_ACTUELLE,
+  type InstantaneEspace,
+} from './serviceDonnees';
+
+export function creerEspaceInitial(): InstantaneEspace {
+  const principale = construireEntrepriseDemoPrincipale();
+  const secondaire = creerEntrepriseDepuisModele({
+    id: 'comp_kreyol_btp',
+    name: 'Atelier Kreyòl Construction S.A.',
+    sector: 'construction',
+    country: 'Haïti',
+    countryCode: 'HT',
+    countryPackCode: 'HT_PCGH',
+    city: 'Cap-Haïtien',
+    primaryCurrency: 'HTG',
+    nif: '007-921-114-5',
+  });
+
+  return {
+    version: VERSION_SCHEMA_ACTUELLE,
+    schemaVersion: VERSION_SCHEMA_ACTUELLE,
+    activeCompanyId: principale.settings.id,
+    darkMode: false,
+    platform: { ...CONFIG_PLATEFORME_DEFAUT },
+    plans: construirePlansAbonnementParDefaut(),
+    companies: {
+      [principale.settings.id]: principale,
+      [secondaire.settings.id]: secondaire,
+    },
+  };
+}
+
 export {
   CONFIG_PLATEFORME_DEFAUT,
-  creerEspaceInitial,
+  creerEspaceVide,
   migrerInstantaneEspace,
   type InstantaneEspace,
 } from './serviceDonnees';

@@ -5,8 +5,6 @@
 // ============================================================================
 
 import { resoudrePackPaysPourPays } from '../configuration/packsPays';
-import { construireEntrepriseDemoPrincipale } from '../donnees/donneesDemo';
-import { creerEntrepriseDepuisModele } from '../donnees/modelesSectoriels';
 import { construirePlanComptableParDefaut } from '../donnees/planComptableEtTaxes';
 import { scellerChaineAudit, scellerChaineEcritures } from '../moteur/moteurComptable';
 import type { AbonnementEntreprise, ConfigPlateforme, DossierEntreprise, PlanAbonnement } from '../types/comptabilite';
@@ -92,31 +90,15 @@ export interface InfoQuotaStockage {
 let dernierEchecApi = false;
 let fileSauvegarde: Promise<boolean> = Promise.resolve(true);
 
-export function creerEspaceInitial(): InstantaneEspace {
-  const principale = construireEntrepriseDemoPrincipale();
-  const secondaire = creerEntrepriseDepuisModele({
-    id: 'comp_kreyol_btp',
-    name: 'Atelier Kreyòl Construction S.A.',
-    sector: 'construction',
-    country: 'Haïti',
-    countryCode: 'HT',
-    countryPackCode: 'HT_PCGH',
-    city: 'Cap-Haïtien',
-    primaryCurrency: 'HTG',
-    nif: '007-921-114-5',
-  });
-
+export function creerEspaceVide(platform?: Partial<ConfigPlateforme>): InstantaneEspace {
   return {
     version: VERSION_SCHEMA_ACTUELLE,
     schemaVersion: VERSION_SCHEMA_ACTUELLE,
-    activeCompanyId: principale.settings.id,
+    activeCompanyId: '',
     darkMode: false,
-    platform: { ...CONFIG_PLATEFORME_DEFAUT },
-    plans: construirePlansAbonnementParDefaut(),
-    companies: {
-      [principale.settings.id]: principale,
-      [secondaire.settings.id]: secondaire,
-    },
+    platform: { ...CONFIG_PLATEFORME_DEFAUT, ...(platform || {}) },
+    plans: [],
+    companies: {},
   };
 }
 
@@ -138,7 +120,7 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
     brut.plans && brut.plans.length > 0 ? brut.plans : construirePlansAbonnementParDefaut();
 
   const entreprisesMigrees: Record<string, DossierEntreprise> = {};
-  for (const [compId, comp] of Object.entries(brut.companies)) {
+  for (const [compId, comp] of Object.entries(brut.companies || {})) {
     const devBase = (comp.settings?.primaryCurrency || 'USD').toUpperCase();
     const packResolu = resoudrePackPaysPourPays(
       comp.settings?.countryPackCode ||
@@ -148,37 +130,41 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
     );
 
     const accounts = [...(comp.accounts || [])];
-    const comptesParDefaut = construirePlanComptableParDefaut({
-      primaryCurrency: devBase,
-      secondaryCurrency: comp.settings?.secondaryCurrencies?.[0] || packResolu.secondaryCurrencies[0] || 'USD',
-      packCode: comp.settings?.countryPackCode || packResolu.code,
-    });
-    for (const code of codesRequis) {
-      const compteDefaut = comptesParDefaut.find((a) => a.code === code);
-      if (compteDefaut && !accounts.some((a) => a.code === code)) {
-        accounts.push(compteDefaut);
+    if (accounts.length > 0) {
+      const comptesParDefaut = construirePlanComptableParDefaut({
+        primaryCurrency: devBase,
+        secondaryCurrency: comp.settings?.secondaryCurrencies?.[0] || packResolu.secondaryCurrencies[0] || 'USD',
+        packCode: comp.settings?.countryPackCode || packResolu.code,
+      });
+      for (const code of codesRequis) {
+        const compteDefaut = comptesParDefaut.find((a) => a.code === code);
+        if (compteDefaut && !accounts.some((a) => a.code === code)) {
+          accounts.push(compteDefaut);
+        }
       }
     }
 
-    const empreintesEcrituresManquantes = comp.journalEntries.some(
+    const ecrituresBrutes = comp.journalEntries || [];
+    const empreintesEcrituresManquantes = ecrituresBrutes.some(
       (e) => !e.hash || typeof e.chainIndex !== 'number'
     );
     const journalEntries = empreintesEcrituresManquantes
       ? scellerChaineEcritures(
-          [...comp.journalEntries].sort(
+          [...ecrituresBrutes].sort(
             (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt)
           )
         ).reverse()
-      : comp.journalEntries;
+      : ecrituresBrutes;
 
-    const empreintesAuditManquantes = comp.auditLogs.some(
+    const auditsBruts = comp.auditLogs || [];
+    const empreintesAuditManquantes = auditsBruts.some(
       (l) => !l.hash || typeof l.chainIndex !== 'number'
     );
     const auditLogs = empreintesAuditManquantes
       ? scellerChaineAudit(
-          [...comp.auditLogs].sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+          [...auditsBruts].sort((a, b) => a.timestamp.localeCompare(b.timestamp))
         ).reverse()
-      : comp.auditLogs;
+      : auditsBruts;
 
     const subscription: AbonnementEntreprise =
       comp.subscription || construireAbonnementLegacyDepuisDossier(comp, plansCatalogue);
@@ -206,26 +192,8 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
       accounts,
       journalEntries,
       auditLogs,
-      locations: comp.locations || [
-        {
-          id: `loc_${compId}_1`,
-          code: 'SUC-01',
-          name: 'Siège Principal',
-          city: comp.settings.city || '',
-          isDefault: true,
-          isActive: true,
-        },
-      ],
-      warehouses: comp.warehouses || [
-        {
-          id: `wh_${compId}_1`,
-          code: 'ENT-01',
-          name: 'Entrepôt Principal',
-          city: comp.settings.city || '',
-          isDefault: true,
-          isActive: true,
-        },
-      ],
+      locations: comp.locations || [],
+      warehouses: comp.warehouses || [],
       customFieldDefs: comp.customFieldDefs || [],
       recurringTemplates: comp.recurringTemplates || [],
       purchaseOrders: comp.purchaseOrders || [],

@@ -205,7 +205,7 @@ export function PageAccueilPublique() {
 
   const [ongletAcces, setOngletAcces] = useState<'connexion' | 'inscription' | 'invitation'>('connexion');
   const [utilisateurSelectionne, setUtilisateurSelectionne] = useState(
-    entreprise.users[0]?.id || ''
+    entreprise?.users?.[0]?.id || ''
   );
   const [erreurHeroImg, setErreurHeroImg] = useState(false);
   const [modaleLegale, setModaleLegale] = useState<'mentions' | 'confidentialite' | 'securite' | null>(null);
@@ -369,6 +369,8 @@ export function PageAccueilPublique() {
   const [contactSecteurId, setContactSecteurId] = useState<ParametresEntreprise['sector']>('commerce');
   const [contactMessage, setContactMessage] = useState('');
   const [demandeEnvoyee, setDemandeEnvoyee] = useState(false);
+  const [envoiContactEnCours, setEnvoiContactEnCours] = useState(false);
+  const [erreurContact, setErreurContact] = useState<string | null>(null);
 
   const contactSecteurLibelle = useMemo(
     () => secteursSupportes.find((s) => s.id === contactSecteurId)?.nom || secteursSupportes[0].nom,
@@ -1116,10 +1118,15 @@ export function PageAccueilPublique() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const gererSoumissionContact = (e: React.FormEvent) => {
+  const gererSoumissionContact = async (e: React.FormEvent) => {
     e.preventDefault();
-    const courrielValide = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactCourriel.trim());
-    if (!contactNom.trim() || !courrielValide) {
+    if (envoiContactEnCours) return;
+    setErreurContact(null);
+    const nomNettoye = contactNom.trim();
+    const courrielNettoye = contactCourriel.trim();
+    const courrielValide = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(courrielNettoye);
+    if (!nomNettoye || !courrielValide) {
+      setErreurContact(tr.contact.errDesc);
       afficherNotification({
         title: tr.contact.errTitre,
         description: tr.contact.errDesc,
@@ -1127,12 +1134,43 @@ export function PageAccueilPublique() {
       });
       return;
     }
-    setDemandeEnvoyee(true);
-    afficherNotification({
-      title: tr.contact.succesTitre,
-      description: t('accueil.contact.succesDesc', undefined, { nom: contactNom.trim() }),
-      variant: 'succes',
-    });
+
+    setEnvoiContactEnCours(true);
+    try {
+      const res = await clientApi.soumettreDemandePresentation({
+        name: nomNettoye,
+        email: courrielNettoye,
+        sector: contactSecteurLibelle,
+        message: contactMessage.trim(),
+        language: langue,
+      });
+      if (!res.ok) {
+        const msgErreur = res.error || tr.contact.errDesc;
+        setErreurContact(msgErreur);
+        afficherNotification({
+          title: tr.contact.errTitre,
+          description: msgErreur,
+          variant: 'erreur',
+        });
+        return;
+      }
+      setDemandeEnvoyee(true);
+      afficherNotification({
+        title: tr.contact.succesTitre,
+        description: res.message || t('accueil.contact.succesDesc', undefined, { nom: nomNettoye }),
+        variant: 'succes',
+      });
+    } catch {
+      const msgReseau = "Impossible de joindre le serveur pour enregistrer votre demande. Veuillez réessayer.";
+      setErreurContact(msgReseau);
+      afficherNotification({
+        title: tr.contact.errTitre,
+        description: msgReseau,
+        variant: 'erreur',
+      });
+    } finally {
+      setEnvoiContactEnCours(false);
+    }
   };
 
   return (
@@ -1984,7 +2022,8 @@ export function PageAccueilPublique() {
                       </>
                     )}
 
-                    {/* Raccourci bac à sable 1-clic */}
+                    {/* Raccourci bac à sable 1-clic (uniquement si fourni par le serveur en mode démo) */}
+                    {Boolean(entreprise && (listeEntreprises.length > 0 || superusersActifs.length > 0)) && (
                     <div className="pt-5 border-t border-slate-200 dark:border-slate-800">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                         <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -2120,6 +2159,7 @@ export function PageAccueilPublique() {
                         })}
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
@@ -2743,6 +2783,14 @@ export function PageAccueilPublique() {
                   </div>
                 ) : (
                   <form onSubmit={gererSoumissionContact} className="mt-5 space-y-3.5">
+                    {erreurContact && (
+                      <div
+                        role="alert"
+                        className="p-3 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200"
+                      >
+                        {erreurContact}
+                      </div>
+                    )}
                     <div>
                       <label htmlFor="contact-nom" className="block text-xs font-semibold mb-1">
                         {tr.contact.labelNom}
@@ -2751,10 +2799,15 @@ export function PageAccueilPublique() {
                         id="contact-nom"
                         type="text"
                         required
+                        maxLength={160}
+                        disabled={envoiContactEnCours}
                         value={contactNom}
-                        onChange={(e) => setContactNom(e.target.value)}
+                        onChange={(e) => {
+                          setContactNom(e.target.value);
+                          if (erreurContact) setErreurContact(null);
+                        }}
                         placeholder={tr.contact.placeholderNom}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
                       />
                     </div>
                     <div>
@@ -2765,10 +2818,15 @@ export function PageAccueilPublique() {
                         id="contact-courriel"
                         type="email"
                         required
+                        maxLength={254}
+                        disabled={envoiContactEnCours}
                         value={contactCourriel}
-                        onChange={(e) => setContactCourriel(e.target.value)}
+                        onChange={(e) => {
+                          setContactCourriel(e.target.value);
+                          if (erreurContact) setErreurContact(null);
+                        }}
                         placeholder={dict.auth.emailPlaceholder}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
                       />
                     </div>
                     <div>
@@ -2777,9 +2835,10 @@ export function PageAccueilPublique() {
                       </label>
                       <select
                         id="contact-secteur"
+                        disabled={envoiContactEnCours}
                         value={contactSecteurId}
                         onChange={(e) => setContactSecteurId(e.target.value as ParametresEntreprise['sector'])}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
                       >
                         {secteursSupportes.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -2795,15 +2854,17 @@ export function PageAccueilPublique() {
                       <textarea
                         id="contact-message"
                         rows={2}
+                        maxLength={2000}
+                        disabled={envoiContactEnCours}
                         value={contactMessage}
                         onChange={(e) => setContactMessage(e.target.value)}
                         placeholder={tr.contact.placeholderMessage}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
                       />
                     </div>
                     <div className="pt-1">
-                      <BoutonPrincipal type="submit" className="w-full">
-                        {tr.contact.envoyer}
+                      <BoutonPrincipal type="submit" disabled={envoiContactEnCours} className="w-full">
+                        {envoiContactEnCours ? '...' : tr.contact.envoyer}
                       </BoutonPrincipal>
                     </div>
                   </form>

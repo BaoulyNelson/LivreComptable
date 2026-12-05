@@ -19,10 +19,10 @@ export function PageAide() {
   const ap = dict.aidePage;
   const entreprise = obtenirEntrepriseActive();
   const pack = obtenirPackPays(
-    entreprise.settings.countryPackCode || entreprise.settings.countryCode
+    entreprise?.settings?.countryPackCode || entreprise?.settings?.countryCode
   );
-  const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
-  const taxAuthority = entreprise.settings.taxAuthorityName || pack.taxAuthorityName;
+  const taxLabel = entreprise?.settings?.indirectTaxLabel || pack.indirectTaxName;
+  const taxAuthority = entreprise?.settings?.taxAuthorityName || pack.taxAuthorityName;
 
   const glossary = [
     [ap.g1Term, ap.g1Def],

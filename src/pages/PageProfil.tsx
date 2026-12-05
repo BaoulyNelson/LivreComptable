@@ -99,7 +99,7 @@ export function PageProfil() {
   const entreprise = obtenirEntrepriseActive();
   const utilisateur = obtenirUtilisateurConnecte();
   const inputFichierRef = useRef<HTMLInputElement | null>(null);
-  const paysRepliProfil = entreprise.settings.countryCode || detecterPaysParDefautNavigateur();
+  const paysRepliProfil = entreprise?.settings?.countryCode || detecterPaysParDefautNavigateur();
   const telInitial = decomposerTelephoneInitial(
     utilisateur?.phoneE164 || utilisateur?.phone,
     paysRepliProfil
@@ -118,7 +118,7 @@ export function PageProfil() {
     (estSuperuserSansDossier ? superuserConnecte?.jobTitle : utilisateur?.jobTitle) || ''
   );
   const [languePreferee, setLanguePreferee] = useState<CodeLangue>(
-    utilisateur?.preferredLanguage || entreprise.settings.language || 'fr'
+    utilisateur?.preferredLanguage || entreprise?.settings?.language || 'fr'
   );
   const [paysTelephone, setPaysTelephone] = useState<CountryCode>(telInitial.country);
   const [numeroTelephone, setNumeroTelephone] = useState(telInitial.digits);
@@ -167,13 +167,13 @@ export function PageProfil() {
     if (!utilisateur) return;
     const tel = decomposerTelephoneInitial(
       utilisateur.phoneE164 || utilisateur.phone,
-      entreprise.settings.countryCode || detecterPaysParDefautNavigateur()
+      entreprise?.settings?.countryCode || detecterPaysParDefautNavigateur()
     );
     setNom(utilisateur.name || '');
     setCourriel(utilisateur.email || '');
     setNomUtilisateur(utilisateur.username || '');
     setFonction(utilisateur.jobTitle || '');
-    setLanguePreferee(utilisateur.preferredLanguage || entreprise.settings.language || 'fr');
+    setLanguePreferee(utilisateur.preferredLanguage || entreprise?.settings?.language || 'fr');
     setPaysTelephone(tel.country);
     setNumeroTelephone(tel.digits);
     setBiographie(utilisateur.bio || '');
@@ -187,19 +187,19 @@ export function PageProfil() {
     setConfirmationMotDePasse('');
     setErreurMotDePasse(null);
     setRevoquerAutresSessions(false);
-  }, [estSuperuserSansDossier, superuserConnecte?.id, utilisateur?.id, entreprise.settings.id, entreprise.settings.countryCode, entreprise.settings.language]);
+  }, [estSuperuserSansDossier, superuserConnecte?.id, utilisateur?.id, entreprise?.settings?.id, entreprise?.settings?.countryCode, entreprise?.settings?.language]);
 
   const activiteUtilisateur = useMemo(() => {
     if (!utilisateur) return [];
-    return entreprise.auditLogs.filter(
+    return (entreprise?.auditLogs || []).filter(
       (a) => a.userId === utilisateur.id || a.userName === utilisateur.name
     );
-  }, [entreprise.auditLogs, utilisateur]);
+  }, [entreprise?.auditLogs, utilisateur]);
 
   const nbEcrituresCreees = useMemo(() => {
     if (!utilisateur) return 0;
-    return entreprise.journalEntries.filter((e) => e.createdBy === utilisateur.name).length;
-  }, [entreprise.journalEntries, utilisateur]);
+    return (entreprise?.journalEntries || []).filter((e) => e.createdBy === utilisateur.name).length;
+  }, [entreprise?.journalEntries, utilisateur]);
 
   const compteCibleMdp = estSuperuserSansDossier ? superuserConnecte : utilisateur;
   const aMotDePasseLocal = estSuperuserSansDossier
@@ -673,7 +673,7 @@ export function PageProfil() {
         });
         return;
       }
-      const doublonUser = entreprise.users.some(
+      const doublonUser = (entreprise?.users || []).some(
         (u) =>
           u.id !== utilisateur.id &&
           (u.username || '').trim().toLowerCase() === checkUser.username.toLowerCase()
@@ -700,7 +700,7 @@ export function PageProfil() {
         });
         return;
       }
-      const doublonTel = entreprise.users.some(
+      const doublonTel = (entreprise?.users || []).some(
         (u) => u.id !== utilisateur.id && (u.phoneE164 || '').trim() === normTel.e164
       );
       if (doublonTel) {
@@ -782,7 +782,7 @@ export function PageProfil() {
     }
   };
 
-  const abonnement = entreprise.subscription;
+  const abonnement = entreprise?.subscription;
   const libelleFormule = abonnement
     ? `${abonnement.planNameSnapshot} (${(dict.statuts as Record<string, string>)[abonnement.status] || abonnement.status})`
     : utilisateur.planTier === 'essai_30j'
@@ -813,7 +813,7 @@ export function PageProfil() {
               onChange={(e) => changerUtilisateurConnecte(e.target.value)}
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold text-slate-900 dark:text-slate-100"
             >
-              {entreprise.users.map((u) => (
+              {(entreprise?.users || []).map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.name} ({roles[u.role] || u.role})
                 </option>
@@ -1329,13 +1329,13 @@ export function PageProfil() {
                 <div
                   title={
                     utilisateur.approvalLimitCents
-                      ? formaterMontant(utilisateur.approvalLimitCents, entreprise.settings.primaryCurrency)
+                      ? formaterMontant(utilisateur.approvalLimitCents, entreprise?.settings?.primaryCurrency || 'USD')
                       : undefined
                   }
                   className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 truncate"
                 >
                   {utilisateur.approvalLimitCents
-                    ? formaterMontantCompact(utilisateur.approvalLimitCents, entreprise.settings.primaryCurrency)
+                    ? formaterMontantCompact(utilisateur.approvalLimitCents, entreprise?.settings?.primaryCurrency || 'USD')
                     : pr.illimite}
                 </div>
               </div>

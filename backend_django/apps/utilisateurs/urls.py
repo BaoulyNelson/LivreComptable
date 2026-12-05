@@ -1,10 +1,10 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from .authentication import ClairLivreTokenRefreshView
 from .views import (
     AccepterInvitationView,
     AdminCreerMembreDirectView,
     AdminReinitialiserMotDePasseMembreView,
+    ClairLivreTokenRefreshView,
     ConnexionGoogleView,
     ConnexionJwtView,
     ConnexionRapideView,

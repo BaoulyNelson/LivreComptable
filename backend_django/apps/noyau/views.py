@@ -1,4 +1,8 @@
 """Vues API et ViewSet de base multi-entreprises pour le noyau ClairLivre."""
+import logging
+from django.conf import settings
+from django.core.mail import send_mail
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
@@ -9,6 +13,12 @@ from apps.utilisateurs.services_invitations import (
     collecter_invitations_en_attente_utilisateur,
     synchroniser_invitations_snapshot_vers_db,
 )
+from apps.utilisateurs.services_otp import (
+    ErreurLimiteDebit,
+    enregistrer_evenement_limite,
+    verifier_limite,
+)
+from apps.utilisateurs.services_telephone import extraire_ip_cliente
 from .packs_pays import resoudre_geo_depuis_requete
 from .services_snapshot import (
     assurer_entreprises_utilisateur_dans_snapshot,
@@ -20,6 +30,7 @@ from .validations_dates import valider_dates_snapshot
 from .models import (
     CentreCout,
     DeclarationTaxe,
+    DemandeContact,
     Entrepot,
     Entreprise,
     EspaceSnapshot,
@@ -134,14 +145,104 @@ class GeoDefaultsView(APIView):
         return Response({"ok": True, **resoudre_geo_depuis_requete(request)})
 
 
+logger_contact = logging.getLogger("clairlivre.contact")
+
+
 class DemandeContactView(APIView):
-    permission_classes = [permissions.AllowAny]
+    """Enregistre les demandes de présentation guidée en base et notifie par e-mail si configuré."""
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated()]
+
+    def get(self, request):
+        if not (request.user and request.user.is_authenticated and request.user.is_superuser):
+            return Response(
+                {"detail": "Accès réservé au super-administrateur de la plateforme."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        demandes = DemandeContact.objects.all()[:200]
+        return Response({"ok": True, "results": DemandeContactSerializer(demandes, many=True).data})
 
     def post(self, request):
+        ip = extraire_ip_cliente(request)
+        limite_max = int(getattr(settings, "CONTACT_RATE_LIMIT_IP_15M", 10) or 10)
+        try:
+            verifier_limite("contact_ip", ip, limite_max, fenetre_secondes=900)
+        except ErreurLimiteDebit as exc:
+            return Response(
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "detail": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
         serializer = DemandeContactSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return Response({"ok": True}, status=status.HTTP_201_CREATED)
+        enregistrer_evenement_limite("contact_ip", ip)
+
+        ip_valide = ip if ip and ip != "unknown" else None
+        demande = serializer.save(source_ip=ip_valide)
+
+        email_envoye = False
+        cfg = PlateformeConfig.objects.filter(id=1).first()
+        destinataire = (
+            getattr(settings, "CONTACT_NOTIFICATION_EMAIL", "")
+            or (cfg.support_email if cfg else "")
+            or ""
+        ).strip()
+        email_backend = (getattr(settings, "EMAIL_BACKEND", "") or "").strip()
+        email_host = (getattr(settings, "EMAIL_HOST", "") or "").strip()
+        envoi_possible = bool(
+            destinataire
+            and not destinataire.endswith(".example")
+            and (
+                email_host
+                or email_backend == "django.core.mail.backends.console.EmailBackend"
+                or email_backend == "django.core.mail.backends.locmem.EmailBackend"
+            )
+        )
+        if envoi_possible:
+            nom_plateforme = (cfg.platform_name if cfg and cfg.platform_name else "ClairLivre").strip()
+            sujet = f"[{nom_plateforme}] Nouvelle demande de présentation — {demande.name}"
+            corps = (
+                f"Nouvelle demande de présentation guidée enregistrée (#{demande.id}).\n\n"
+                f"Nom : {demande.name}\n"
+                f"Courriel : {demande.email}\n"
+                f"Secteur : {demande.sector}\n"
+                f"Langue : {demande.language}\n"
+                f"Date (UTC) : {demande.created_at.isoformat()}\n\n"
+                f"Message :\n{demande.message or '(Aucun message complémentaire)'}\n"
+            )
+            try:
+                nb = send_mail(
+                    subject=sujet,
+                    message=corps,
+                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@clairlivre.local"),
+                    recipient_list=[destinataire],
+                    fail_silently=False,
+                )
+                if nb > 0:
+                    email_envoye = True
+                    demande.email_notified = True
+                    demande.save(update_fields=["email_notified"])
+            except Exception as exc:
+                logger_contact.warning("Notification e-mail contact échouée (#%s): %s", demande.id, exc)
+
+        return Response(
+            {
+                "ok": True,
+                "id": demande.id,
+                "createdAt": demande.created_at.isoformat(),
+                "emailNotified": email_envoye,
+                "message": "Votre demande de présentation guidée a bien été enregistrée.",
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class BaseEntrepriseViewSet(viewsets.ModelViewSet):
@@ -157,7 +258,7 @@ class BaseEntrepriseViewSet(viewsets.ModelViewSet):
 
 
 class PlateformeConfigView(APIView):
-    """Lecture publique de la vitrine/logo/paramètres plateforme; écriture réservée aux administrateurs."""
+    """Lecture publique de la vitrine/logo/paramètres plateforme; écriture réservée au super-administrateur."""
 
     def get_permissions(self):
         if self.request.method in permissions.SAFE_METHODS:
@@ -168,20 +269,45 @@ class PlateformeConfigView(APIView):
         cfg, _ = PlateformeConfig.objects.get_or_create(id=1)
         return Response(PlateformeConfigSerializer(cfg).data)
 
-    def patch(self, request):
-        est_admin_plateforme = request.user.is_superuser or request.user.appartenances.filter(
-            role__in=ROLES_ADMINISTRATION, is_active=True
-        ).exists()
-        if not est_admin_plateforme:
+    @staticmethod
+    def _refuser_si_non_superadmin(request):
+        if not (request.user and request.user.is_authenticated and request.user.is_superuser):
             return Response(
-                {"detail": "Seul un propriétaire ou administrateur peut configurer la plateforme."},
+                {
+                    "detail": (
+                        "Accès refusé : seuls les super-administrateurs de la plateforme "
+                        "peuvent modifier la configuration globale."
+                    )
+                },
                 status=status.HTTP_403_FORBIDDEN,
             )
+        return None
+
+    def _mettre_a_jour(self, request, *, partial: bool):
+        refus = self._refuser_si_non_superadmin(request)
+        if refus is not None:
+            return refus
         cfg, _ = PlateformeConfig.objects.get_or_create(id=1)
-        serializer = PlateformeConfigSerializer(cfg, data=request.data, partial=True)
+        serializer = PlateformeConfigSerializer(cfg, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         serializer.save()
-        return Response(serializer.data)
+        donnees = serializer.data
+        snap = EspaceSnapshot.objects.filter(id=1).first()
+        if snap and isinstance(snap.payload, dict) and snap.payload:
+            payload_maj = dict(snap.payload)
+            payload_maj["platform"] = donnees
+            snap.payload = payload_maj
+            snap.save(update_fields=["payload", "updated_at"])
+        return Response(donnees)
+
+    def patch(self, request):
+        return self._mettre_a_jour(request, partial=True)
+
+    def put(self, request):
+        return self._mettre_a_jour(request, partial=False)
+
+    def post(self, request):
+        return self._mettre_a_jour(request, partial=True)
 
 
 class EspaceSnapshotView(APIView):
@@ -196,9 +322,13 @@ class EspaceSnapshotView(APIView):
         cfg, _ = PlateformeConfig.objects.get_or_create(id=1)
         plateforme_data = PlateformeConfigSerializer(cfg).data
         if not request.user or not request.user.is_authenticated:
+            refresh_cookie_name = getattr(settings, "JWT_AUTH_REFRESH_COOKIE", "cl_refresh")
+            has_refresh_cookie = bool((request.COOKIES.get(refresh_cookie_name) or "").strip())
             return Response(
                 {
                     "authenticated": False,
+                    "hasRefreshCookie": has_refresh_cookie,
+                    "sessionRevoked": bool(getattr(request, "_cl_jwt_cookie_revoked", False)),
                     "platform": plateforme_data,
                     "workspace": None,
                 }
@@ -322,11 +452,19 @@ class EspaceSnapshotView(APIView):
         snap, _ = EspaceSnapshot.objects.get_or_create(id=1)
         ancien_payload = snap.payload if isinstance(snap.payload, dict) else {}
 
-        # Sécurité : les tarifs catalogue et états de facturation ne sont jamais modifiables par snapshot PUT
+        # Sécurité : les tarifs catalogue, la config globale plateforme (hors super-admin) et la facturation
+        # ne sont jamais modifiables par un non super-administrateur via snapshot PUT
         if "plans" in ancien_payload:
             payload["plans"] = ancien_payload["plans"]
         else:
             payload.pop("plans", None)
+
+        if not request.user.is_superuser:
+            if "platform" in ancien_payload:
+                payload["platform"] = ancien_payload["platform"]
+            else:
+                cfg, _ = PlateformeConfig.objects.get_or_create(id=1)
+                payload["platform"] = PlateformeConfigSerializer(cfg).data
 
         anciennes_entreprises = (
             ancien_payload.get("companies")
@@ -433,6 +571,16 @@ class ReinitialiserEspaceView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        if not request.user.is_superuser:
+            return Response(
+                {
+                    "detail": (
+                        "Accès refusé : seul un super-administrateur de la plateforme "
+                        "peut réinitialiser l'espace global."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         snap, _ = EspaceSnapshot.objects.get_or_create(id=1)
         snap.payload = {}
         snap.save(update_fields=["payload", "updated_at"])

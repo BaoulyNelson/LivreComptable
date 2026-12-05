@@ -16,7 +16,9 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DrfValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.noyau.devises import normaliser_code_devise
 from apps.noyau.models import Entreprise, EspaceSnapshot, JournalAudit, PeriodeFiscale, PlateformeConfig
@@ -39,6 +41,7 @@ from apps.noyau.services_abonnement import (
     synchroniser_expiration_abonnement,
     verifier_absence_falsification_montant,
 )
+from .authentication import ClairLivreTokenRefreshSerializer, verifier_origine_cookie_csrf
 from .fournisseurs_sms import ErreurFournisseurNonConfigure, ErreurFournisseurSMS
 from .models import (
     CodeVerificationSMS,
@@ -103,6 +106,119 @@ def _synchroniser_session_admin(request, utilisateur: Utilisateur) -> None:
     """Ouvre la session cookie Django pour /admin/ lorsque le compte connecté est staff/superuser."""
     if utilisateur.is_active and (utilisateur.is_staff or utilisateur.is_superuser):
         login(request, utilisateur, backend="django.contrib.auth.backends.ModelBackend")
+
+
+def _parametres_cookie_jwt(request) -> dict:
+    """Calcule les attributs sûrs (HttpOnly, Secure, SameSite, Domain) des cookies JWT."""
+    est_https = bool(
+        request.is_secure()
+        or "https" in (request.headers.get("X-Forwarded-Proto") or "").lower()
+    )
+    secure = bool(getattr(settings, "JWT_COOKIE_SECURE", not settings.DEBUG) or est_https)
+    samesite = (getattr(settings, "JWT_COOKIE_SAMESITE", "Lax") or "Lax").strip()
+    # Les navigateurs rejettent SameSite=None sans Secure (ex. tests HTTP locaux)
+    if samesite.lower() == "none" and not secure:
+        samesite = "Lax"
+    domain = getattr(settings, "JWT_COOKIE_DOMAIN", None) or None
+    params = {
+        "httponly": True,
+        "secure": secure,
+        "samesite": samesite,
+        "path": "/",
+    }
+    if domain:
+        params["domain"] = domain
+    return params
+
+
+def _poser_cookies_jwt(response: Response, request, access: str | None, refresh: str | None = None) -> Response:
+    """Attache les cookies HttpOnly access/refresh à la réponse API pour conserver la session au refresh (F5)."""
+    params = _parametres_cookie_jwt(request)
+    simple_jwt = getattr(settings, "SIMPLE_JWT", {}) or {}
+    access_ttl = simple_jwt.get("ACCESS_TOKEN_LIFETIME")
+    refresh_ttl = simple_jwt.get("REFRESH_TOKEN_LIFETIME")
+    access_max_age = int(access_ttl.total_seconds()) if access_ttl else 1800
+    refresh_max_age = int(refresh_ttl.total_seconds()) if refresh_ttl else 14 * 24 * 3600
+
+    if access:
+        response.set_cookie(
+            getattr(settings, "JWT_AUTH_COOKIE", "cl_access"),
+            str(access),
+            max_age=access_max_age,
+            **params,
+        )
+    if refresh:
+        response.set_cookie(
+            getattr(settings, "JWT_AUTH_REFRESH_COOKIE", "cl_refresh"),
+            str(refresh),
+            max_age=refresh_max_age,
+            **params,
+        )
+    return response
+
+
+def _supprimer_cookies_jwt(response: Response, request) -> Response:
+    """Supprime proprement les cookies HttpOnly JWT lors de la déconnexion ou d'une révocation."""
+    params = _parametres_cookie_jwt(request)
+    delete_kwargs = {
+        "path": params["path"],
+        "samesite": params["samesite"],
+    }
+    if "domain" in params:
+        delete_kwargs["domain"] = params["domain"]
+    response.delete_cookie(getattr(settings, "JWT_AUTH_COOKIE", "cl_access"), **delete_kwargs)
+    response.delete_cookie(getattr(settings, "JWT_AUTH_REFRESH_COOKIE", "cl_refresh"), **delete_kwargs)
+    return response
+
+
+def _reponse_auth_avec_cookies(request, payload: dict, *, status_code: int = status.HTTP_200_OK) -> Response:
+    resp = Response(payload, status=status_code)
+    return _poser_cookies_jwt(
+        resp,
+        request,
+        payload.get("access") or payload.get("sessionToken"),
+        payload.get("refresh"),
+    )
+
+
+class ClairLivreTokenRefreshView(TokenRefreshView):
+    """Vue SimpleJWT vérifiant credential_version, supportant le cookie HttpOnly cl_refresh et renouvelant les cookies."""
+
+    serializer_class = ClairLivreTokenRefreshSerializer
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request, *args, **kwargs):
+        data = dict(request.data) if isinstance(request.data, dict) else {}
+        via_cookie = False
+        if not data.get("refresh"):
+            cookie_refresh_name = getattr(settings, "JWT_AUTH_REFRESH_COOKIE", "cl_refresh")
+            cookie_refresh = (request.COOKIES.get(cookie_refresh_name) or "").strip()
+            if cookie_refresh:
+                verifier_origine_cookie_csrf(request)
+                data["refresh"] = cookie_refresh
+                via_cookie = True
+
+        serializer = self.get_serializer(data=data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except (TokenError, InvalidToken) as exc:
+            resp_err = Response(
+                {"ok": False, "detail": str(exc.detail if hasattr(exc, "detail") else exc), "code": "token_not_valid"},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+            if via_cookie:
+                _supprimer_cookies_jwt(resp_err, request)
+            return resp_err
+
+        resultat = dict(serializer.validated_data)
+        access_nouveau = resultat.get("access")
+        refresh_nouveau = resultat.get("refresh")
+        if access_nouveau:
+            resultat.setdefault("sessionToken", access_nouveau)
+        resultat["ok"] = True
+        resp = Response(resultat, status=status.HTTP_200_OK)
+        return _poser_cookies_jwt(resp, request, access_nouveau, refresh_nouveau)
 
 
 def _generer_reponse_tokens(
@@ -362,7 +478,10 @@ class ConnexionJwtView(APIView):
             after_summary=f"Connexion API par {mode_ident}",
         )
         workspace = _charger_workspace_connexion(utilisateur)
-        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace))
+        return _reponse_auth_avec_cookies(
+            request,
+            _generer_reponse_tokens(utilisateur, workspace=workspace),
+        )
 
 
 class ConnexionRapideView(APIView):
@@ -448,7 +567,10 @@ class ConnexionRapideView(APIView):
             after_summary="Connexion rapide démo locale (DEBUG)",
         )
         workspace = _charger_workspace_connexion(utilisateur)
-        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace))
+        return _reponse_auth_avec_cookies(
+            request,
+            _generer_reponse_tokens(utilisateur, workspace=workspace),
+        )
 
 
 class ConnexionTelephoneView(APIView):
@@ -610,7 +732,11 @@ class VerifierOtpTelephoneView(APIView):
             after_summary=f"Connexion API par téléphone + OTP SMS ({masquer_telephone(defi.phone_e164)})",
         )
         workspace = _charger_workspace_connexion(utilisateur)
-        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace), status=status.HTTP_200_OK)
+        return _reponse_auth_avec_cookies(
+            request,
+            _generer_reponse_tokens(utilisateur, workspace=workspace),
+            status_code=status.HTTP_200_OK,
+        )
 
 
 class RenvoyerOtpTelephoneView(APIView):
@@ -815,9 +941,14 @@ class ProfilTelephoneVerifierOtpView(APIView):
 
 class DeconnexionJwtView(APIView):
     permission_classes = [permissions.AllowAny]
+    authentication_classes = []
 
     def post(self, request):
-        refresh_token = request.data.get("refresh") if isinstance(request.data, dict) else None
+        cookie_refresh_name = getattr(settings, "JWT_AUTH_REFRESH_COOKIE", "cl_refresh")
+        refresh_token = (
+            (request.data.get("refresh") if isinstance(request.data, dict) else None)
+            or request.COOKIES.get(cookie_refresh_name)
+        )
         if refresh_token:
             try:
                 token = RefreshToken(refresh_token)
@@ -825,7 +956,8 @@ class DeconnexionJwtView(APIView):
             except Exception:
                 pass
         logout(request)
-        return Response({"ok": True, "detail": "Session fermée."})
+        resp = Response({"ok": True, "detail": "Session fermée."})
+        return _supprimer_cookies_jwt(resp, request)
 
 
 class InscriptionEspaceView(APIView):
@@ -986,7 +1118,8 @@ class InscriptionEspaceView(APIView):
             periode=periode_initiale,
             set_active=True,
         )
-        return Response(
+        return _reponse_auth_avec_cookies(
+            request,
             {
                 **_generer_reponse_tokens(
                     utilisateur,
@@ -997,7 +1130,7 @@ class InscriptionEspaceView(APIView):
                 "quote": devis_final,
                 "payment": PaiementAbonnementSerializer(paiement).data if paiement else None,
             },
-            status=status.HTTP_201_CREATED,
+            status_code=status.HTTP_201_CREATED,
         )
 
 
@@ -1251,13 +1384,14 @@ class AccepterInvitationView(APIView):
             snap.save(update_fields=["payload", "updated_at"])
 
         _synchroniser_session_admin(request, utilisateur)
-        return Response(
+        return _reponse_auth_avec_cookies(
+            request,
             _generer_reponse_tokens(
                 utilisateur,
                 role_override=role_attribue,
                 workspace=payload_snap if payload_snap else _charger_workspace_connexion(utilisateur),
             ),
-            status=statut_http,
+            status_code=statut_http,
         )
 
 
@@ -1556,12 +1690,13 @@ class ConnexionGoogleView(APIView):
             utilisateur.save(update_fields=["auth_provider", "google_sub", "google_email", "last_login"])
             _synchroniser_session_admin(request, utilisateur)
             workspace = _charger_workspace_connexion(utilisateur)
-            return Response(
+            return _reponse_auth_avec_cookies(
+                request,
                 {
                     "status": "authenticated",
                     "mode": "existing",
                     **_generer_reponse_tokens(utilisateur, workspace=workspace),
-                }
+                },
             )
 
         if flow == "register":
@@ -1715,7 +1850,8 @@ class ConnexionGoogleView(APIView):
                 periode=periode_initiale,
                 set_active=True,
             )
-            return Response(
+            return _reponse_auth_avec_cookies(
+                request,
                 {
                     "status": "authenticated",
                     "mode": "created",
@@ -1728,7 +1864,7 @@ class ConnexionGoogleView(APIView):
                     "quote": devis_final,
                     "payment": PaiementAbonnementSerializer(paiement).data if paiement else None,
                 },
-                status=status.HTTP_201_CREATED,
+                status_code=status.HTTP_201_CREATED,
             )
 
         code_inv = (data.get("invitation_code") or "").strip()
@@ -1829,7 +1965,8 @@ class ConnexionGoogleView(APIView):
             after_summary=f"Invitation {inv.code} acceptée via Google ({email})",
         )
         _synchroniser_session_admin(request, utilisateur)
-        return Response(
+        return _reponse_auth_avec_cookies(
+            request,
             {
                 "status": "authenticated",
                 "mode": "invitation",
@@ -1839,7 +1976,7 @@ class ConnexionGoogleView(APIView):
                     workspace=payload_snap if payload_snap else _charger_workspace_connexion(utilisateur),
                 ),
             },
-            status=statut_http,
+            status_code=statut_http,
         )
 
 
@@ -1893,7 +2030,8 @@ class DefinirMotDePasseView(APIView):
                 else "Mot de passe local défini (anciennes sessions révoquées)"
             ),
         )
-        return Response(
+        return _reponse_auth_avec_cookies(
+            request,
             {
                 "ok": True,
                 "sessionToken": nouvel_access,
@@ -1903,7 +2041,7 @@ class DefinirMotDePasseView(APIView):
                 "mustChangePassword": False,
                 "passwordUpdatedAt": maintenant.isoformat(),
                 **({"workspace": payload_snap} if payload_snap else {}),
-            }
+            },
         )
 
 

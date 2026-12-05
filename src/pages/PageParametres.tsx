@@ -8,6 +8,7 @@ import {
   Check,
   CreditCard,
   Globe,
+  Lock,
   Moon,
   Palette,
   RotateCcw,
@@ -63,6 +64,7 @@ const FUSEAUX_HORAIRES_COURANTS = [
 export function PageParametres() {
   const {
     workspace,
+    isSuperuser,
     obtenirEntrepriseActive,
     obtenirConfigPlateforme,
     mettreAJourParametresEntreprise,
@@ -78,6 +80,10 @@ export function PageParametres() {
   const company = obtenirEntrepriseActive();
   const plateforme = obtenirConfigPlateforme();
   const quotaInfo = obtenirInfoQuotaStockage(workspace);
+  const lectureSeulePlateforme = !isSuperuser;
+  const classeChampPlateforme = lectureSeulePlateforme
+    ? 'bg-slate-100 dark:bg-slate-900/70 text-slate-500 dark:text-slate-400 cursor-not-allowed opacity-75'
+    : 'bg-white dark:bg-slate-950';
 
   const { langue, dict, t } = utiliserTraduction();
   const p = dict.parametresPage;
@@ -194,6 +200,7 @@ export function PageParametres() {
   }, [company.settings.id]);
 
   const televerserLogoPlateforme = async (fichier: File) => {
+    if (!isSuperuser) return;
     setTraitementLogoPlateforme(true);
     try {
       const logoDataUrl = await preparerLogoDataUrl(fichier);
@@ -229,6 +236,7 @@ export function PageParametres() {
 
   const sauvegarderPlateforme = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isSuperuser) return;
     if (!platformName.trim()) {
       afficherNotification({
         title: p.errNomPlateformeTitre,
@@ -312,9 +320,11 @@ export function PageParametres() {
             <BoutonSecondaire onClick={() => afficherAccueilPublic(true)}>
               <Globe className="w-4 h-4" /> {p.apercuAccueil}
             </BoutonSecondaire>
-            <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
-              <RotateCcw className="w-4 h-4" /> {p.reinitDemo}
-            </BoutonSecondaire>
+            {isSuperuser && (
+              <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
+                <RotateCcw className="w-4 h-4" /> {p.reinitDemo}
+              </BoutonSecondaire>
+            )}
           </div>
         }
       />
@@ -330,7 +340,25 @@ export function PageParametres() {
       />
 
       {onglet === 'plateforme' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="space-y-4">
+          {lectureSeulePlateforme && (
+            <div
+              role="status"
+              className="flex items-start gap-3 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs"
+            >
+              <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">
+                  Paramètres globaux en lecture seule
+                </div>
+                <p className="mt-0.5 text-amber-800/90 dark:text-amber-200/80 leading-relaxed">
+                  L’identité publique, le logo global de la plateforme, le pied de page et les inscriptions publiques sont réservés à l’administrateur de la plateforme. Pour personnaliser votre société, utilisez l’onglet « {p.tabEntreprise} ».
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Colonne gauche : Logo de la plateforme */}
           <Carte
             className="lg:col-span-4"
@@ -371,8 +399,10 @@ export function PageParametres() {
                 ref={inputLogoPlateformeRef}
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                disabled={lectureSeulePlateforme}
                 className="hidden"
                 onChange={(e) => {
+                  if (lectureSeulePlateforme) return;
                   const fichier = e.target.files?.[0];
                   if (fichier) void televerserLogoPlateforme(fichier);
                 }}
@@ -380,8 +410,11 @@ export function PageParametres() {
 
               <div className="flex flex-wrap items-center gap-2">
                 <BoutonPrincipal
-                  onClick={() => inputLogoPlateformeRef.current?.click()}
-                  disabled={traitementLogoPlateforme}
+                  onClick={() => {
+                    if (!lectureSeulePlateforme) inputLogoPlateformeRef.current?.click();
+                  }}
+                  disabled={traitementLogoPlateforme || lectureSeulePlateforme}
+                  className={lectureSeulePlateforme ? 'opacity-50 cursor-not-allowed' : undefined}
                 >
                   <Upload className="w-3.5 h-3.5" />
                   {traitementLogoPlateforme
@@ -391,7 +424,13 @@ export function PageParametres() {
                       : p.importerLogo}
                 </BoutonPrincipal>
                 {plateforme.logoDataUrl && (
-                  <BoutonSecondaire onClick={() => mettreAJourConfigPlateforme({ logoDataUrl: undefined })}>
+                  <BoutonSecondaire
+                    disabled={lectureSeulePlateforme}
+                    className={lectureSeulePlateforme ? 'opacity-50 cursor-not-allowed' : undefined}
+                    onClick={() => {
+                      if (!lectureSeulePlateforme) mettreAJourConfigPlateforme({ logoDataUrl: undefined });
+                    }}
+                  >
                     <Trash2 className="w-3.5 h-3.5" /> {p.supprimer}
                   </BoutonSecondaire>
                 )}
@@ -414,11 +453,16 @@ export function PageParametres() {
                       <button
                         key={c.hex}
                         type="button"
-                        onClick={() => setAccentColor(c.hex)}
-                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
-                          active
-                            ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 text-slate-900 dark:text-slate-100'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        disabled={lectureSeulePlateforme}
+                        onClick={() => {
+                          if (!lectureSeulePlateforme) setAccentColor(c.hex);
+                        }}
+                        className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-medium transition-colors ${
+                          lectureSeulePlateforme
+                            ? 'opacity-60 cursor-not-allowed bg-slate-100 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                            : active
+                              ? 'cursor-pointer border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 text-slate-900 dark:text-slate-100'
+                              : 'cursor-pointer border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                         }`}
                       >
                         <span className={`w-3.5 h-3.5 rounded-sm shrink-0 ${c.pastille} flex items-center justify-center`}>
@@ -448,10 +492,12 @@ export function PageParametres() {
                   <input
                     id="cfg-nom"
                     required
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={platformName}
                     onChange={(e) => setPlatformName(e.target.value)}
                     placeholder="ClairLivre"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
                 <div>
@@ -460,10 +506,12 @@ export function PageParametres() {
                   </label>
                   <input
                     id="cfg-slogan"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={tagline}
                     onChange={(e) => setTagline(e.target.value)}
                     placeholder={p.sloganDefaut}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
               </div>
@@ -475,9 +523,11 @@ export function PageParametres() {
                 <textarea
                   id="cfg-desc"
                   rows={2}
+                  disabled={lectureSeulePlateforme}
+                  readOnly={lectureSeulePlateforme}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  className={`w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                 />
               </div>
 
@@ -489,9 +539,11 @@ export function PageParametres() {
                   <input
                     id="cfg-email"
                     type="email"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={supportEmail}
                     onChange={(e) => setSupportEmail(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
                 <div>
@@ -500,9 +552,11 @@ export function PageParametres() {
                   </label>
                   <input
                     id="cfg-tel"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={supportPhone}
                     onChange={(e) => setSupportPhone(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
                 <div>
@@ -511,9 +565,11 @@ export function PageParametres() {
                   </label>
                   <input
                     id="cfg-ville"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={cityCountry}
                     onChange={(e) => setCityCountry(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
                 <div>
@@ -522,9 +578,10 @@ export function PageParametres() {
                   </label>
                   <select
                     id="cfg-devise"
+                    disabled={lectureSeulePlateforme}
                     value={defaultCurrency}
                     onChange={(e) => setDefaultCurrency(e.target.value as CodeDevise)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   >
                     {devisesIso.map((d) => (
                       <option key={d.code} value={d.code}>
@@ -542,9 +599,11 @@ export function PageParametres() {
                   </label>
                   <input
                     id="cfg-copy"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={copyrightText}
                     onChange={(e) => setCopyrightText(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
                 <div>
@@ -553,9 +612,11 @@ export function PageParametres() {
                   </label>
                   <input
                     id="cfg-legal"
+                    disabled={lectureSeulePlateforme}
+                    readOnly={lectureSeulePlateforme}
                     value={legalNotice}
                     onChange={(e) => setLegalNotice(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                   />
                 </div>
               </div>
@@ -566,19 +627,26 @@ export function PageParametres() {
                 </label>
                 <input
                   id="cfg-annonce"
+                  disabled={lectureSeulePlateforme}
+                  readOnly={lectureSeulePlateforme}
                   value={maintenanceNotice}
                   onChange={(e) => setMaintenanceNotice(e.target.value)}
                   placeholder={p.messageInfoPublicPlaceholder}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  className={`w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 ${classeChampPlateforme}`}
                 />
               </div>
 
-              <label className="flex items-center gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800 cursor-pointer">
+              <label
+                className={`flex items-center gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800 ${
+                  lectureSeulePlateforme ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                }`}
+              >
                 <input
                   type="checkbox"
+                  disabled={lectureSeulePlateforme}
                   checked={allowPublicSignup}
                   onChange={(e) => setAllowPublicSignup(e.target.checked)}
-                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
                 />
                 <span>
                   <strong className="text-slate-800 dark:text-slate-200">
@@ -591,13 +659,26 @@ export function PageParametres() {
               </label>
 
               <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
-                <BoutonSecondaire onClick={reinitialiserConfigPlateforme}>
+                <BoutonSecondaire
+                  disabled={lectureSeulePlateforme}
+                  className={lectureSeulePlateforme ? 'opacity-50 cursor-not-allowed' : undefined}
+                  onClick={() => {
+                    if (!lectureSeulePlateforme) reinitialiserConfigPlateforme();
+                  }}
+                >
                   <RotateCcw className="w-3.5 h-3.5" /> {p.retablirDefaut}
                 </BoutonSecondaire>
-                <BoutonPrincipal type="submit">{p.enregistrerPlateforme}</BoutonPrincipal>
+                <BoutonPrincipal
+                  type="submit"
+                  disabled={lectureSeulePlateforme}
+                  className={lectureSeulePlateforme ? 'opacity-50 cursor-not-allowed' : undefined}
+                >
+                  {p.enregistrerPlateforme}
+                </BoutonPrincipal>
               </div>
             </form>
           </Carte>
+          </div>
         </div>
       )}
 
@@ -997,9 +1078,11 @@ export function PageParametres() {
                 <BoutonSecondaire onClick={() => definirRoute('utilisateurs')}>
                   <ShieldCheck className="w-3.5 h-3.5" /> {p.exporterRestaurerJson}
                 </BoutonSecondaire>
-                <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
-                  <RotateCcw className="w-3.5 h-3.5" /> {p.reinitDemo}
-                </BoutonSecondaire>
+                {isSuperuser && (
+                  <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
+                    <RotateCcw className="w-3.5 h-3.5" /> {p.reinitDemo}
+                  </BoutonSecondaire>
+                )}
               </div>
             </div>
           </Carte>

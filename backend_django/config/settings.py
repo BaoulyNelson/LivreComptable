@@ -1,8 +1,10 @@
 """Configuration centrale Django 5 / DRF / MySQL pour ClairLivre."""
 from datetime import timedelta
+import importlib.util
 import os
 from pathlib import Path
 from corsheaders.defaults import default_headers
+from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
@@ -25,8 +27,41 @@ def _env_list(name: str, default: list[str]) -> list[str]:
 
 
 DEBUG = _env_bool("DJANGO_DEBUG", default=False)
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()
-ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1"]))
+
+_WEAK_SECRET_MARKERS = (
+    "change-me",
+    "changeme",
+    "replace-me",
+    "your-secret",
+    "django-insecure-",
+    "secret-key",
+    "dev-secret",
+)
+_raw_secret_key = (os.environ.get("DJANGO_SECRET_KEY") or "").strip()
+if not DEBUG:
+    _lower_secret = _raw_secret_key.lower()
+    if (
+        not _raw_secret_key
+        or len(_raw_secret_key) < 32
+        or any(marker in _lower_secret for marker in _WEAK_SECRET_MARKERS)
+    ):
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY est obligatoire en production (DJANGO_DEBUG=False), "
+            "doit contenir au moins 32 caractères aléatoires et ne pas être une valeur d'exemple."
+        )
+    SECRET_KEY = _raw_secret_key
+else:
+    SECRET_KEY = _raw_secret_key or get_random_secret_key()
+
+ALLOWED_HOSTS = _env_list(
+    "ALLOWED_HOSTS",
+    _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1"] if DEBUG else []),
+)
+if not DEBUG and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
+    raise ImproperlyConfigured(
+        "ALLOWED_HOSTS (ou DJANGO_ALLOWED_HOSTS) doit lister explicitement vos domaines en production "
+        "et ne pas contenir '*'."
+    )
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -51,8 +86,11 @@ INSTALLED_APPS = [
     "apps.paie_projets.apps.PaieProjetsConfig",
 ]
 
+_HAS_WHITENOISE = importlib.util.find_spec("whitenoise") is not None
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    *(["whitenoise.middleware.WhiteNoiseMiddleware"] if _HAS_WHITENOISE else []),
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -131,11 +169,20 @@ TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"] if (BASE_DIR / "static").is_dir() else []
 STATIC_ROOT = BASE_DIR / "staticfiles"
-MEDIA_URL = "media/"
+MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+if _HAS_WHITENOISE and not DEBUG:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+        },
+    }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -172,28 +219,62 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
 }
 
+# Documentation OpenAPI / Swagger désactivée par défaut hors DEBUG
+ENABLE_API_DOCS = _env_bool("ENABLE_API_DOCS", default=DEBUG)
+
 # CORS restreint explicitement aux origines autorisées (jamais '*' avec credentials)
+_DEV_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "capacitor://localhost",
+    "tauri://localhost",
+]
 CORS_ALLOWED_ORIGINS = _env_list(
     "CORS_ALLOWED_ORIGINS",
-    [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "capacitor://localhost",
-        "tauri://localhost",
-    ],
+    _DEV_CORS_ORIGINS if DEBUG else [],
 )
+if "*" in CORS_ALLOWED_ORIGINS:
+    raise ImproperlyConfigured(
+        "CORS_ALLOWED_ORIGINS ne peut pas contenir '*' lorsque CORS_ALLOW_CREDENTIALS est activé."
+    )
 CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [
     *default_headers,
     "x-company-id",
     "x-idempotency-key",
+    "x-requested-with",
 ]
 CSRF_TRUSTED_ORIGINS = _env_list(
     "CSRF_TRUSTED_ORIGINS",
-    ["http://localhost:3000", "http://127.0.0.1:3000"],
+    ["http://localhost:3000", "http://127.0.0.1:3000"] if DEBUG else [],
 )
-SESSION_COOKIE_HTTPONLY = True
+
+# Sécurité HTTPS / cookies / proxy (activée par défaut en production, surchargeable par variables d'environnement)
+USE_HTTPS = _env_bool("DJANGO_USE_HTTPS", default=not DEBUG)
+USE_X_FORWARDED_HOST = _env_bool("USE_X_FORWARDED_HOST", default=True)
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", default=USE_HTTPS)
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", default=USE_HTTPS)
+SESSION_COOKIE_SAMESITE = (os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax").strip()
+CSRF_COOKIE_SECURE = _env_bool("CSRF_COOKIE_SECURE", default=USE_HTTPS)
+CSRF_COOKIE_SAMESITE = (os.environ.get("CSRF_COOKIE_SAMESITE") or "Lax").strip()
+CSRF_COOKIE_HTTPONLY = _env_bool("CSRF_COOKIE_HTTPONLY", default=False)
+SECURE_HSTS_SECONDS = int(
+    os.environ.get("SECURE_HSTS_SECONDS", "31536000" if USE_HTTPS else "0") or "0"
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", default=USE_HTTPS)
+SECURE_HSTS_PRELOAD = _env_bool("SECURE_HSTS_PRELOAD", default=False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = (os.environ.get("SECURE_REFERRER_POLICY") or "same-origin").strip()
+X_FRAME_OPTIONS = (os.environ.get("X_FRAME_OPTIONS") or "DENY").strip()
+
+# Cookies HttpOnly JWT pour persister la session web après rechargement (F5) sans localStorage
+JWT_AUTH_COOKIE = (os.environ.get("JWT_AUTH_COOKIE") or "cl_access").strip()
+JWT_AUTH_REFRESH_COOKIE = (os.environ.get("JWT_AUTH_REFRESH_COOKIE") or "cl_refresh").strip()
+JWT_COOKIE_SECURE = _env_bool("JWT_COOKIE_SECURE", default=SESSION_COOKIE_SECURE)
+JWT_COOKIE_SAMESITE = (os.environ.get("JWT_COOKIE_SAMESITE") or "Lax").strip()
+JWT_COOKIE_DOMAIN = (os.environ.get("JWT_COOKIE_DOMAIN") or "").strip() or None
 
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID") or os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
 GOOGLE_OAUTH_CLIENT_ID = GOOGLE_CLIENT_ID
@@ -238,6 +319,8 @@ EMAIL_BACKEND = os.environ.get(
     else ("django.core.mail.backends.console.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend"),
 )
 PASSWORD_RESET_TTL_SECONDS = int(os.environ.get("PASSWORD_RESET_TTL_SECONDS", "900") or "900")
+CONTACT_NOTIFICATION_EMAIL = os.environ.get("CONTACT_NOTIFICATION_EMAIL", "").strip()
+CONTACT_RATE_LIMIT_IP_15M = int(os.environ.get("CONTACT_RATE_LIMIT_IP_15M", "10") or "10")
 
 # Forfaits, abonnements & passerelle de paiement (aucun tarif fictif en dur)
 CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_MONTHLY_PRICE_CENTS", "0") or "0"))

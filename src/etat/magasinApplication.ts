@@ -5,12 +5,11 @@
 // ============================================================================
 
 import { create } from 'zustand';
-import { creerEntrepriseDepuisModele } from '../donnees/modelesSectoriels';
 import { ajouterJournalAuditScelle, identifiantSuivantMoteur } from '../moteur/moteurComptable';
 import { clientApi, definirContexteApi } from '../services/clientApi';
 import {
   CONFIG_PLATEFORME_DEFAUT,
-  creerEspaceInitial,
+  creerEspaceVide,
   migrerInstantaneEspace,
   serviceDonnees,
   type InstantaneEspace,
@@ -44,15 +43,6 @@ import {
 import type { ContexteActionsMagasin, EtatMagasinApplication } from './typesMagasin';
 
 export type { EtatMagasinApplication, MessageNotification, TypeModaleRapide } from './typesMagasin';
-
-const IDS_UTILISATEURS_DEMO = new Set([
-  'usr_1',
-  'usr_2',
-  'usr_3',
-  'usr_4',
-  'usr_5',
-  'usr_owner_comp_kreyol_btp',
-]);
 
 function obtenirEmailUtilisateurDansEspace(ws: InstantaneEspace, userId: string): string {
   for (const comp of Object.values(ws.companies || {})) {
@@ -150,12 +140,9 @@ function finaliserLangueApresAuthentification(
   return { workspace: ws, doitSauvegarder: false };
 }
 
-const espaceInitialMemoire = creerEspaceInitial();
+const espaceInitialMemoire = creerEspaceVide();
 synchroniserClasseModeSombre(espaceInitialMemoire.darkMode);
 synchroniserContexteRegional(espaceInitialMemoire, undefined, false);
-const entrepriseInitiale = espaceInitialMemoire.companies[espaceInitialMemoire.activeCompanyId];
-const utilisateurInitial =
-  entrepriseInitiale?.users.find((u) => u.isActive) || entrepriseInitiale?.users[0];
 const navInitialeUrl = typeof window !== 'undefined' ? analyserNavigationUrl() : null;
 
 export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, get) => {
@@ -165,6 +152,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
   ) => {
     const precedent = get().workspace;
     const active = precedent.companies[precedent.activeCompanyId];
+    if (!active) return;
     const entrepriseMaj = modificateur(active);
     const espaceSuivant: InstantaneEspace = {
       ...precedent,
@@ -205,9 +193,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     logoutModalOpen: false,
     newCompanyModalOpen: false,
     pendingPhoneChallenge: null,
-    currentUserId: utilisateurInitial?.id || 'usr_1',
-    currentUserRole: utilisateurInitial?.role || 'Propriétaire',
-    currentUserName: utilisateurInitial?.name || 'Nadège Jean-Louis',
+    currentUserId: '',
+    currentUserRole: 'Employé',
+    currentUserName: '',
     isSuperuser: false,
     isStaff: false,
     attachedCompaniesCount: 0,
@@ -233,7 +221,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
                 companyIdFromUrl: null,
               };
         const res = await serviceDonnees.chargerDepuisApi(nav.companyIdFromUrl);
-        const wsBrut = res.workspace || get().workspace;
+        const wsBrut =
+          res.authenticated && res.workspace
+            ? res.workspace
+            : creerEspaceVide(res.platform);
         const wsAvecPlans: InstantaneEspace = {
           ...wsBrut,
           plans: obtenirCataloguePlans(wsBrut.plans),
@@ -280,7 +271,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           compActive?.users.find((u) => u.isActive) ||
           compActive?.users[0];
 
-        const roleFinal: TypeRole = res.currentUserRole || userActif?.role || get().currentUserRole;
+        const roleFinal: TypeRole = authentifie
+          ? res.currentUserRole || userActif?.role || 'Employé'
+          : 'Employé';
         let routeFinale = nav.route || get().activeRoute;
         let subTabFinal = nav.subTab;
 
@@ -303,7 +296,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           }
         }
 
-        const uidFinal = res.currentUserId || userActif?.id || get().currentUserId;
+        const uidFinal = authentifie ? res.currentUserId || userActif?.id || '' : '';
         const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } = authentifie
           ? finaliserLangueApresAuthentification(
               wsAvecPlateforme,
@@ -311,7 +304,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
               estSuperuserSansDossier
             )
           : (() => {
-              synchroniserContexteRegional(wsAvecPlateforme, uidFinal, false);
+              synchroniserContexteRegional(wsAvecPlateforme, undefined, false);
               return { workspace: wsAvecPlateforme, doitSauvegarder: false };
             })();
         set({
@@ -319,7 +312,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           isAuthenticated: authentifie,
           apiReady: true,
           currentUserId: uidFinal,
-          currentUserName: res.currentUserName || userActif?.name || get().currentUserName,
+          currentUserName: authentifie ? res.currentUserName || userActif?.name || '' : '',
           currentUserRole: roleFinal,
           isSuperuser,
           isStaff,
@@ -598,7 +591,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
-        const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
+        const ws =
+          res.workspace ||
+          (await serviceDonnees.chargerDepuisApi()).workspace ||
+          creerEspaceVide(get().workspace.platform);
         const isSuperuser = Boolean(res.isSuperuser);
         const isStaff = Boolean(res.isStaff);
         const attachedCompaniesCount =
@@ -716,7 +712,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             retryAfterSeconds: res.retryAfterSeconds,
           };
         }
-        const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
+        const ws =
+          res.workspace ||
+          (await serviceDonnees.chargerDepuisApi()).workspace ||
+          creerEspaceVide(get().workspace.platform);
         const isSuperuser = Boolean(res.isSuperuser);
         const isStaff = Boolean(res.isStaff);
         const attachedCompaniesCount =
@@ -901,7 +900,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             error: res.error || obtenirDictionnaire().notifications.impossibleCreerEspace,
           };
         }
-        const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
+        const ws =
+          res.workspace ||
+          (await serviceDonnees.chargerDepuisApi()).workspace ||
+          creerEspaceVide(get().workspace.platform);
         const statutSub = res.subscription?.status || ws.companies[ws.activeCompanyId]?.subscription?.status;
         const attentePaiement = Boolean(res.payment) || statutSub === 'en_attente_paiement';
         const routeCible = attentePaiement ? 'abonnement' : 'tableau-de-bord';
@@ -965,7 +967,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             error: res.error || obtenirDictionnaire().notifications.impossibleValiderInvitation,
           };
         }
-        const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
+        const ws =
+          res.workspace ||
+          (await serviceDonnees.chargerDepuisApi()).workspace ||
+          creerEspaceVide(get().workspace.platform);
         const comp = ws.companies[ws.activeCompanyId];
         const uid = res.currentUserId || get().currentUserId;
         const attachedCount =
@@ -1047,7 +1052,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             googleEmail: res.googleEmail,
           };
         }
-        const ws = res.workspace || (await serviceDonnees.chargerDepuisApi()).workspace || get().workspace;
+        const ws =
+          res.workspace ||
+          (await serviceDonnees.chargerDepuisApi()).workspace ||
+          creerEspaceVide(get().workspace.platform);
         const isSuperuser = Boolean(res.isSuperuser);
         const isStaff = Boolean(res.isStaff);
         const attachedCompaniesCount =
@@ -1731,7 +1739,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       if (typeof window !== 'undefined') {
         window.location.hash = '#/';
       }
+      const plateformeActuelle = get().workspace.platform;
+      const plansActuels = get().workspace.plans || [];
       set({
+        workspace: {
+          ...creerEspaceVide(plateformeActuelle),
+          plans: plansActuels,
+        },
+        currentUserId: '',
+        currentUserName: '',
+        currentUserRole: 'Employé',
+        undoSnapshot: null,
         isAuthenticated: false,
         viewingPublicLanding: false,
         logoutModalOpen: false,
@@ -1790,11 +1808,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       const uid = etat.currentUserId;
       const emailActuel = obtenirEmailUtilisateurDansEspace(ws, uid);
       const membreCible = trouverMembreDansEntreprise(cibleComp, uid, emailActuel);
-      const estDemoSandbox =
-        IDS_UTILISATEURS_DEMO.has(uid) &&
-        (entrepriseId === 'comp_caraibe' || entrepriseId === 'comp_kreyol_btp');
 
-      if (etat.isAuthenticated && !membreCible && !estDemoSandbox) {
+      if (etat.isAuthenticated && !membreCible) {
         etat.afficherNotification({
           title: obtenirDictionnaire().notifications.accesIsole,
           description: obtenirDictionnaire().notifications.pasMembreEntreprise,
@@ -1975,6 +1990,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     mettreAJourConfigPlateforme: (partiel) => {
+      if (!get().isSuperuser) {
+        get().afficherNotification({
+          title: 'Accès réservé',
+          description:
+            'Ces réglages globaux sont réservés au super-administrateur de la plateforme.',
+          variant: 'erreur',
+        });
+        return;
+      }
       const ws = get().workspace;
       const actuelle = { ...CONFIG_PLATEFORME_DEFAUT, ...(ws.platform || {}) };
       const maj: ConfigPlateforme = { ...actuelle, ...partiel };
@@ -2012,6 +2036,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     reinitialiserConfigPlateforme: () => {
+      if (!get().isSuperuser) {
+        get().afficherNotification({
+          title: 'Accès réservé',
+          description:
+            'Ces réglages globaux sont réservés au super-administrateur de la plateforme.',
+          variant: 'erreur',
+        });
+        return;
+      }
       const ws = get().workspace;
       const maj = { ...CONFIG_PLATEFORME_DEFAUT };
       const suivant: InstantaneEspace = {
@@ -2034,10 +2067,27 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     reinitialiserDonneesDemo: async () => {
+      if (!get().isSuperuser) {
+        get().afficherNotification({
+          title: 'Accès réservé',
+          description:
+            'La réinitialisation serveur est réservée au super-administrateur de la plateforme.',
+          variant: 'erreur',
+        });
+        return;
+      }
       const precedent = get().workspace;
       try {
         const res = await serviceDonnees.reinitialiserViaApi();
-        const frais = res.workspace || creerEspaceInitial();
+        if (!res.workspace) {
+          get().afficherNotification({
+            title: obtenirDictionnaire().notifications.erreurReseauApi,
+            description: obtenirDictionnaire().notifications.impossibleReinitServeur,
+            variant: 'erreur',
+          });
+          return;
+        }
+        const frais = res.workspace;
         synchroniserClasseModeSombre(frais.darkMode);
         const compFrais = frais.companies[frais.activeCompanyId];
         const userFrais = compFrais?.users.find((u) => u.isActive) || compFrais?.users[0];

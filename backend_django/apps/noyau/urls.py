@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CentreCoutViewSet,
     DeclarationTaxeViewSet,
+    DemandeContactView,
     EntrepotViewSet,
     EntrepriseActiveView,
     EntrepriseViewSet,
@@ -42,6 +43,7 @@ router.register("regles-automatisation", RegleAutomatisationViewSet, basename="r
 
 urlpatterns = [
     path("geo-defaults/", GeoDefaultsView.as_view(), name="noyau-geo-defaults"),
+    path("contact/demandes/", DemandeContactView.as_view(), name="noyau-contact-demandes"),
     path("plateforme/", PlateformeConfigView.as_view(), name="plateforme-config"),
     path("plateforme-admin/apercu/", PlateformeAdminApercuView.as_view(), name="plateforme-admin-apercu"),
     path(

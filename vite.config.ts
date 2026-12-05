@@ -5,6 +5,16 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const djangoTarget = (process.env.DJANGO_API_TARGET || '').trim().replace(/\/$/, '');
+  const proxy = djangoTarget
+    ? {
+        '/api/v1': { target: djangoTarget, changeOrigin: false, xfwd: true },
+        '/admin': { target: djangoTarget, changeOrigin: false, xfwd: true },
+        '/static': { target: djangoTarget, changeOrigin: false, xfwd: true },
+        '/media': { target: djangoTarget, changeOrigin: false, xfwd: true },
+      }
+    : undefined;
+
   return {
     plugins: [
       react(),
@@ -37,6 +47,7 @@ export default defineConfig(() => {
       host: '0.0.0.0',
       port: 3000,
       allowedHosts: true as const,
+      proxy,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

@@ -32,8 +32,13 @@ const BASE_API = (
   ''
 ).replace(/\/$/, '');
 
+export function obtenirUrlAdminDjango(): string {
+  return BASE_API ? `${BASE_API}/admin/` : '/admin/';
+}
+
 let jetonSessionMemoire: string | null = null;
 let entrepriseActiveMemoire: string | null = null;
+let promesseRafraichissementEnCours: Promise<boolean> | null = null;
 
 export function definirContexteApi(options: {
   token?: string | null;
@@ -49,6 +54,8 @@ export function definirContexteApi(options: {
 
 export interface ReponseEspaceApi {
   authenticated: boolean;
+  hasRefreshCookie?: boolean;
+  sessionRevoked?: boolean;
   sessionToken?: string;
   currentUserId?: string;
   currentUserName?: string;
@@ -134,7 +141,65 @@ export interface ReponseMonAbonnementApi {
   error?: string;
 }
 
-async function appelApi<T>(chemin: string, init: RequestInit = {}): Promise<{
+const CHEMINS_SANS_AUTO_REFRESH = [
+  '/api/v1/auth/connexion/',
+  '/api/v1/auth/connexion-rapide/',
+  '/api/v1/auth/inscription/',
+  '/api/v1/auth/jeton/rafraichir/',
+  '/api/v1/auth/deconnexion/',
+  '/api/v1/auth/google/',
+  '/api/v1/auth/telephone/',
+  '/api/v1/auth/mot-de-passe/oublie/',
+  '/api/v1/auth/mot-de-passe/reinitialiser/',
+  '/api/v1/contact/demandes/',
+];
+
+async function rafraichirJetonSession(): Promise<boolean> {
+  if (promesseRafraichissementEnCours) {
+    return promesseRafraichissementEnCours;
+  }
+  promesseRafraichissementEnCours = (async () => {
+    try {
+      const reponse = await fetch(`${BASE_API}/api/v1/auth/jeton/rafraichir/`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({}),
+        credentials: 'include',
+      });
+      if (!reponse.ok) {
+        jetonSessionMemoire = null;
+        return false;
+      }
+      const texte = await reponse.text();
+      if (texte) {
+        try {
+          const data = JSON.parse(texte) as { access?: string; sessionToken?: string };
+          const nouveauJeton = (data.sessionToken || data.access || '').trim();
+          if (nouveauJeton) {
+            jetonSessionMemoire = nouveauJeton;
+          }
+        } catch {
+          // Cookies HttpOnly mis à jour côté serveur même sans JSON exploitable
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      promesseRafraichissementEnCours = null;
+    }
+  })();
+  return promesseRafraichissementEnCours;
+}
+
+async function appelApi<T>(
+  chemin: string,
+  init: RequestInit = {},
+  tentativeApresRefresh = false
+): Promise<{
   status: number;
   ok: boolean;
   data: T;
@@ -142,6 +207,9 @@ async function appelApi<T>(chemin: string, init: RequestInit = {}): Promise<{
   const entetes = new Headers(init.headers);
   if (!entetes.has('Content-Type') && init.body) {
     entetes.set('Content-Type', 'application/json');
+  }
+  if (!entetes.has('X-Requested-With')) {
+    entetes.set('X-Requested-With', 'XMLHttpRequest');
   }
   if (jetonSessionMemoire) {
     entetes.set('Authorization', `Bearer ${jetonSessionMemoire}`);
@@ -155,6 +223,17 @@ async function appelApi<T>(chemin: string, init: RequestInit = {}): Promise<{
     headers: entetes,
     credentials: 'include',
   });
+
+  if (
+    reponse.status === 401 &&
+    !tentativeApresRefresh &&
+    !CHEMINS_SANS_AUTO_REFRESH.some((prefixe) => chemin.startsWith(prefixe))
+  ) {
+    const rafraichi = await rafraichirJetonSession();
+    if (rafraichi) {
+      return appelApi<T>(chemin, init, true);
+    }
+  }
 
   const texte = await reponse.text();
   let data = {} as T;
@@ -219,10 +298,29 @@ export const clientApi = {
   async chargerEspaceEtSession(companyId?: string | null): Promise<ReponseEspaceApi> {
     const cid = (companyId || '').trim();
     const qs = cid ? `?entreprise=${encodeURIComponent(cid)}` : '';
-    const res = await appelApi<ReponseEspaceApi>(`/api/v1/noyau/espace/${qs}`, {
+    const entetes = cid ? { 'X-Company-Id': cid } : undefined;
+    let res = await appelApi<ReponseEspaceApi>(`/api/v1/noyau/espace/${qs}`, {
       method: 'GET',
-      headers: cid ? { 'X-Company-Id': cid } : undefined,
+      headers: entetes,
     });
+    if (!res.data.authenticated && res.data.hasRefreshCookie && !res.data.sessionRevoked) {
+      const rafraichi = await rafraichirJetonSession();
+      if (rafraichi) {
+        res = await appelApi<ReponseEspaceApi>(
+          `/api/v1/noyau/espace/${qs}`,
+          {
+            method: 'GET',
+            headers: entetes,
+          },
+          true
+        );
+      }
+    }
+    if (res.data.sessionToken) {
+      jetonSessionMemoire = res.data.sessionToken;
+    } else if (!res.data.authenticated) {
+      jetonSessionMemoire = null;
+    }
     if (res.data.workspace?.activeCompanyId) {
       entrepriseActiveMemoire = res.data.workspace.activeCompanyId;
     }
@@ -1460,6 +1558,61 @@ export const clientApi = {
       dateReference: res.data.dateReference,
       diagnostics: res.data.diagnostics,
       generatedAt: res.data.generatedAt,
+    };
+  },
+
+  async soumettreDemandePresentation(parametres: {
+    name: string;
+    email: string;
+    sector: string;
+    message?: string;
+    language?: CodeLangue;
+  }): Promise<{
+    ok: boolean;
+    id?: string | number;
+    createdAt?: string;
+    emailNotified?: boolean;
+    message?: string;
+    error?: string;
+    retryAfterSeconds?: number;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      id?: string | number;
+      createdAt?: string;
+      emailNotified?: boolean;
+      message?: string;
+      error?: string;
+      detail?: string;
+      retryAfterSeconds?: number;
+    }>('/api/v1/contact/demandes/', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: parametres.name,
+        email: parametres.email,
+        sector: parametres.sector,
+        message: parametres.message || '',
+        language: parametres.language || 'fr',
+      }),
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        retryAfterSeconds: res.data.retryAfterSeconds,
+        error: extraireMessageErreurApi(
+          res.data,
+          "Impossible d'enregistrer votre demande pour le moment. Veuillez réessayer."
+        ),
+      };
+    }
+
+    return {
+      ok: true,
+      id: res.data.id,
+      createdAt: res.data.createdAt,
+      emailNotified: Boolean(res.data.emailNotified),
+      message: res.data.message,
     };
   },
 

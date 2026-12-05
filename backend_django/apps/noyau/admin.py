@@ -4,6 +4,7 @@ from .models import (
     AbonnementEntreprise,
     CentreCout,
     DeclarationTaxe,
+    DemandeContact,
     Entrepot,
     Entreprise,
     EspaceSnapshot,
@@ -31,6 +32,14 @@ class PlateformeConfigAdmin(admin.ModelAdmin):
 class EspaceSnapshotAdmin(admin.ModelAdmin):
     list_display = ("id", "schema_version", "updated_at")
     readonly_fields = ("id", "updated_at")
+
+
+@admin.register(DemandeContact)
+class DemandeContactAdmin(admin.ModelAdmin):
+    list_display = ("name", "email", "sector", "language", "status", "email_notified", "created_at")
+    list_filter = ("status", "sector", "language", "email_notified")
+    search_fields = ("name", "email", "message")
+    readonly_fields = ("created_at", "source_ip", "email_notified")
 
 
 @admin.register(PlanAbonnement)

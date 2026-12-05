@@ -52,6 +52,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { utiliserMagasinApplication } from '../../etat/magasinApplication';
+import { obtenirUrlAdminDjango } from '../../services/clientApi';
 import { obtenirAlertePreExpiration } from '../../services/serviceAbonnement';
 import {
   obtenirInfoQuotaStockage,
@@ -175,34 +176,17 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
   )
     .trim()
     .toLowerCase();
-  const estCompteDemoSandbox = new Set([
-    'usr_1',
-    'usr_2',
-    'usr_3',
-    'usr_4',
-    'usr_5',
-    'usr_owner_comp_kreyol_btp',
-  ]).has(currentUserId);
   const plateforme = obtenirConfigPlateforme();
   const listeEntreprises = estSuperuserSansDossier
     ? []
-    : Object.values(workspace.companies).filter((c) => {
-        if (
-          c.users.some(
-            (u) =>
-              u.isActive &&
-              (u.id === currentUserId ||
-                (emailActifNorm !== '' && u.email.trim().toLowerCase() === emailActifNorm))
-          )
-        ) {
-          return true;
-        }
-        return (
-          !isSuperuser &&
-          estCompteDemoSandbox &&
-          (c.settings.id === 'comp_caraibe' || c.settings.id === 'comp_kreyol_btp')
-        );
-      });
+    : Object.values(workspace.companies).filter((c) =>
+        (c.users || []).some(
+          (u) =>
+            u.isActive &&
+            (u.id === currentUserId ||
+              (emailActifNorm !== '' && u.email.trim().toLowerCase() === emailActifNorm))
+        )
+      );
 
   const classeCouleurMarque =
     plateforme.accentColor === '#2563EB'
@@ -451,7 +435,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                   {!sidebarCollapsed && <span className="truncate">{dict.cadre.creerMonEntreprise}</span>}
                 </button>
                 <a
-                  href="/admin/"
+                  href={obtenirUrlAdminDjango()}
                   target="_blank"
                   rel="noopener noreferrer"
                   title={sidebarCollapsed ? dict.cadre.djangoAdmin : undefined}
@@ -611,6 +595,18 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span className="truncate">{t('cadre.consolePlateformeNom', undefined, { nom: plateforme.platformName })}</span>
               </div>
+              <button
+                type="button"
+                onClick={() => definirModaleNouvelleEntrepriseOuverte(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{dict.cadre.creerMonEntreprise}</span>
+                <span className="sm:hidden">{dict.cadre.monEntrepriseCourt}</span>
+              </button>
+            </div>
+          ) : !entreprise ? (
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => definirModaleNouvelleEntrepriseOuverte(true)}
@@ -1046,7 +1042,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                           <span>{dict.cadre.consolePlateforme}</span>
                         </button>
                         <a
-                          href="/admin/"
+                          href={obtenirUrlAdminDjango()}
                           target="_blank"
                           rel="noopener noreferrer"
                           onClick={() => setMenuProfilOuvert(false)}
@@ -1354,7 +1350,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
                     <span>{dict.cadre.monProfilPhoto}</span>
                   </button>
                   <a
-                    href="/admin/"
+                    href={obtenirUrlAdminDjango()}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300"
