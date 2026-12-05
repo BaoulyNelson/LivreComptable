@@ -36,7 +36,6 @@ import type {
   ParametresEntreprise,
 } from '../types/comptabilite';
 import { estimerTailleDataUrlKo, preparerLogoDataUrl } from '../utilitaires/imageProfil';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 
 const FUSEAUX_HORAIRES_COURANTS = [
   'UTC',
@@ -61,19 +60,9 @@ const FUSEAUX_HORAIRES_COURANTS = [
   'Asia/Tokyo',
 ];
 
-function resoudreOngletParametres(val: string | null | undefined): 'plateforme' | 'entreprise' | 'systeme' {
-  if (val === 'entreprise' || val === 'systeme' || val === 'plateforme') return val;
-  return 'plateforme';
-}
-
 export function PageParametres() {
   const {
     workspace,
-    activeSubTab,
-    definirSousOnglet,
-    currentUserRole,
-    isSuperuser,
-    permissions,
     obtenirEntrepriseActive,
     obtenirConfigPlateforme,
     mettreAJourParametresEntreprise,
@@ -89,11 +78,6 @@ export function PageParametres() {
   const company = obtenirEntrepriseActive();
   const plateforme = obtenirConfigPlateforme();
   const quotaInfo = obtenirInfoQuotaStockage(workspace);
-  const perms = obtenirPermissionsDepuisEtat({
-    currentUserRole,
-    isSuperuser,
-    permissions,
-  });
 
   const { langue, dict, t } = utiliserTraduction();
   const p = dict.parametresPage;
@@ -109,17 +93,7 @@ export function PageParametres() {
   const packsPays = listerPacksPays();
   const devisesIso = listerDevises();
 
-  const [onglet, setOnglet] = useState<'plateforme' | 'entreprise' | 'systeme'>(() =>
-    resoudreOngletParametres(activeSubTab)
-  );
-  const [erreurPlateforme, setErreurPlateforme] = useState<string | null>(null);
-  const [erreurEntreprise, setErreurEntreprise] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (activeSubTab === 'plateforme' || activeSubTab === 'entreprise' || activeSubTab === 'systeme') {
-      setOnglet(activeSubTab);
-    }
-  }, [activeSubTab]);
+  const [onglet, setOnglet] = useState<'plateforme' | 'entreprise' | 'systeme'>('plateforme');
 
   // --- État configuration plateforme ---
   const inputLogoPlateformeRef = useRef<HTMLInputElement | null>(null);
@@ -255,13 +229,7 @@ export function PageParametres() {
 
   const sauvegarderPlateforme = (e: React.FormEvent) => {
     e.preventDefault();
-    setErreurPlateforme(null);
-    if (!perms.peutGererParametres) {
-      setErreurPlateforme('Votre rôle ne permet pas de modifier la configuration de la plateforme.');
-      return;
-    }
     if (!platformName.trim()) {
-      setErreurPlateforme(p.errNomPlateformeDesc);
       afficherNotification({
         title: p.errNomPlateformeTitre,
         description: p.errNomPlateformeDesc,
@@ -269,17 +237,12 @@ export function PageParametres() {
       });
       return;
     }
-    const emailNet = supportEmail.trim();
-    if (emailNet && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
-      setErreurPlateforme('Adresse courriel de support invalide.');
-      return;
-    }
     mettreAJourConfigPlateforme({
       platformName: platformName.trim(),
       tagline: tagline.trim() || p.sloganDefaut,
       description: description.trim(),
       accentColor,
-      supportEmail: emailNet || 'contact@clairlivre.com',
+      supportEmail: supportEmail.trim() || 'contact@clairlivre.com',
       supportPhone: supportPhone.trim(),
       cityCountry: cityCountry.trim(),
       defaultCurrency,
@@ -307,25 +270,6 @@ export function PageParametres() {
 
   const sauvegarderEntreprise = (e: React.FormEvent) => {
     e.preventDefault();
-    setErreurEntreprise(null);
-    if (!perms.peutGererParametres) {
-      setErreurEntreprise('Votre rôle ne permet pas de modifier les paramètres de l’entreprise.');
-      return;
-    }
-    if (!name.trim()) {
-      setErreurEntreprise('La raison sociale de l’entreprise est obligatoire.');
-      return;
-    }
-    const emailNet = email.trim();
-    if (emailNet && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
-      setErreurEntreprise('Adresse courriel de l’entreprise invalide.');
-      return;
-    }
-    const seuilNum = parseFloat(threshold);
-    if (threshold.trim() !== '' && (!Number.isFinite(seuilNum) || seuilNum < 0)) {
-      setErreurEntreprise('Le seuil d’approbation des achats ne peut pas être négatif.');
-      return;
-    }
     const facteur = Math.pow(10, obtenirDecimalesDevise(primaryCurrency));
     mettreAJourParametresEntreprise({
       name: name.trim(),
@@ -336,7 +280,7 @@ export function PageParametres() {
       city: city.trim(),
       address: address.trim(),
       phone: phone.trim(),
-      email: emailNet,
+      email: email.trim(),
       nif: nif.trim(),
       taxIdLabel: taxIdLabel.trim() || p.defautIdFiscal,
       indirectTaxLabel: indirectTaxLabel.trim() || p.defautTaxe,
@@ -352,7 +296,7 @@ export function PageParametres() {
       invoicePrefix: invoicePrefix.trim() || 'FAC',
       quotePrefix: quotePrefix.trim() || 'DEV',
       billPrefix: billPrefix.trim() || 'ACH',
-      expenseApprovalThresholdCents: Math.round((Number.isFinite(seuilNum) ? seuilNum : 0) * facteur),
+      expenseApprovalThresholdCents: Math.round((parseFloat(threshold) || 0) * facteur),
       defaultInvoiceTerms: terms,
       defaultLegalMentions: legalMentions,
     });
@@ -368,22 +312,16 @@ export function PageParametres() {
             <BoutonSecondaire onClick={() => afficherAccueilPublic(true)}>
               <Globe className="w-4 h-4" /> {p.apercuAccueil}
             </BoutonSecondaire>
-            {perms.peutReinitialiserEspace && (
-              <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
-                <RotateCcw className="w-4 h-4" /> {p.reinitDemo}
-              </BoutonSecondaire>
-            )}
+            <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
+              <RotateCcw className="w-4 h-4" /> {p.reinitDemo}
+            </BoutonSecondaire>
           </div>
         }
       />
 
       <OngletsSegmentes
         activeTab={onglet}
-        onChange={(id) => {
-          const next = resoudreOngletParametres(id);
-          setOnglet(next);
-          definirSousOnglet(next);
-        }}
+        onChange={(id) => setOnglet(id as 'plateforme' | 'entreprise' | 'systeme')}
         tabs={[
           { id: 'plateforme', label: p.tabPlateforme },
           { id: 'entreprise', label: p.tabEntreprise },
@@ -501,15 +439,7 @@ export function PageParametres() {
             title={p.identitePubliqueTitre}
             subtitle={p.identitePubliqueSousTitre}
           >
-            <form noValidate onSubmit={sauvegarderPlateforme} className="space-y-4 text-xs">
-              {erreurPlateforme && (
-                <p
-                  role="alert"
-                  className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300"
-                >
-                  {erreurPlateforme}
-                </p>
-              )}
+            <form onSubmit={sauvegarderPlateforme} className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="cfg-nom" className="block font-semibold mb-1">
@@ -765,15 +695,7 @@ export function PageParametres() {
             title={p.identiteLegaleTitre}
             subtitle={t(p.dossierActifLabel, { nom: company.settings.name })}
           >
-            <form noValidate onSubmit={sauvegarderEntreprise} className="space-y-4 text-xs">
-              {erreurEntreprise && (
-                <p
-                  role="alert"
-                  className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300"
-                >
-                  {erreurEntreprise}
-                </p>
-              )}
+            <form onSubmit={sauvegarderEntreprise} className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold mb-1">{p.raisonSocialeLabel}</label>
@@ -1075,11 +997,9 @@ export function PageParametres() {
                 <BoutonSecondaire onClick={() => definirRoute('utilisateurs')}>
                   <ShieldCheck className="w-3.5 h-3.5" /> {p.exporterRestaurerJson}
                 </BoutonSecondaire>
-                {perms.peutReinitialiserEspace && (
-                  <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
-                    <RotateCcw className="w-3.5 h-3.5" /> {p.reinitDemo}
-                  </BoutonSecondaire>
-                )}
+                <BoutonSecondaire onClick={reinitialiserDonneesDemo}>
+                  <RotateCcw className="w-3.5 h-3.5" /> {p.reinitDemo}
+                </BoutonSecondaire>
               </div>
             </div>
           </Carte>

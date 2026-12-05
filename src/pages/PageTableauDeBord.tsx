@@ -44,7 +44,6 @@ import {
   calculerSyntheseTaxes,
 } from '../moteur/moteurComptable';
 import { obtenirPackPays } from '../configuration/packsPays';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import {
   convertirCentimesVersBase,
   dateDuJourDansFuseau,
@@ -64,11 +63,7 @@ export function PageTableauDeBord() {
     definirModaleRapide,
     definirAssistantOuvert,
     definirCompteDetailId,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { langue, dict, t } = utiliserTraduction();
   const td = dict.tableauDeBord;
   const intlLocale = langue === 'en' ? 'en-US' : langue === 'es' ? 'es-ES' : 'fr-FR';
@@ -268,18 +263,14 @@ export function PageTableauDeBord() {
               <Sparkles className="w-4 h-4 text-emerald-600" />
               {td.assistantBtn}
             </BoutonSecondaire>
-            {perms.peutEcrireAchats && (
-              <BoutonSecondaire onClick={() => definirModaleRapide('expense')}>
-                <Receipt className="w-4 h-4" />
-                {td.saisirDepense}
-              </BoutonSecondaire>
-            )}
-            {perms.peutEcrireVentes && (
-              <BoutonPrincipal onClick={() => definirModaleRapide('invoice')}>
-                <Plus className="w-4 h-4" />
-                {td.nouvelleFacture}
-              </BoutonPrincipal>
-            )}
+            <BoutonSecondaire onClick={() => definirModaleRapide('expense')}>
+              <Receipt className="w-4 h-4" />
+              {td.saisirDepense}
+            </BoutonSecondaire>
+            <BoutonPrincipal onClick={() => definirModaleRapide('invoice')}>
+              <Plus className="w-4 h-4" />
+              {td.nouvelleFacture}
+            </BoutonPrincipal>
           </>
         }
       />

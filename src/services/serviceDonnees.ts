@@ -234,7 +234,6 @@ export function migrerInstantaneEspace(brut: InstantaneEspace): {
       workflowRules: comp.workflowRules || [],
       expenseClaims: comp.expenseClaims || [],
       savedReports: comp.savedReports || [],
-      reportSchedules: comp.reportSchedules || [],
       invitations: comp.invitations || [],
       crmOpportunities: comp.crmOpportunities || [],
       crmContracts: comp.crmContracts || [],

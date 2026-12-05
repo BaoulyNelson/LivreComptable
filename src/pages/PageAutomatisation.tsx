@@ -43,7 +43,6 @@ import type {
 import { obtenirDecimalesDevise } from '../configuration/devises';
 import { utiliserTraduction } from '../traductions';
 import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, formaterMontantCompact, versCentimes } from '../utilitaires/monnaie';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 
 export function PageAutomatisation() {
   const {
@@ -62,14 +61,10 @@ export function PageAutomatisation() {
     enregistrerChampPersonnalise,
     enregistrerSuccursale,
     enregistrerCentreCout,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
 
   const { dict, t } = utiliserTraduction();
   const aut = dict.automatisationPage;
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
 
   const company = obtenirEntrepriseActive();
   const baseCurrency = company.settings.primaryCurrency || 'USD';
@@ -239,16 +234,14 @@ export function PageAutomatisation() {
         title={aut.titre}
         subtitle={aut.sousTitre}
         actions={
-          perms.peutGererAutomatisation ? (
-            <>
-              <BoutonSecondaire onClick={() => definirModaleRapide('batch_entry')}>
-                <Layers className="w-4 h-4" /> {aut.saisieLots}
-              </BoutonSecondaire>
-              <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
-                <Plus className="w-4 h-4" /> {aut.modeleRecurrentBtn}
-              </BoutonPrincipal>
-            </>
-          ) : undefined
+          <>
+            <BoutonSecondaire onClick={() => definirModaleRapide('batch_entry')}>
+              <Layers className="w-4 h-4" /> {aut.saisieLots}
+            </BoutonSecondaire>
+            <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
+              <Plus className="w-4 h-4" /> {aut.modeleRecurrentBtn}
+            </BoutonPrincipal>
+          </>
         }
       />
 
@@ -327,12 +320,10 @@ export function PageAutomatisation() {
                           .join(' · ')}
                       </div>
                     </div>
-                    {(al.trigger !== 'echeance_recurrente' || perms.peutGererAutomatisation) && (
-                      <BoutonSecondaire onClick={() => handleTriggerJump(al.trigger)}>
-                        {al.trigger === 'echeance_recurrente' ? aut.executerMaintenant : aut.traiter}
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </BoutonSecondaire>
-                    )}
+                    <BoutonSecondaire onClick={() => handleTriggerJump(al.trigger)}>
+                      {al.trigger === 'echeance_recurrente' ? aut.executerMaintenant : aut.traiter}
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </BoutonSecondaire>
                   </div>
                 ))}
               </div>
@@ -340,8 +331,7 @@ export function PageAutomatisation() {
           </Carte>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {perms.peutGererAutomatisation && (
-              <Carte className="lg:col-span-4" title={aut.nouvelleRegleTitre}>
+            <Carte className="lg:col-span-4" title={aut.nouvelleRegleTitre}>
               <form onSubmit={handleAddWorkflow} className="space-y-3 text-xs">
                 <div>
                   <label className="block font-semibold mb-1">{aut.nomRegleLabel}</label>
@@ -389,9 +379,8 @@ export function PageAutomatisation() {
                 </BoutonPrincipal>
               </form>
             </Carte>
-            )}
 
-            <div className={perms.peutGererAutomatisation ? 'lg:col-span-8' : 'lg:col-span-12'}>
+            <div className="lg:col-span-8">
               <TableauDonnees
                 data={company.workflowRules || []}
                 columns={[
@@ -423,14 +412,11 @@ export function PageAutomatisation() {
                     key: 'act',
                     header: aut.colControle,
                     align: 'right',
-                    render: (r) =>
-                      perms.peutGererAutomatisation ? (
-                        <BoutonSecondaire onClick={() => basculerRegleAutomatisation(r.id)}>
-                          {r.isActive ? aut.suspendre : aut.activer}
-                        </BoutonSecondaire>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">—</span>
-                      ),
+                    render: (r) => (
+                      <BoutonSecondaire onClick={() => basculerRegleAutomatisation(r.id)}>
+                        {r.isActive ? aut.suspendre : aut.activer}
+                      </BoutonSecondaire>
+                    ),
                   },
                 ]}
               />
@@ -446,16 +432,14 @@ export function PageAutomatisation() {
             <div className="text-xs text-slate-500">
               {aut.recurrenceIntro}
             </div>
-            {perms.peutGererAutomatisation && (
-              <div className="flex items-center gap-2">
-                <BoutonSecondaire onClick={() => executerTousModelesRecurrentsEchus(todayIso)}>
-                  <Sparkles className="w-3.5 h-3.5" /> {t('automatisationPage.executerEcheancesDues', { count: dueRecurring.length })}
-                </BoutonSecondaire>
-                <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
-                  <Plus className="w-3.5 h-3.5" /> {aut.nouveauModele}
-                </BoutonPrincipal>
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              <BoutonSecondaire onClick={() => executerTousModelesRecurrentsEchus(todayIso)}>
+                <Sparkles className="w-3.5 h-3.5" /> {t('automatisationPage.executerEcheancesDues', { count: dueRecurring.length })}
+              </BoutonSecondaire>
+              <BoutonPrincipal onClick={() => definirModaleRapide('recurring_tpl')}>
+                <Plus className="w-3.5 h-3.5" /> {aut.nouveauModele}
+              </BoutonPrincipal>
+            </div>
           </div>
 
           <TableauDonnees
@@ -522,19 +506,16 @@ export function PageAutomatisation() {
                 key: 'act',
                 header: aut.colActions,
                 align: 'right',
-                render: (r) =>
-                  perms.peutGererAutomatisation ? (
-                    <div className="flex items-center justify-end gap-1.5">
-                      <BoutonPrincipal onClick={() => executerModeleRecurrentMaintenant(r.id, todayIso)}>
-                        <Play className="w-3 h-3" /> {aut.genererBtn}
-                      </BoutonPrincipal>
-                      <BoutonSecondaire onClick={() => basculerStatutModeleRecurrent(r.id)}>
-                        <Pause className="w-3 h-3" /> {r.status === 'actif' ? aut.pauseBtn : aut.activer}
-                      </BoutonSecondaire>
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-slate-400">—</span>
-                  ),
+                render: (r) => (
+                  <div className="flex items-center justify-end gap-1.5">
+                    <BoutonPrincipal onClick={() => executerModeleRecurrentMaintenant(r.id, todayIso)}>
+                      <Play className="w-3 h-3" /> {aut.genererBtn}
+                    </BoutonPrincipal>
+                    <BoutonSecondaire onClick={() => basculerStatutModeleRecurrent(r.id)}>
+                      <Pause className="w-3 h-3" /> {r.status === 'actif' ? aut.pauseBtn : aut.activer}
+                    </BoutonSecondaire>
+                  </div>
+                ),
               },
             ]}
           />
@@ -544,8 +525,7 @@ export function PageAutomatisation() {
       {/* ONGLET 3 : ÉTALEMENT PCA / CCA */}
       {tab === 'etalement' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {perms.peutGererAutomatisation && (
-            <Carte className="lg:col-span-4" title={aut.nouvelEcheancierTitre}>
+          <Carte className="lg:col-span-4" title={aut.nouvelEcheancierTitre}>
             <form onSubmit={handleAddDeferred} className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold mb-1">{aut.typeEtalementLabel}</label>
@@ -607,10 +587,9 @@ export function PageAutomatisation() {
                 <CalendarClock className="w-3.5 h-3.5" /> {aut.creerEcheancierBtn}
               </BoutonPrincipal>
             </form>
-            </Carte>
-          )}
+          </Carte>
 
-          <div className={perms.peutGererAutomatisation ? 'lg:col-span-8 space-y-3' : 'lg:col-span-12 space-y-3'}>
+          <div className="lg:col-span-8 space-y-3">
             {deferredList.length === 0 ? (
               <Carte>
                 <div className="py-10 text-center text-xs text-slate-500">
@@ -666,14 +645,12 @@ export function PageAutomatisation() {
                                     <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                                       {aut.comptabilisee}
                                     </span>
-                                  ) : perms.peutGererAutomatisation ? (
+                                  ) : (
                                     <BoutonPrincipal
                                       onClick={() => comptabiliserTrancheEtalement(sched.id, inst.index)}
                                     >
                                       {aut.comptabiliserBtn}
                                     </BoutonPrincipal>
-                                  ) : (
-                                    <span className="text-[11px] text-slate-400">—</span>
                                   )}
                                 </td>
                               </tr>
@@ -693,8 +670,7 @@ export function PageAutomatisation() {
       {/* ONGLET 4 : CHAMPS PERSONNALISÉS */}
       {tab === 'champs' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {perms.peutGererAutomatisation && (
-            <Carte className="lg:col-span-4" title={aut.ajouterChampTitre}>
+          <Carte className="lg:col-span-4" title={aut.ajouterChampTitre}>
             <form onSubmit={handleAddCustomField} className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold mb-1">{aut.libelleChampLabel}</label>
@@ -749,10 +725,9 @@ export function PageAutomatisation() {
                 <Tag className="w-3.5 h-3.5" /> {aut.creerChampBtn}
               </BoutonPrincipal>
             </form>
-            </Carte>
-          )}
+          </Carte>
 
-          <div className={perms.peutGererAutomatisation ? 'lg:col-span-8' : 'lg:col-span-12'}>
+          <div className="lg:col-span-8">
             <TableauDonnees
               data={company.customFieldDefs || []}
               columns={[
@@ -787,27 +762,25 @@ export function PageAutomatisation() {
       {tab === 'structure' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Carte title={aut.succursalesTitre} subtitle={aut.succursalesSousTitre}>
-            {perms.peutGererAutomatisation && (
-              <form onSubmit={handleAddLocation} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
-                <input
-                  required
-                  value={locCode}
-                  onChange={(e) => setLocCode(e.target.value)}
-                  placeholder={aut.codeSuccPlaceholder}
-                  className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                <input
-                  required
-                  value={locName}
-                  onChange={(e) => setLocName(e.target.value)}
-                  placeholder={aut.nomSuccPlaceholder}
-                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                <BoutonPrincipal type="submit">
-                  <Building2 className="w-3.5 h-3.5" /> {aut.ajouterBtn}
-                </BoutonPrincipal>
-              </form>
-            )}
+            <form onSubmit={handleAddLocation} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
+              <input
+                required
+                value={locCode}
+                onChange={(e) => setLocCode(e.target.value)}
+                placeholder={aut.codeSuccPlaceholder}
+                className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                required
+                value={locName}
+                onChange={(e) => setLocName(e.target.value)}
+                placeholder={aut.nomSuccPlaceholder}
+                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <BoutonPrincipal type="submit">
+                <Building2 className="w-3.5 h-3.5" /> {aut.ajouterBtn}
+              </BoutonPrincipal>
+            </form>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {(company.locations || []).map((l) => (
                 <div key={l.id} className="py-2 flex items-center justify-between">
@@ -823,34 +796,32 @@ export function PageAutomatisation() {
           </Carte>
 
           <Carte title={aut.classesTitre} subtitle={aut.classesSousTitre}>
-            {perms.peutGererAutomatisation && (
-              <form onSubmit={handleAddCostCenter} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
-                <input
-                  required
-                  value={ccCode}
-                  onChange={(e) => setCcCode(e.target.value)}
-                  placeholder={aut.codeCcPlaceholder}
-                  className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                <input
-                  required
-                  value={ccName}
-                  onChange={(e) => setCcName(e.target.value)}
-                  placeholder={aut.nomCcPlaceholder}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                <select
-                  value={ccType}
-                  onChange={(e) => setCcType(e.target.value as CentreCout['type'])}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="departement">{aut.ccTypes.departement}</option>
-                  <option value="boutique">{aut.ccTypes.boutique}</option>
-                  <option value="projet">{aut.ccTypes.projet}</option>
-                </select>
-                <BoutonPrincipal type="submit">{aut.ajouterBtn}</BoutonPrincipal>
-              </form>
-            )}
+            <form onSubmit={handleAddCostCenter} className="grid grid-cols-1 sm:grid-cols-4 gap-2 mb-4 text-xs">
+              <input
+                required
+                value={ccCode}
+                onChange={(e) => setCcCode(e.target.value)}
+                placeholder={aut.codeCcPlaceholder}
+                className="px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                required
+                value={ccName}
+                onChange={(e) => setCcName(e.target.value)}
+                placeholder={aut.nomCcPlaceholder}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <select
+                value={ccType}
+                onChange={(e) => setCcType(e.target.value as CentreCout['type'])}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="departement">{aut.ccTypes.departement}</option>
+                <option value="boutique">{aut.ccTypes.boutique}</option>
+                <option value="projet">{aut.ccTypes.projet}</option>
+              </select>
+              <BoutonPrincipal type="submit">{aut.ajouterBtn}</BoutonPrincipal>
+            </form>
             <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {company.costCenters.map((c) => (
                 <div key={c.id} className="py-2 flex items-center justify-between">

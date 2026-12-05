@@ -21,7 +21,6 @@ import { calculerBalanceAgee, identifiantSuivantMoteur } from '../moteur/moteurC
 import { utiliserTraduction } from '../traductions';
 import type { BonCommandeAchat, DocumentAchat } from '../types/comptabilite';
 import { exporterVersCsv, exporterVersExcel } from '../utilitaires/exportations';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import { convertirCentimesVersBase, dateDuJourDansFuseau, depuisCentimes, formaterDateFr, formaterMontant, formaterMontantCompact } from '../utilitaires/monnaie';
 
 export function PageDepenses() {
@@ -35,11 +34,7 @@ export function PageDepenses() {
     encaisserRemboursementFournisseur,
     receptionnerBonCommande,
     convertirBonCommandeEnFacture,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { dict, t } = utiliserTraduction();
   const dp = dict.depenses;
 
@@ -128,19 +123,17 @@ export function PageDepenses() {
         title={dp.titre}
         subtitle={dp.sousTitre}
         actions={
-          perms.peutEcrireAchats ? (
-            <>
-              <BoutonSecondaire onClick={() => definirModaleRapide('purchase_order')}>
-                <Plus className="w-4 h-4" /> {dp.bonCommande}
-              </BoutonSecondaire>
-              <BoutonSecondaire onClick={() => definirModaleRapide('bill')}>
-                <Plus className="w-4 h-4" /> {dp.factureFournisseur}
-              </BoutonSecondaire>
-              <BoutonPrincipal onClick={() => definirModaleRapide('expense')}>
-                <Plus className="w-4 h-4" /> {dp.saisirDepense}
-              </BoutonPrincipal>
-            </>
-          ) : undefined
+          <>
+            <BoutonSecondaire onClick={() => definirModaleRapide('purchase_order')}>
+              <Plus className="w-4 h-4" /> {dp.bonCommande}
+            </BoutonSecondaire>
+            <BoutonSecondaire onClick={() => definirModaleRapide('bill')}>
+              <Plus className="w-4 h-4" /> {dp.factureFournisseur}
+            </BoutonSecondaire>
+            <BoutonPrincipal onClick={() => definirModaleRapide('expense')}>
+              <Plus className="w-4 h-4" /> {dp.saisirDepense}
+            </BoutonPrincipal>
+          </>
         }
       />
 
@@ -257,16 +250,12 @@ export function PageDepenses() {
       {tab === 'factures' && (
         <TableauDonnees
           data={bills}
-          selectable={perms.peutEcrireAchats}
-          bulkActions={
-            perms.peutEcrireAchats
-              ? (ids, clear) => (
-                  <BoutonPrincipal onClick={() => handleBatchPayBills(ids, clear)}>
-                    <CreditCard className="w-3.5 h-3.5" /> {dp.payerLot}
-                  </BoutonPrincipal>
-                )
-              : undefined
-          }
+          selectable
+          bulkActions={(ids, clear) => (
+            <BoutonPrincipal onClick={() => handleBatchPayBills(ids, clear)}>
+              <CreditCard className="w-3.5 h-3.5" /> {dp.payerLot}
+            </BoutonPrincipal>
+          )}
           searchPlaceholder={dp.searchFactures}
           searchFilter={(r, q) => r.number.toLowerCase().includes(q) || getVendorName(r.vendorId).toLowerCase().includes(q)}
           columns={[
@@ -282,15 +271,13 @@ export function PageDepenses() {
               render: (b) => {
                 const open = Math.max(0, b.totalCents - b.withholdingCents - b.paidCents);
                 if (b.status === 'à_approuver') {
-                  return perms.peutApprouverAchats ? (
+                  return (
                     <BoutonSecondaire onClick={() => approuverDocumentAchat(b.id)}>
                       <Check className="w-3.5 h-3.5" /> {dp.approuver}
                     </BoutonSecondaire>
-                  ) : (
-                    <span className="text-xs text-amber-600 font-medium">{dp.attenteValidation}</span>
                   );
                 }
-                if (open > 0 && b.status !== 'annulée' && perms.peutEcrireAchats) {
+                if (open > 0 && b.status !== 'annulée') {
                   if (b.type === 'avoir_fournisseur') {
                     return (
                       <BoutonSecondaire onClick={() => setRefundingCredit(b)}>
@@ -302,9 +289,6 @@ export function PageDepenses() {
                     <BoutonPrincipal onClick={() => setPayingBill(b)}>{dp.payer}</BoutonPrincipal>
                   );
                 }
-                if (open > 0 && b.status !== 'annulée') {
-                  return <span className="text-xs text-slate-400">—</span>;
-                }
                 return <span className="text-xs text-slate-400">{dp.soldee}</span>;
               },
             },
@@ -315,13 +299,11 @@ export function PageDepenses() {
       {/* ONGLET 2B : BONS DE COMMANDE & RÉCEPTIONS (CYCLE 3-WAY MATCH) */}
       {tab === 'commandes' && (
         <div className="space-y-4">
-          {perms.peutEcrireAchats && (
-            <div className="flex justify-end">
-              <BoutonPrincipal onClick={() => definirModaleRapide('purchase_order')}>
-                <Plus className="w-4 h-4" /> {dp.nouveauBc}
-              </BoutonPrincipal>
-            </div>
-          )}
+          <div className="flex justify-end">
+            <BoutonPrincipal onClick={() => definirModaleRapide('purchase_order')}>
+              <Plus className="w-4 h-4" /> {dp.nouveauBc}
+            </BoutonPrincipal>
+          </div>
           <TableauDonnees
             data={company.purchaseOrders || []}
             searchPlaceholder={dp.searchBc}
@@ -336,32 +318,29 @@ export function PageDepenses() {
                 key: 'act',
                 header: dp.colCycle3Way,
                 align: 'right',
-                render: (po) =>
-                  perms.peutEcrireAchats ? (
-                    <div className="flex items-center justify-end gap-1.5">
-                      {(po.status === 'envoyé' || po.status === 'brouillon' || po.status === 'partiellement_reçu') && (
-                        <BoutonSecondaire
-                          onClick={() => {
-                            const initMap: Record<string, string> = {};
-                            po.lines.forEach((l) => {
-                              initMap[l.id] = String(Math.max(0, l.qtyOrdered - l.qtyReceived));
-                            });
-                            setReceivedQtyMap(initMap);
-                            setReceivingPo(po);
-                          }}
-                        >
-                          <PackageCheck className="w-3.5 h-3.5" /> {dp.receptionner}
-                        </BoutonSecondaire>
-                      )}
-                      {po.status !== 'facturé' && po.status !== 'annulé' && (
-                        <BoutonPrincipal onClick={() => convertirBonCommandeEnFacture(po.id, todayIso)}>
-                          {dp.convertirFacture}
-                        </BoutonPrincipal>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="text-xs text-slate-400">—</span>
-                  ),
+                render: (po) => (
+                  <div className="flex items-center justify-end gap-1.5">
+                    {(po.status === 'envoyé' || po.status === 'brouillon' || po.status === 'partiellement_reçu') && (
+                      <BoutonSecondaire
+                        onClick={() => {
+                          const initMap: Record<string, string> = {};
+                          po.lines.forEach((l) => {
+                            initMap[l.id] = String(Math.max(0, l.qtyOrdered - l.qtyReceived));
+                          });
+                          setReceivedQtyMap(initMap);
+                          setReceivingPo(po);
+                        }}
+                      >
+                        <PackageCheck className="w-3.5 h-3.5" /> {dp.receptionner}
+                      </BoutonSecondaire>
+                    )}
+                    {po.status !== 'facturé' && po.status !== 'annulé' && (
+                      <BoutonPrincipal onClick={() => convertirBonCommandeEnFacture(po.id, todayIso)}>
+                        {dp.convertirFacture}
+                      </BoutonPrincipal>
+                    )}
+                  </div>
+                ),
               },
             ]}
           />
@@ -398,13 +377,11 @@ export function PageDepenses() {
       {/* ONGLET 3 : FOURNISSEURS */}
       {tab === 'fournisseurs' && (
         <div className="space-y-3">
-          {perms.peutEcrireAchats && (
-            <div className="flex justify-end">
-              <BoutonSecondaire onClick={() => definirModaleRapide('vendor')}>
-                <Plus className="w-4 h-4" /> {dp.nouveauFournisseur}
-              </BoutonSecondaire>
-            </div>
-          )}
+          <div className="flex justify-end">
+            <BoutonSecondaire onClick={() => definirModaleRapide('vendor')}>
+              <Plus className="w-4 h-4" /> {dp.nouveauFournisseur}
+            </BoutonSecondaire>
+          </div>
           <TableauDonnees
             data={company.vendors}
             searchPlaceholder={dp.searchFournisseurs}

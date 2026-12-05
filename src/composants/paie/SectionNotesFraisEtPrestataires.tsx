@@ -17,7 +17,6 @@ import {
   versCentimes,
 } from '../../utilitaires/monnaie';
 import { utiliserTraduction } from '../../traductions';
-import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -39,11 +38,7 @@ export function OngletNotesFrais() {
     approuverNoteFrais,
     rembourserNoteFrais,
     refuserNoteFrais,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const entreprise = obtenirEntrepriseActive();
   const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
   const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
@@ -97,11 +92,9 @@ export function OngletNotesFrais() {
         <div className="text-xs text-slate-500">
           {nDict.circuitDescription}
         </div>
-        {perms.peutSoumettreNotesFraisOuTemps && (
-          <BoutonPrincipal onClick={() => setNouveauOuvert(true)}>
-            <Plus className="w-3.5 h-3.5" /> {nDict.nouvelleBtn}
-          </BoutonPrincipal>
-        )}
+        <BoutonPrincipal onClick={() => setNouveauOuvert(true)}>
+          <Plus className="w-3.5 h-3.5" /> {nDict.nouvelleBtn}
+        </BoutonPrincipal>
       </div>
 
       <TableauDonnees
@@ -143,7 +136,7 @@ export function OngletNotesFrais() {
             align: 'right',
             render: (c) => (
               <div className="flex items-center justify-end gap-1.5">
-                {c.status === 'soumise' && perms.peutEcrirePaie && (
+                {c.status === 'soumise' && (
                   <>
                     <BoutonPrincipal onClick={() => approuverNoteFrais(c.id)}>
                       <Check className="w-3 h-3" /> {nDict.approuver}
@@ -153,20 +146,18 @@ export function OngletNotesFrais() {
                     </BoutonSecondaire>
                   </>
                 )}
-                {c.status === 'approuvée' && perms.peutEcrirePaie && (
+                {c.status === 'approuvée' && (
                   <BoutonPrincipal onClick={() => setCibleRemboursement(c)}>
                     <Receipt className="w-3 h-3" /> {nDict.rembourser}
                   </BoutonPrincipal>
                 )}
-                {(c.status === 'remboursée' || c.status === 'refusée') ? (
+                {(c.status === 'remboursée' || c.status === 'refusée') && (
                   <span className="text-[11px] text-slate-400">
                     {c.status === 'remboursée' && c.reimbursedAt
                       ? t('notesFraisEtPrestataires.notes.payeeLe', '', { date: formaterDateFr(c.reimbursedAt) })
                       : nDict.cloturee}
                   </span>
-                ) : !perms.peutEcrirePaie ? (
-                  <span className="text-[11px] text-slate-400">—</span>
-                ) : null}
+                )}
               </div>
             ),
           },

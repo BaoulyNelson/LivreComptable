@@ -63,7 +63,6 @@ import { listerPacksPays, obtenirPackPays, type CodePackPays } from '../../confi
 import { LANGUES_SUPPORTEES, utiliserTraduction } from '../../traductions';
 import type { CodeDevise, CodeLangue, ParametresEntreprise, RouteApplication } from '../../types/comptabilite';
 import { telechargerBlob } from '../../utilitaires/exportations';
-import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
 import { detecterPaysParDefautNavigateur } from '../../utilitaires/telephone';
 import {
@@ -147,14 +146,12 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     currentUserName,
     currentUserRole,
     isSuperuser,
-    permissions,
     attachedCompaniesCount,
     pendingInvitations,
     repondreInvitation,
     newCompanyModalOpen,
     definirModaleNouvelleEntrepriseOuverte,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
 
   const estSuperuserSansDossier = isSuperuser && attachedCompaniesCount === 0;
   const entreprise = workspace.companies[workspace.activeCompanyId];
@@ -237,29 +234,6 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
   const [creationEntrepriseEnCours, setCreationEntrepriseEnCours] = useState(false);
   const [banniereSauvegardeMasquee, setBanniereSauvegardeMasquee] = useState(false);
   const [actionInvitationEnCours, setActionInvitationEnCours] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (
-      !menuMobileOuvert &&
-      !menuEntrepriseOuvert &&
-      !menuNouveauOuvert &&
-      !notifOuvertes &&
-      !menuProfilOuvert
-    ) {
-      return;
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenuMobileOuvert(false);
-        setMenuEntrepriseOuvert(false);
-        setMenuNouveauOuvert(false);
-        setNotifOuvertes(false);
-        setMenuProfilOuvert(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuMobileOuvert, menuEntrepriseOuvert, menuNouveauOuvert, notifOuvertes, menuProfilOuvert]);
 
   const infoQuota = obtenirInfoQuotaStockage(workspace);
   const sauvegardeHebdoDue = sauvegardeHebdomadaireRequise(workspace);
@@ -380,7 +354,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-clip">
+    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Barre latérale gauche (Desktop) */}
       <aside
         className={`no-print hidden md:flex flex-col shrink-0 sticky top-0 h-screen overflow-hidden border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition-all duration-150 ${
@@ -426,20 +400,11 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* Bouton rapide + Nouveau dans la barre latérale */}
-        {!estSuperuserSansDossier &&
-          (perms.peutEcrireVentes || perms.peutEcrireAchats || perms.peutEcrireComptabilite) && (
+        {!estSuperuserSansDossier && (
           <div className="p-3 shrink-0">
             <button
               type="button"
-              onClick={() =>
-                definirModaleRapide(
-                  perms.peutEcrireVentes
-                    ? 'invoice'
-                    : perms.peutEcrireAchats
-                      ? 'expense'
-                      : 'journal'
-                )
-              }
+              onClick={() => definirModaleRapide('invoice')}
               className={`w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors cursor-pointer ${
                 sidebarCollapsed ? 'px-0' : ''
               }`}
@@ -740,73 +705,63 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               </div>
 
               {/* Menu rapide "+ Nouveau" */}
-              {(() => {
-                const elementsCreation: [
-                  Parameters<typeof definirModaleRapide>[0],
-                  string,
-                  React.ComponentType<{ className?: string }>,
-                  boolean,
-                ][] = [
-                  ['invoice', dict.creationRapide.facture, FileText, perms.peutEcrireVentes],
-                  ['prefacture', dict.creationRapide.prefacture, FileText, perms.peutEcrireVentes],
-                  ['quote', dict.creationRapide.devis, BookOpen, perms.peutEcrireVentes],
-                  ['customer_order', dict.creationRapide.commandeClient, ShoppingCart, perms.peutEcrireVentes],
-                  ['sales_receipt', dict.creationRapide.recuVente, Receipt, perms.peutEcrireVentes],
-                  ['payment_in', dict.creationRapide.encaissement, Coins, perms.peutEcrireVentes],
-                  ['customer_refund', dict.creationRapide.remboursementClient, RotateCcw, perms.peutEcrireVentes],
-                  ['expense', dict.creationRapide.depense, Receipt, perms.peutEcrireAchats],
-                  ['bill', dict.creationRapide.factureFournisseur, FileText, perms.peutEcrireAchats],
-                  ['purchase_order', dict.creationRapide.bonCommande, ShoppingCart, perms.peutEcrireAchats],
-                  ['batch_entry', dict.creationRapide.saisieLot, Layers, perms.peutEcrireVentes || perms.peutEcrireAchats],
-                  ['recurring_tpl', dict.creationRapide.modeleRecurrent, Repeat, perms.peutGererAutomatisation || perms.peutEcrireComptabilite],
-                  ['customer', dict.creationRapide.client, Users, perms.peutEcrireVentes],
-                  ['vendor', dict.creationRapide.fournisseur, Building2, perms.peutEcrireAchats],
-                  ['product', dict.creationRapide.produit, Grid2x2, perms.peutEcrireVentes || perms.peutEcrireAchats || perms.peutEcrireComptabilite],
-                  ['journal', dict.creationRapide.ecriture, Calculator, perms.peutEcrireComptabilite],
-                  ['transfer', dict.creationRapide.virement, ArrowLeftRight, perms.peutEcrireBanque],
-                  ['bank_deposit', dict.creationRapide.depotBancaire, Landmark, perms.peutEcrireBanque],
-                  ['internal_task', dict.creationRapide.tacheInterne, CheckSquare, perms.peutSoumettreNotesFraisOuTemps],
-                ];
-                const visibles = elementsCreation.filter(([, , , autorise]) => autorise);
-                if (visibles.length === 0) return null;
-                return (
-                  <div className="relative hidden sm:block">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuNouveauOuvert((o) => !o);
-                        setMenuEntrepriseOuvert(false);
-                        setNotifOuvertes(false);
-                        setMenuProfilOuvert(false);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{dict.barreSuperieure.boutonNouveau.replace(/^\+\s*/, '')}</span>
-                      <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-                    </button>
+              <div className="relative hidden sm:block">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuNouveauOuvert((o) => !o);
+                    setMenuEntrepriseOuvert(false);
+                    setNotifOuvertes(false);
+                    setMenuProfilOuvert(false);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{dict.barreSuperieure.boutonNouveau.replace(/^\+\s*/, '')}</span>
+                  <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+                </button>
 
-                    {menuNouveauOuvert && (
-                      <div className="absolute left-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40 grid grid-cols-1 gap-0.5">
-                        {visibles.map(([cle, libelle, Icone]) => (
-                          <button
-                            key={cle}
-                            type="button"
-                            onClick={() => {
-                              setMenuNouveauOuvert(false);
-                              definirModaleRapide(cle);
-                            }}
-                            className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
-                          >
-                            <Icone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>{libelle}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                {menuNouveauOuvert && (
+                  <div className="absolute left-0 mt-1.5 w-72 max-h-[75vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-40 grid grid-cols-1 gap-0.5">
+                    {(
+                      [
+                        ['invoice', dict.creationRapide.facture, FileText],
+                        ['prefacture', dict.creationRapide.prefacture, FileText],
+                        ['quote', dict.creationRapide.devis, BookOpen],
+                        ['customer_order', dict.creationRapide.commandeClient, ShoppingCart],
+                        ['sales_receipt', dict.creationRapide.recuVente, Receipt],
+                        ['payment_in', dict.creationRapide.encaissement, Coins],
+                        ['customer_refund', dict.creationRapide.remboursementClient, RotateCcw],
+                        ['expense', dict.creationRapide.depense, Receipt],
+                        ['bill', dict.creationRapide.factureFournisseur, FileText],
+                        ['purchase_order', dict.creationRapide.bonCommande, ShoppingCart],
+                        ['batch_entry', dict.creationRapide.saisieLot, Layers],
+                        ['recurring_tpl', dict.creationRapide.modeleRecurrent, Repeat],
+                        ['customer', dict.creationRapide.client, Users],
+                        ['vendor', dict.creationRapide.fournisseur, Building2],
+                        ['product', dict.creationRapide.produit, Grid2x2],
+                        ['journal', dict.creationRapide.ecriture, Calculator],
+                        ['transfer', dict.creationRapide.virement, ArrowLeftRight],
+                        ['bank_deposit', dict.creationRapide.depotBancaire, Landmark],
+                        ['internal_task', dict.creationRapide.tacheInterne, CheckSquare],
+                      ] as const
+                    ).map(([cle, libelle, Icone]) => (
+                      <button
+                        key={cle}
+                        type="button"
+                        onClick={() => {
+                          setMenuNouveauOuvert(false);
+                          definirModaleRapide(cle);
+                        }}
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left cursor-pointer"
+                      >
+                        <Icone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>{libelle}</span>
+                      </button>
+                    ))}
                   </div>
-                );
-              })()}
+                )}
+              </div>
             </div>
           )}
 
@@ -1230,7 +1185,7 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
           )}
 
         {/* Corps principal */}
-        <main className="flex-1 min-w-0 overflow-x-clip p-4 sm:p-6 pb-24 md:pb-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-24 md:pb-8 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
       </div>
@@ -1332,28 +1287,24 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
               </button>
             </div>
 
-            {!estSuperuserSansDossier && (perms.peutEcrireAchats || perms.peutEcrireVentes) && (
+            {!estSuperuserSansDossier && (
               <div className="grid grid-cols-2 gap-2">
-                {perms.peutEcrireAchats && (
-                  <BoutonPrincipal
-                    onClick={() => {
-                      setMenuMobileOuvert(false);
-                      definirModaleRapide('expense');
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileDepense}
-                  </BoutonPrincipal>
-                )}
-                {perms.peutEcrireVentes && (
-                  <BoutonSecondaire
-                    onClick={() => {
-                      setMenuMobileOuvert(false);
-                      definirModaleRapide('invoice');
-                    }}
-                  >
-                    <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileFacture}
-                  </BoutonSecondaire>
-                )}
+                <BoutonPrincipal
+                  onClick={() => {
+                    setMenuMobileOuvert(false);
+                    definirModaleRapide('expense');
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileDepense}
+                </BoutonPrincipal>
+                <BoutonSecondaire
+                  onClick={() => {
+                    setMenuMobileOuvert(false);
+                    definirModaleRapide('invoice');
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" /> {dict.cadre.mobileFacture}
+                </BoutonSecondaire>
               </div>
             )}
 

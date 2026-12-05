@@ -45,7 +45,6 @@ import {
   formaterNombreFr,
   versCentimes,
 } from '../utilitaires/monnaie';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 
 export function PagePaie() {
   const { dict, langue, t } = utiliserTraduction();
@@ -55,11 +54,7 @@ export function PagePaie() {
     ajouterEmploye,
     executerPaieMensuelle,
     mettreAJourStatutConge,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const company = obtenirEntrepriseActive();
   const baseCurrency = company.settings.primaryCurrency || 'USD';
   const pack = obtenirPackPays(company.settings.countryPackCode || company.settings.countryCode);
@@ -105,16 +100,14 @@ export function PagePaie() {
           irLabel: paiePack.incomeTaxLabel,
         })}
         actions={
-          perms.peutEcrirePaie ? (
-            <>
-              <BoutonSecondaire onClick={() => setNewEmpOpen(true)}>
-                <Plus className="w-4 h-4" /> {pDict.nouvelEmployeBtn}
-              </BoutonSecondaire>
-              <BoutonPrincipal onClick={() => setRunModalOpen(true)}>
-                <Play className="w-4 h-4" /> {pDict.lancerCycleBtn}
-              </BoutonPrincipal>
-            </>
-          ) : undefined
+          <>
+            <BoutonSecondaire onClick={() => setNewEmpOpen(true)}>
+              <Plus className="w-4 h-4" /> {pDict.nouvelEmployeBtn}
+            </BoutonSecondaire>
+            <BoutonPrincipal onClick={() => setRunModalOpen(true)}>
+              <Play className="w-4 h-4" /> {pDict.lancerCycleBtn}
+            </BoutonPrincipal>
+          </>
         }
       />
 
@@ -344,11 +337,9 @@ export function PagePaie() {
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {pDict.cycles.aucunDesc}
                 </p>
-                {perms.peutEcrirePaie && (
-                  <BoutonPrincipal onClick={() => setRunModalOpen(true)}>
-                    <Play className="w-4 h-4" /> {pDict.cycles.lancerPremierBtn}
-                  </BoutonPrincipal>
-                )}
+                <BoutonPrincipal onClick={() => setRunModalOpen(true)}>
+                  <Play className="w-4 h-4" /> {pDict.cycles.lancerPremierBtn}
+                </BoutonPrincipal>
               </div>
             </Carte>
           ) : (
@@ -499,26 +490,22 @@ export function PagePaie() {
               align: 'right',
               render: (l) =>
                 l.status === 'en_attente' ? (
-                  perms.peutEcrirePaie ? (
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => mettreAJourStatutConge(l.id, 'approuvé')}
-                        className="p-1 text-emerald-600 hover:bg-emerald-50 rounded cursor-pointer"
-                      >
-                        <Check className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => mettreAJourStatutConge(l.id, 'refusé')}
-                        className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="text-xs text-slate-400">—</span>
-                  )
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => mettreAJourStatutConge(l.id, 'approuvé')}
+                      className="p-1 text-emerald-600 hover:bg-emerald-50 rounded cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => mettreAJourStatutConge(l.id, 'refusé')}
+                      className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 ) : (
                   <span className="text-xs text-slate-400">{pDict.conges.traitee}</span>
                 ),

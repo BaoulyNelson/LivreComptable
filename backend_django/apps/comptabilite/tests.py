@@ -18,9 +18,8 @@ class ComptabilitePeriodesEtImmutabiliteTests(APITestCase):
         MembreEntreprise.objects.create(
             utilisateur=self.comptable, entreprise=self.ent_a, role=MembreEntreprise.Role.COMPTABLE
         )
-        self.comptable.last_active_company = self.ent_a
-        self.comptable.save(update_fields=["last_active_company"])
-        self.client.force_authenticate(user=self.comptable, token={"company_id": str(self.ent_a.id)})
+        self.client.force_authenticate(user=self.comptable)
+        self.client.credentials(HTTP_X_COMPANY_ID=str(self.ent_a.id))
 
         self.c_banque = CompteComptable.objects.create(
             entreprise=self.ent_a, code="1110", name="Banque", type="actif", nature="actif"

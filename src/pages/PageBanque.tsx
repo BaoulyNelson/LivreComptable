@@ -38,7 +38,6 @@ import { utiliserTraduction } from '../traductions';
 import type { TransactionBancaire } from '../types/comptabilite';
 import { analyserTableurImporte, genererPdfRapportSimple } from '../utilitaires/exportations';
 import { dateDuJourDansFuseau, depuisCentimes, formaterDateFr, formaterMontant, formaterMontantCompact, versCentimes } from '../utilitaires/monnaie';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 
 export function PageBanque() {
   const {
@@ -59,14 +58,10 @@ export function PageBanque() {
     importerTransactionsBancaires,
     emettreCheque,
     afficherNotification,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
   const { dict, t } = utiliserTraduction();
   const bq = dict.banque;
 
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const company = obtenirEntrepriseActive();
   const baseCurrency = company.settings.primaryCurrency || 'USD';
   const todayIso = dateDuJourDansFuseau(company.settings.timezone);
@@ -216,22 +211,20 @@ export function PageBanque() {
         title={bq.titre}
         subtitle={bq.sousTitre}
         actions={
-          perms.peutEcrireBanque ? (
-            <>
-              <BoutonSecondaire onClick={handleSimulatedBankSync}>
-                <RefreshCw className="w-4 h-4" />
-                {bq.syncReleve}
-              </BoutonSecondaire>
-              <BoutonSecondaire onClick={() => definirModaleRapide('bank_deposit')}>
-                <Plus className="w-4 h-4" />
-                {bq.depotGroupe}
-              </BoutonSecondaire>
-              <BoutonPrincipal onClick={() => definirModaleRapide('transfer')}>
-                <ArrowLeftRight className="w-4 h-4" />
-                {bq.virementInterne}
-              </BoutonPrincipal>
-            </>
-          ) : undefined
+          <>
+            <BoutonSecondaire onClick={handleSimulatedBankSync}>
+              <RefreshCw className="w-4 h-4" />
+              {bq.syncReleve}
+            </BoutonSecondaire>
+            <BoutonSecondaire onClick={() => definirModaleRapide('bank_deposit')}>
+              <Plus className="w-4 h-4" />
+              {bq.depotGroupe}
+            </BoutonSecondaire>
+            <BoutonPrincipal onClick={() => definirModaleRapide('transfer')}>
+              <ArrowLeftRight className="w-4 h-4" />
+              {bq.virementInterne}
+            </BoutonPrincipal>
+          </>
         }
       />
 
@@ -378,7 +371,7 @@ export function PageBanque() {
                 header: bq.colActions,
                 align: 'right',
                 render: (r) =>
-                  r.status === 'à_catégoriser' && perms.peutEcrireBanque ? (
+                  r.status === 'à_catégoriser' ? (
                     <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
@@ -468,37 +461,35 @@ export function PageBanque() {
                 <BadgeStatut status={activeRec.status} />
               </div>
 
-              {perms.peutEcrireBanque && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <BoutonSecondaire
-                    onClick={() => {
-                      setNewRecEnding(
-                        String(
-                          depuisCentimes(
-                            calculerSoldeBancaireGrandLivreCentimes(selectedBank, company.journalEntries),
-                            bankCurrency
-                          )
+              <div className="flex flex-wrap items-center gap-2">
+                <BoutonSecondaire
+                  onClick={() => {
+                    setNewRecEnding(
+                      String(
+                        depuisCentimes(
+                          calculerSoldeBancaireGrandLivreCentimes(selectedBank, company.journalEntries),
+                          bankCurrency
                         )
-                      );
-                      setNewRecOpen(true);
-                    }}
+                      )
+                    );
+                    setNewRecOpen(true);
+                  }}
+                >
+                  <Plus className="w-3.5 h-3.5" /> {bq.nouveauRapprochement}
+                </BoutonSecondaire>
+                {activeRec.status === 'en_cours' ? (
+                  <BoutonPrincipal
+                    disabled={!recCalc.isReadyToClose}
+                    onClick={() => finaliserRapprochement(activeRec.id)}
                   >
-                    <Plus className="w-3.5 h-3.5" /> {bq.nouveauRapprochement}
+                    <CheckCircle2 className="w-4 h-4" /> {bq.finaliserRapprochement}
+                  </BoutonPrincipal>
+                ) : (
+                  <BoutonSecondaire onClick={() => rouvrirRapprochement(activeRec.id)}>
+                    <RotateCcw className="w-4 h-4" /> {bq.annulerReouvrir}
                   </BoutonSecondaire>
-                  {activeRec.status === 'en_cours' ? (
-                    <BoutonPrincipal
-                      disabled={!recCalc.isReadyToClose}
-                      onClick={() => finaliserRapprochement(activeRec.id)}
-                    >
-                      <CheckCircle2 className="w-4 h-4" /> {bq.finaliserRapprochement}
-                    </BoutonPrincipal>
-                  ) : (
-                    <BoutonSecondaire onClick={() => rouvrirRapprochement(activeRec.id)}>
-                      <RotateCcw className="w-4 h-4" /> {bq.annulerReouvrir}
-                    </BoutonSecondaire>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-slate-200 dark:border-slate-800 text-xs">
@@ -510,7 +501,7 @@ export function PageBanque() {
               </div>
               <div className="min-w-0">
                 <div className="text-slate-500 truncate">{bq.soldeFinalReleve}</div>
-                {activeRec.status === 'en_cours' && perms.peutEcrireBanque ? (
+                {activeRec.status === 'en_cours' ? (
                   <input
                     type="number"
                     step={bankStep}
@@ -556,7 +547,7 @@ export function PageBanque() {
                 render: (t) => (
                   <input
                     type="checkbox"
-                    disabled={!perms.peutEcrireBanque || activeRec.status === 'clôturé'}
+                    disabled={activeRec.status === 'clôturé'}
                     checked={activeRec.clearedTransactionIds.includes(t.id)}
                     onChange={() => basculerPointageTransactionRapprochement(activeRec.id, t.id)}
                     className="rounded border-slate-300 text-emerald-600"
@@ -666,52 +657,50 @@ export function PageBanque() {
       {/* ONGLET 3 : RÈGLES BANCAIRES */}
       {tab === 'regles' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {perms.peutEcrireBanque && (
-            <Carte className="lg:col-span-4" title={bq.nouvelleRegleTitre}>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!ruleName || !ruleContains) return;
-                  ajouterRegleBancaire({
-                    id: identifiantSuivantMoteur('br'),
-                    name: ruleName,
-                    priority: company.bankRules.length + 1,
-                    direction: 'les_deux',
-                    matchField: 'description',
-                    matchOperator: 'contient',
-                    matchValue: ruleContains,
-                    assignAccountId: ruleAccId,
-                    assignTaxRateId: defaultTaxId,
-                    autoApply: false,
-                    isActive: true,
-                  });
-                  setRuleName('');
-                  setRuleContains('');
-                }}
-                className="space-y-3 text-xs"
-              >
-                <div>
-                  <label className="block font-semibold mb-1">{bq.nomRegle}</label>
-                  <input required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder={bq.nomReglePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{bq.siContient}</label>
-                  <input required value={ruleContains} onChange={(e) => setRuleContains(e.target.value)} placeholder={bq.siContientPlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{bq.affecterCompte}</label>
-                  <select value={ruleAccId} onChange={(e) => setRuleAccId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
-                    {company.accounts.filter((a) => a.nature === 'charges' || a.nature === 'produits').map((a) => (
-                      <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <BoutonPrincipal type="submit" className="w-full">{bq.creerRegle}</BoutonPrincipal>
-              </form>
-            </Carte>
-          )}
+          <Carte className="lg:col-span-4" title={bq.nouvelleRegleTitre}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!ruleName || !ruleContains) return;
+                ajouterRegleBancaire({
+                  id: identifiantSuivantMoteur('br'),
+                  name: ruleName,
+                  priority: company.bankRules.length + 1,
+                  direction: 'les_deux',
+                  matchField: 'description',
+                  matchOperator: 'contient',
+                  matchValue: ruleContains,
+                  assignAccountId: ruleAccId,
+                  assignTaxRateId: defaultTaxId,
+                  autoApply: false,
+                  isActive: true,
+                });
+                setRuleName('');
+                setRuleContains('');
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-semibold mb-1">{bq.nomRegle}</label>
+                <input required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder={bq.nomReglePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{bq.siContient}</label>
+                <input required value={ruleContains} onChange={(e) => setRuleContains(e.target.value)} placeholder={bq.siContientPlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{bq.affecterCompte}</label>
+                <select value={ruleAccId} onChange={(e) => setRuleAccId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  {company.accounts.filter((a) => a.nature === 'charges' || a.nature === 'produits').map((a) => (
+                    <option key={a.id} value={a.id}>{a.code} — {a.name}</option>
+                  ))}
+                </select>
+              </div>
+              <BoutonPrincipal type="submit" className="w-full">{bq.creerRegle}</BoutonPrincipal>
+            </form>
+          </Carte>
 
-          <div className={perms.peutEcrireBanque ? 'lg:col-span-8' : 'lg:col-span-12'}>
+          <div className="lg:col-span-8">
             <TableauDonnees
               data={company.bankRules}
               columns={[
@@ -735,48 +724,46 @@ export function PageBanque() {
       {/* ONGLET 4 : CHÈQUES */}
       {tab === 'cheques' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {perms.peutEcrireBanque && (
-            <Carte className="lg:col-span-4" title={bq.emettreChequeTitre}>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const res = emettreCheque({
-                    checkNumber: checkNum,
-                    bankAccountId: selectedBank.id,
-                    date: todayIso,
-                    payeeName: checkPayee,
-                    amountCents: versCentimes(parseFloat(checkAmount) || 0, bankCurrency),
-                    memo: checkMemo || bq.motifDefaut,
-                  });
-                  if (res.ok) {
-                    setCheckPayee('');
-                    setCheckAmount('');
-                    setCheckMemo('');
-                  }
-                }}
-                className="space-y-3 text-xs"
-              >
-                <div>
-                  <label className="block font-semibold mb-1">{bq.numCheque}</label>
-                  <input required value={checkNum} onChange={(e) => setCheckNum(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{bq.beneficiaire}</label>
-                  <input required value={checkPayee} onChange={(e) => setCheckPayee(e.target.value)} placeholder={bq.beneficiairePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{t('banque.montantLabel', undefined, { devise: bankCurrency })}</label>
-                  <input required type="number" step={bankStep} value={checkAmount} onChange={(e) => setCheckAmount(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">{bq.motif}</label>
-                  <input value={checkMemo} onChange={(e) => setCheckMemo(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                </div>
-                <BoutonPrincipal type="submit" className="w-full">{bq.emettreComptabiliser}</BoutonPrincipal>
-              </form>
-            </Carte>
-          )}
-          <div className={perms.peutEcrireBanque ? 'lg:col-span-8' : 'lg:col-span-12'}>
+          <Carte className="lg:col-span-4" title={bq.emettreChequeTitre}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const res = emettreCheque({
+                  checkNumber: checkNum,
+                  bankAccountId: selectedBank.id,
+                  date: todayIso,
+                  payeeName: checkPayee,
+                  amountCents: versCentimes(parseFloat(checkAmount) || 0, bankCurrency),
+                  memo: checkMemo || bq.motifDefaut,
+                });
+                if (res.ok) {
+                  setCheckPayee('');
+                  setCheckAmount('');
+                  setCheckMemo('');
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block font-semibold mb-1">{bq.numCheque}</label>
+                <input required value={checkNum} onChange={(e) => setCheckNum(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{bq.beneficiaire}</label>
+                <input required value={checkPayee} onChange={(e) => setCheckPayee(e.target.value)} placeholder={bq.beneficiairePlaceholder} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{t('banque.montantLabel', undefined, { devise: bankCurrency })}</label>
+                <input required type="number" step={bankStep} value={checkAmount} onChange={(e) => setCheckAmount(e.target.value)} className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{bq.motif}</label>
+                <input value={checkMemo} onChange={(e) => setCheckMemo(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              </div>
+              <BoutonPrincipal type="submit" className="w-full">{bq.emettreComptabiliser}</BoutonPrincipal>
+            </form>
+          </Carte>
+          <div className="lg:col-span-8">
             <TableauDonnees
               data={company.checks}
               columns={[
@@ -797,61 +784,55 @@ export function PageBanque() {
           title={bq.importTitre}
           subtitle={bq.importSousTitre}
         >
-          {!perms.peutEcrireBanque ? (
-            <div className="py-8 text-center text-xs text-slate-500">
-              {t('banque.importLectureSeule', 'Votre rôle ne permet pas d’importer des relevés bancaires.')}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer">
-                <input
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileImport(f);
-                  }}
-                />
-                <FileSpreadsheet className="w-7 h-7 mx-auto text-emerald-600 mb-2" />
-                <div className="text-sm font-semibold">{bq.selectionnerFichier}</div>
-                <div className="text-xs text-slate-500 mt-1">
-                  {bq.colonnesAttendues}
-                </div>
-              </label>
+          <div className="space-y-4">
+            <label className="block border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer">
+              <input
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleFileImport(f);
+                }}
+              />
+              <FileSpreadsheet className="w-7 h-7 mx-auto text-emerald-600 mb-2" />
+              <div className="text-sm font-semibold">{bq.selectionnerFichier}</div>
+              <div className="text-xs text-slate-500 mt-1">
+                {bq.colonnesAttendues}
+              </div>
+            </label>
 
-              {importRows.length > 0 && (
-                <div className="space-y-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="text-xs font-bold">{t('banque.lignesDetectees', undefined, { count: importRows.length })}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div>
-                      <label className="block font-semibold mb-1">{bq.colonneDate}</label>
-                      <select value={colDate} onChange={(e) => setColDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-                        {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-semibold mb-1">{bq.colonneLibelle}</label>
-                      <select value={colDesc} onChange={(e) => setColDesc(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-                        {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-semibold mb-1">{bq.colonneMontant}</label>
-                      <select value={colAmount} onChange={(e) => setColAmount(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-                        {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
-                      </select>
-                    </div>
+            {importRows.length > 0 && (
+              <div className="space-y-3 p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="text-xs font-bold">{t('banque.lignesDetectees', undefined, { count: importRows.length })}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block font-semibold mb-1">{bq.colonneDate}</label>
+                    <select value={colDate} onChange={(e) => setColDate(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                      {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
+                    </select>
                   </div>
-                  <div className="flex justify-end">
-                    <BoutonPrincipal onClick={handleConfirmImport}>
-                      <Plus className="w-4 h-4" /> {t('banque.importerDans', undefined, { banque: selectedBank.name })}
-                    </BoutonPrincipal>
+                  <div>
+                    <label className="block font-semibold mb-1">{bq.colonneLibelle}</label>
+                    <select value={colDesc} onChange={(e) => setColDesc(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                      {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{bq.colonneMontant}</label>
+                    <select value={colAmount} onChange={(e) => setColAmount(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                      {importHeaders.map((h) => <option key={h} value={h}>{h}</option>)}
+                    </select>
                   </div>
                 </div>
-              )}
-            </div>
-          )}
+                <div className="flex justify-end">
+                  <BoutonPrincipal onClick={handleConfirmImport}>
+                    <Plus className="w-4 h-4" /> {t('banque.importerDans', undefined, { banque: selectedBank.name })}
+                  </BoutonPrincipal>
+                </div>
+              </div>
+            )}
+          </div>
         </Carte>
       )}
 

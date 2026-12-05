@@ -9,7 +9,6 @@ import { identifiantSuivantMoteur } from '../../moteur/moteurComptable';
 import { utiliserTraduction } from '../../traductions';
 import type { ContratClient, OpportuniteCrm } from '../../types/comptabilite';
 import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, versCentimes } from '../../utilitaires/monnaie';
-import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -42,13 +41,9 @@ export function SectionCrmClients() {
     ajouterAvisClient,
     basculerPublicationAvisClient,
     definirSousOnglet,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
   const { dict } = utiliserTraduction();
   const cm = dict.crm;
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
 
   const company = obtenirEntrepriseActive();
   const baseCurrency = company.settings.primaryCurrency || 'USD';
@@ -74,9 +69,6 @@ export function SectionCrmClients() {
   const [revCustomerId, setRevCustomerId] = useState(company.customers[0]?.id || '');
   const [revRating, setRevRating] = useState<1 | 2 | 3 | 4 | 5>(5);
   const [revComment, setRevComment] = useState('');
-  const [oppErreur, setOppErreur] = useState('');
-  const [ctrErreur, setCtrErreur] = useState('');
-  const [revErreur, setRevErreur] = useState('');
 
   const getCustomerName = (id: string) => company.customers.find((c) => c.id === id)?.name || dict.ventes.clientFallback;
   const labelFrequence = (f: ContratClient['billingFrequency']) =>
@@ -84,21 +76,7 @@ export function SectionCrmClients() {
 
   const handleCreateOpp = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!oppTitle.trim() || !oppCustomerId) {
-      setOppErreur('Veuillez saisir un titre et sélectionner un client.');
-      return;
-    }
-    const parsedAmt = parseFloat(oppAmount);
-    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
-      setOppErreur('Le montant estimé doit être supérieur à 0.');
-      return;
-    }
-    const parsedProb = parseInt(oppProb, 10);
-    if (Number.isNaN(parsedProb) || parsedProb < 0 || parsedProb > 100) {
-      setOppErreur('La probabilité doit être comprise entre 0 et 100 %.');
-      return;
-    }
-    setOppErreur('');
+    if (!oppTitle.trim() || !oppCustomerId) return;
     const cust = company.customers.find((c) => c.id === oppCustomerId);
     const devise = cust?.currency || baseCurrency;
     enregistrerOpportuniteCrm({
@@ -110,9 +88,9 @@ export function SectionCrmClients() {
       prospectEmail: cust?.email,
       prospectPhone: cust?.phone,
       stage: 'qualification',
-      estimatedAmountCents: versCentimes(parsedAmt, devise),
+      estimatedAmountCents: versCentimes(parseFloat(oppAmount) || 0, devise),
       currency: devise,
-      probabilityPercent: parsedProb,
+      probabilityPercent: Math.min(100, Math.max(0, parseInt(oppProb, 10) || 50)),
       expectedCloseDate: oppCloseDate,
       createdAt: new Date().toISOString(),
     });
@@ -122,16 +100,7 @@ export function SectionCrmClients() {
 
   const handleCreateContract = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ctrTitle.trim() || !ctrCustomerId) {
-      setCtrErreur('Veuillez saisir l’objet du contrat et sélectionner un client.');
-      return;
-    }
-    const parsedAmt = parseFloat(ctrAmount);
-    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
-      setCtrErreur('La valeur du contrat doit être supérieure à 0.');
-      return;
-    }
-    setCtrErreur('');
+    if (!ctrTitle.trim() || !ctrCustomerId) return;
     const cust = company.customers.find((c) => c.id === ctrCustomerId);
     const devise = cust?.currency || baseCurrency;
     enregistrerContratClient({
@@ -142,7 +111,7 @@ export function SectionCrmClients() {
       startDate: todayIso,
       endDate: ctrEndDate,
       billingFrequency: ctrFreq,
-      valueCents: versCentimes(parsedAmt, devise),
+      valueCents: versCentimes(parseFloat(ctrAmount) || 0, devise),
       currency: devise,
       status: 'actif',
       autoRenew: true,
@@ -159,16 +128,9 @@ export function SectionCrmClients() {
         title={cm.oppTitre}
         subtitle={cm.oppSousTitre}
         action={
-          perms.peutEcrireVentes ? (
-            <BoutonPrincipal
-              onClick={() => {
-                setOppErreur('');
-                setShowOppModal(true);
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" /> {cm.nouvelleOpp}
-            </BoutonPrincipal>
-          ) : undefined
+          <BoutonPrincipal onClick={() => setShowOppModal(true)}>
+            <Plus className="w-3.5 h-3.5" /> {cm.nouvelleOpp}
+          </BoutonPrincipal>
         }
       >
         {opportunities.length === 0 ? (
@@ -198,35 +160,29 @@ export function SectionCrmClients() {
                     </td>
                     <td className="py-2.5 text-right font-mono">{opp.probabilityPercent} %</td>
                     <td className="py-2.5">
-                      {perms.peutEcrireVentes ? (
-                        <select
-                          value={opp.stage}
-                          onChange={(e) =>
-                            enregistrerOpportuniteCrm({
-                              ...opp,
-                              stage: e.target.value as OpportuniteCrm['stage'],
-                            })
-                          }
-                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                        >
-                          {ETAPES_IDS.map((stId) => (
-                            <option key={stId} value={stId}>
-                              {cm.etapes[stId]}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="text-xs text-slate-600 dark:text-slate-300">
-                          {cm.etapes[opp.stage]}
-                        </span>
-                      )}
+                      <select
+                        value={opp.stage}
+                        onChange={(e) =>
+                          enregistrerOpportuniteCrm({
+                            ...opp,
+                            stage: e.target.value as OpportuniteCrm['stage'],
+                          })
+                        }
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        {ETAPES_IDS.map((stId) => (
+                          <option key={stId} value={stId}>
+                            {cm.etapes[stId]}
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="py-2.5 text-right">
                       {opp.convertedDocId ? (
                         <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                           {cm.devisLie}
                         </span>
-                      ) : perms.peutEcrireVentes ? (
+                      ) : (
                         <BoutonSecondaire
                           onClick={() => {
                             const devis = convertirOpportuniteEnDevis(opp.id);
@@ -235,8 +191,6 @@ export function SectionCrmClients() {
                         >
                           <ArrowRight className="w-3 h-3" /> {cm.creerDevis}
                         </BoutonSecondaire>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">—</span>
                       )}
                     </td>
                   </tr>
@@ -253,16 +207,9 @@ export function SectionCrmClients() {
           title={cm.ctrTitre}
           subtitle={cm.ctrSousTitre}
           action={
-            perms.peutEcrireVentes ? (
-              <BoutonSecondaire
-                onClick={() => {
-                  setCtrErreur('');
-                  setShowContractModal(true);
-                }}
-              >
-                <Plus className="w-3.5 h-3.5" /> {cm.nouveauCtr}
-              </BoutonSecondaire>
-            ) : undefined
+            <BoutonSecondaire onClick={() => setShowContractModal(true)}>
+              <Plus className="w-3.5 h-3.5" /> {cm.nouveauCtr}
+            </BoutonSecondaire>
           }
         >
           {contracts.length === 0 ? (
@@ -289,26 +236,24 @@ export function SectionCrmClients() {
                     <div className="font-mono font-bold">
                       {formaterMontant(ctr.valueCents, ctr.currency)}
                     </div>
-                    {perms.peutEcrireVentes && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          enregistrerContratClient({
-                            ...ctr,
-                            status:
-                              ctr.status === 'actif'
-                                ? 'a_renouveler'
-                                : ctr.status === 'a_renouveler'
-                                  ? 'actif'
-                                  : 'actif',
-                          })
-                        }
-                        className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        <FileCheck className="w-3 h-3" />{' '}
-                        {ctr.status === 'a_renouveler' ? cm.renouveler : cm.marquerRenouveler}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        enregistrerContratClient({
+                          ...ctr,
+                          status:
+                            ctr.status === 'actif'
+                              ? 'a_renouveler'
+                              : ctr.status === 'a_renouveler'
+                                ? 'actif'
+                                : 'actif',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      <FileCheck className="w-3 h-3" />{' '}
+                      {ctr.status === 'a_renouveler' ? cm.renouveler : cm.marquerRenouveler}
+                    </button>
                   </div>
                 </div>
               ))}
@@ -317,71 +262,54 @@ export function SectionCrmClients() {
         </Carte>
 
         <Carte title={cm.avisTitre} subtitle={cm.avisSousTitre}>
-          {perms.peutEcrireVentes && (
-            <form
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!revComment.trim() || !revCustomerId) {
-                  setRevErreur('Veuillez saisir un commentaire avant d’ajouter l’avis.');
-                  return;
-                }
-                setRevErreur('');
-                ajouterAvisClient({
-                  customerId: revCustomerId,
-                  customerName: getCustomerName(revCustomerId),
-                  rating: revRating,
-                  comment: revComment.trim(),
-                  source: 'manuel',
-                  date: todayIso,
-                  isPublished: true,
-                });
-                setRevComment('');
-              }}
-              className="space-y-2 mb-4 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!revComment.trim() || !revCustomerId) return;
+              ajouterAvisClient({
+                customerId: revCustomerId,
+                customerName: getCustomerName(revCustomerId),
+                rating: revRating,
+                comment: revComment.trim(),
+                source: 'manuel',
+                date: todayIso,
+                isPublished: true,
+              });
+              setRevComment('');
+            }}
+            className="flex flex-wrap items-center gap-2 mb-4 pb-3 border-b border-slate-200 dark:border-slate-800 text-xs"
+          >
+            <select
+              value={revCustomerId}
+              onChange={(e) => setRevCustomerId(e.target.value)}
+              className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={revCustomerId}
-                  onChange={(e) => setRevCustomerId(e.target.value)}
-                  className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  {company.customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={revRating}
-                  onChange={(e) => setRevRating(Number(e.target.value) as 1 | 2 | 3 | 4 | 5)}
-                  className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  {[5, 4, 3, 2, 1].map((n) => (
-                    <option key={n} value={n}>
-                      {n} / 5 ★
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={revComment}
-                  onChange={(e) => {
-                    setRevComment(e.target.value);
-                    if (revErreur) setRevErreur('');
-                  }}
-                  placeholder={cm.commentairePlaceholder}
-                  className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                <BoutonPrincipal type="submit">{cm.ajouter}</BoutonPrincipal>
-              </div>
-              {revErreur && (
-                <div role="alert" className="text-red-600 dark:text-red-400 font-medium">
-                  {revErreur}
-                </div>
-              )}
-            </form>
-          )}
+              {company.customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={revRating}
+              onChange={(e) => setRevRating(Number(e.target.value) as 1 | 2 | 3 | 4 | 5)}
+              className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              {[5, 4, 3, 2, 1].map((n) => (
+                <option key={n} value={n}>
+                  {n} / 5 ★
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={revComment}
+              onChange={(e) => setRevComment(e.target.value)}
+              placeholder={cm.commentairePlaceholder}
+              className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <BoutonPrincipal type="submit">{cm.ajouter}</BoutonPrincipal>
+          </form>
 
           {reviews.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500">{cm.aucunAvis}</div>
@@ -398,19 +326,13 @@ export function SectionCrmClients() {
                       <span className="inline-flex items-center gap-0.5 text-amber-500 font-semibold">
                         <Star className="w-3.5 h-3.5 fill-amber-400" /> {rev.rating}/5
                       </span>
-                      {perms.peutEcrireVentes ? (
-                        <button
-                          type="button"
-                          onClick={() => basculerPublicationAvisClient(rev.id)}
-                          className="text-[11px] text-slate-500 hover:underline cursor-pointer"
-                        >
-                          {rev.isPublished ? cm.publie : cm.masque}
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">
-                          {rev.isPublished ? cm.publie : cm.masque}
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => basculerPublicationAvisClient(rev.id)}
+                        className="text-[11px] text-slate-500 hover:underline cursor-pointer"
+                      >
+                        {rev.isPublished ? cm.publie : cm.masque}
+                      </button>
                     </div>
                   </div>
                   <p className="text-slate-600 dark:text-slate-300">{rev.comment}</p>
@@ -424,22 +346,14 @@ export function SectionCrmClients() {
 
       {showOppModal && (
         <Modale open={true} onClose={() => setShowOppModal(false)} title={cm.modaleOppTitre} maxWidthClass="max-w-md">
-          <form noValidate onSubmit={handleCreateOpp} className="space-y-3 text-xs">
-            {oppErreur && (
-              <div role="alert" className="p-2.5 rounded-lg border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 font-medium">
-                {oppErreur}
-              </div>
-            )}
+          <form onSubmit={handleCreateOpp} className="space-y-3 text-xs">
             <div>
               <label className="block font-semibold mb-1">{cm.titreOffreLabel}</label>
               <input
                 type="text"
                 required
                 value={oppTitle}
-                onChange={(e) => {
-                  setOppTitle(e.target.value);
-                  if (oppErreur) setOppErreur('');
-                }}
+                onChange={(e) => setOppTitle(e.target.value)}
                 placeholder={cm.titreOffrePlaceholder}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
@@ -463,13 +377,8 @@ export function SectionCrmClients() {
                 <label className="block font-semibold mb-1">{cm.montantEstimeLabel}</label>
                 <input
                   type="number"
-                  min="0.01"
-                  step="0.01"
                   value={oppAmount}
-                  onChange={(e) => {
-                    setOppAmount(e.target.value);
-                    if (oppErreur) setOppErreur('');
-                  }}
+                  onChange={(e) => setOppAmount(e.target.value)}
                   className="w-full px-2 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -480,10 +389,7 @@ export function SectionCrmClients() {
                   min="0"
                   max="100"
                   value={oppProb}
-                  onChange={(e) => {
-                    setOppProb(e.target.value);
-                    if (oppErreur) setOppErreur('');
-                  }}
+                  onChange={(e) => setOppProb(e.target.value)}
                   className="w-full px-2 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
@@ -507,22 +413,14 @@ export function SectionCrmClients() {
 
       {showContractModal && (
         <Modale open={true} onClose={() => setShowContractModal(false)} title={cm.modaleCtrTitre} maxWidthClass="max-w-md">
-          <form noValidate onSubmit={handleCreateContract} className="space-y-3 text-xs">
-            {ctrErreur && (
-              <div role="alert" className="p-2.5 rounded-lg border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 font-medium">
-                {ctrErreur}
-              </div>
-            )}
+          <form onSubmit={handleCreateContract} className="space-y-3 text-xs">
             <div>
               <label className="block font-semibold mb-1">{cm.objetCtrLabel}</label>
               <input
                 type="text"
                 required
                 value={ctrTitle}
-                onChange={(e) => {
-                  setCtrTitle(e.target.value);
-                  if (ctrErreur) setCtrErreur('');
-                }}
+                onChange={(e) => setCtrTitle(e.target.value)}
                 placeholder={cm.objetCtrPlaceholder}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
@@ -546,13 +444,8 @@ export function SectionCrmClients() {
                 <label className="block font-semibold mb-1">{cm.montantLabel}</label>
                 <input
                   type="number"
-                  min="0.01"
-                  step="0.01"
                   value={ctrAmount}
-                  onChange={(e) => {
-                    setCtrAmount(e.target.value);
-                    if (ctrErreur) setCtrErreur('');
-                  }}
+                  onChange={(e) => setCtrAmount(e.target.value)}
                   className="w-full px-2 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>

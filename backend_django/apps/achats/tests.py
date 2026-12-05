@@ -76,10 +76,9 @@ class AchatsApprobationsAPITests(APITestCase):
         )
 
     def _auth(self, user, company=None):
+        self.client.force_authenticate(user=user)
         ent = company or self.ent_a
-        user.last_active_company = ent
-        user.save(update_fields=["last_active_company"])
-        self.client.force_authenticate(user=user, token={"company_id": str(ent.id)})
+        self.client.credentials(HTTP_X_COMPANY_ID=str(ent.id))
 
     def _payload_document(self, number="FFR-001", total_cents=100_000, doc_status=None, vendor=None):
         data = {

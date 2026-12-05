@@ -512,29 +512,3 @@ class HistoriqueAbonnement(models.Model):
         verbose_name_plural = "Historiques d'abonnement"
         ordering = ["-created_at"]
 
-
-class RapportPlanifie(ModeleEntreprise):
-    """Planification persistée d'envoi périodique de rapports comptables."""
-
-    class Frequence(models.TextChoices):
-        HEBDOMADAIRE = "hebdomadaire", "Hebdomadaire"
-        MENSUEL = "mensuel", "Mensuel"
-        TRIMESTRIEL = "trimestriel", "Trimestriel"
-
-    class FormatExport(models.TextChoices):
-        PDF = "pdf", "PDF"
-        CSV = "csv", "CSV"
-        EXCEL = "excel", "Excel"
-
-    report_type = models.CharField(max_length=48)
-    recipient_email = models.EmailField()
-    frequency = models.CharField(max_length=24, choices=Frequence.choices, default=Frequence.MENSUEL)
-    export_format = models.CharField(max_length=16, choices=FormatExport.choices, default=FormatExport.PDF)
-    is_active = models.BooleanField(default=True)
-    created_by_name = models.CharField(max_length=120, blank=True, default="")
-    last_sent_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ["-created_at"]
-
-

@@ -3,20 +3,17 @@
 // Tous les états sont calculés en direct à partir des écritures comptables.
 // ============================================================================
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { Bookmark, CalendarClock, CheckCircle2, Download, Mail, Printer, Star, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bookmark, CheckCircle2, Download, Mail, Printer, Star, Trash2 } from 'lucide-react';
 import {
   BoutonPrincipal,
   BoutonSecondaire,
   Carte,
   EntetePage,
-  Modale,
   OngletsSegmentes,
 } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
-import { clientApi } from '../services/clientApi';
 import { utiliserTraduction } from '../traductions';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import {
   calculerBalanceGenerale,
   calculerBilan,
@@ -47,13 +44,8 @@ export function PageRapports() {
     definirCompteDetailId,
     enregistrerVueRapport,
     supprimerVueRapport,
-    definirRapportsPlanifies,
     afficherNotification,
     currentUserName,
-    currentUserRole,
-    isAuthenticated,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
   const { dict, t } = utiliserTraduction();
   const rp = dict.rapports;
@@ -62,11 +54,6 @@ export function PageRapports() {
   const baseDecimals = obtenirDecimalesDevise(baseCurrency);
   const todayIso = dateDuJourDansFuseau(company.settings.timezone);
   const tab = activeSubTab || 'resultat';
-  const perms = obtenirPermissionsDepuisEtat({
-    currentUserRole,
-    isSuperuser,
-    permissions,
-  });
 
   const defaultRange = useMemo(() => {
     const activePeriod =
@@ -97,28 +84,6 @@ export function PageRapports() {
   const [newViewName, setNewViewName] = useState('');
   const [favorites, setFavorites] = useState<string[]>(['resultat', 'bilan']);
   const [customCols, setCustomCols] = useState({ code: true, nature: true, debit: true, credit: true, net: true });
-
-  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
-  const [schedType, setSchedType] = useState('resultat');
-  const [schedTitle, setSchedTitle] = useState('Compte de résultat');
-  const [schedEmail, setSchedEmail] = useState(company.settings.email || '');
-  const [schedFreq, setSchedFreq] = useState<'hebdomadaire' | 'mensuel' | 'trimestriel'>('mensuel');
-  const [schedFormat, setSchedFormat] = useState<'pdf' | 'csv' | 'xlsx'>('pdf');
-  const [schedSaving, setSchedSaving] = useState(false);
-  const [schedError, setSchedError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let annule = false;
-    void clientApi.listerRapportsPlanifies().then((res) => {
-      if (!annule && res.ok) {
-        definirRapportsPlanifies(res.schedules);
-      }
-    });
-    return () => {
-      annule = true;
-    };
-  }, [isAuthenticated, company.settings.id, definirRapportsPlanifies]);
 
   const pnl = useMemo(
     () =>
@@ -275,29 +240,20 @@ export function PageRapports() {
             >
               <Printer className="w-3.5 h-3.5" /> {rp.dossierGestionPdf}
             </BoutonSecondaire>
-            {perms.peutPlanifierRapports && (
-              <BoutonPrincipal
-                onClick={() => {
-                  const titreParDefaut =
-                    tab === 'bilan'
-                      ? rp.tabBilan
-                      : tab === 'tresorerie'
-                        ? rp.tabTresorerie
-                        : tab === 'analytique'
-                          ? rp.tabAnalytique
-                          : tab === 'constructeur'
-                            ? rp.tabConstructeur
-                            : rp.tabResultat;
-                  setSchedType(tab);
-                  setSchedTitle(titreParDefaut);
-                  setSchedEmail(company.settings.email || '');
-                  setSchedError(null);
-                  setScheduleModalOpen(true);
-                }}
-              >
-                <Mail className="w-3.5 h-3.5" /> {rp.planifierEnvoi}
-              </BoutonPrincipal>
-            )}
+            <BoutonPrincipal
+              onClick={() =>
+                afficherNotification({
+                  title: rp.envoiPlanifieTitre,
+                  description: t('rapports.envoiPlanifieDesc', '', {
+                    tab,
+                    email: company.settings.email,
+                  }),
+                  variant: 'info',
+                })
+              }
+            >
+              <Mail className="w-3.5 h-3.5" /> {rp.planifierEnvoi}
+            </BoutonPrincipal>
           </>
         }
       />
@@ -861,193 +817,6 @@ export function PageRapports() {
           </Carte>
         </div>
       )}
-
-      {/* Planifications actives de rapports */}
-      <Carte
-        title="Envois automatiques planifiés"
-        subtitle="Rapports périodiques persistés sur le serveur pour cette entreprise"
-      >
-        {(company.reportSchedules || []).length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-            Aucun envoi automatique configuré pour le moment.
-          </p>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-            {(company.reportSchedules || []).map((sc) => (
-              <div key={sc.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <CalendarClock className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {sc.reportTitle} · <span className="uppercase font-mono">{sc.formatExport}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {sc.recipientEmail} · Fréquence {sc.frequency} · Prochain envoi :{' '}
-                      {formaterDateFr(sc.nextSendDate)}
-                    </div>
-                  </div>
-                </div>
-                {perms.peutPlanifierRapports && (
-                  <BoutonSecondaire
-                    onClick={async () => {
-                      const res = await clientApi.supprimerRapportPlanifie(sc.id);
-                      if (!res.ok) {
-                        afficherNotification({
-                          title: 'Suppression impossible',
-                          description: res.error || 'Impossible de supprimer cette planification.',
-                          variant: 'erreur',
-                        });
-                        return;
-                      }
-                      definirRapportsPlanifies(
-                        (company.reportSchedules || []).filter((item) => item.id !== sc.id)
-                      );
-                      afficherNotification({
-                        title: 'Planification supprimée',
-                        description: `${sc.reportTitle} ne sera plus envoyé automatiquement.`,
-                        variant: 'info',
-                      });
-                    }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Supprimer
-                  </BoutonSecondaire>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </Carte>
-
-      <Modale
-        open={scheduleModalOpen}
-        onClose={() => setScheduleModalOpen(false)}
-        title={rp.planifierEnvoi}
-        subtitle="Configurer un envoi automatique récurrent par courriel"
-        maxWidthClass="max-w-lg"
-      >
-        <form
-          noValidate
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setSchedError(null);
-            const emailNet = schedEmail.trim().toLowerCase();
-            if (!schedTitle.trim()) {
-              setSchedError('Veuillez saisir un intitulé pour ce rapport planifié.');
-              return;
-            }
-            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
-              setSchedError('Veuillez saisir une adresse e-mail de destinataire valide.');
-              return;
-            }
-            setSchedSaving(true);
-            try {
-              const res = await clientApi.creerRapportPlanifie({
-                reportType: schedType,
-                reportTitle: schedTitle.trim(),
-                recipientEmail: emailNet,
-                frequency: schedFreq,
-                formatExport: schedFormat,
-              });
-              if (!res.ok || !res.schedule) {
-                setSchedError(res.error || 'Impossible d’enregistrer la planification.');
-                return;
-              }
-              definirRapportsPlanifies([res.schedule, ...(company.reportSchedules || [])]);
-              afficherNotification({
-                title: rp.envoiPlanifieTitre,
-                description: t('rapports.envoiPlanifieDesc', '', {
-                  tab: schedTitle.trim(),
-                  email: emailNet,
-                }),
-                variant: 'succes',
-              });
-              setScheduleModalOpen(false);
-            } finally {
-              setSchedSaving(false);
-            }
-          }}
-          className="space-y-3.5 text-xs"
-        >
-          {schedError && (
-            <p
-              role="alert"
-              className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300"
-            >
-              {schedError}
-            </p>
-          )}
-          <div>
-            <label htmlFor="sched-title" className="block font-semibold mb-1">
-              Intitulé du rapport
-            </label>
-            <input
-              id="sched-title"
-              value={schedTitle}
-              onChange={(e) => {
-                setSchedTitle(e.target.value);
-                if (schedError) setSchedError(null);
-              }}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-          </div>
-          <div>
-            <label htmlFor="sched-email" className="block font-semibold mb-1">
-              Destinataire (e-mail)
-            </label>
-            <input
-              id="sched-email"
-              type="email"
-              value={schedEmail}
-              onChange={(e) => {
-                setSchedEmail(e.target.value);
-                if (schedError) setSchedError(null);
-              }}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="sched-freq" className="block font-semibold mb-1">
-                Fréquence
-              </label>
-              <select
-                id="sched-freq"
-                value={schedFreq}
-                onChange={(e) => setSchedFreq(e.target.value as 'hebdomadaire' | 'mensuel' | 'trimestriel')}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                <option value="hebdomadaire">Hebdomadaire</option>
-                <option value="mensuel">Mensuel</option>
-                <option value="trimestriel">Trimestriel</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="sched-fmt" className="block font-semibold mb-1">
-                Format d’export
-              </label>
-              <select
-                id="sched-fmt"
-                value={schedFormat}
-                onChange={(e) => setSchedFormat(e.target.value as 'pdf' | 'csv' | 'xlsx')}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                <option value="pdf">PDF A4</option>
-                <option value="xlsx">Excel (.xlsx)</option>
-                <option value="csv">CSV</option>
-              </select>
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <BoutonSecondaire type="button" onClick={() => setScheduleModalOpen(false)}>
-              Annuler
-            </BoutonSecondaire>
-            <BoutonPrincipal type="submit" disabled={schedSaving}>
-              <Mail className="w-3.5 h-3.5" />
-              {schedSaving ? 'Enregistrement…' : 'Activer la planification'}
-            </BoutonPrincipal>
-          </div>
-        </form>
-      </Modale>
     </div>
   );
 }

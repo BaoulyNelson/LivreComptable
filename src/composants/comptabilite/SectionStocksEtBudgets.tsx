@@ -26,7 +26,6 @@ import {
   versCentimes,
 } from '../../utilitaires/monnaie';
 import { utiliserTraduction } from '../../traductions';
-import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -51,14 +50,7 @@ export function PanneauBudgetsEtPrevisionnel({
 }) {
   const { dict, t } = utiliserTraduction();
   const sDict = dict.stocksEtBudgets;
-  const {
-    obtenirEntrepriseActive,
-    enregistrerLigneBudget,
-    currentUserRole,
-    isSuperuser,
-    permissions,
-  } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
+  const { obtenirEntrepriseActive, enregistrerLigneBudget } = utiliserMagasinApplication();
   const entreprise = obtenirEntrepriseActive();
   const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
   const stepDevise = obtenirDecimalesDevise(baseCurrency) === 0 ? '1' : obtenirDecimalesDevise(baseCurrency) === 3 ? '0.001' : '0.01';
@@ -351,41 +343,39 @@ export function PanneauBudgetsEtPrevisionnel({
           fin: libellesMoisFiscaux[11],
         })}
       >
-        {perms.peutEcrireComptabilite && (
-          <form onSubmit={gererAjoutLigneBudget} className="flex flex-wrap items-end gap-2 mb-4 pb-4 border-b border-slate-200 dark:border-slate-800 text-xs">
-            <div className="min-w-[220px] flex-1">
-              <label className="block font-semibold mb-1">{sDict.budgets.compteLabel}</label>
-              <select
-                value={nouveauCompteId}
-                onChange={(e) => setNouveauCompteId(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                {entreprise.accounts
-                  .filter((a) => a.nature === 'produits' || a.nature === 'charges')
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code} — {a.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">
-                {t('stocksEtBudgets.budgets.budgetAnnuelLabel', '', { devise: baseCurrency })}
-              </label>
-              <input
-                type="number"
-                step={stepDevise}
-                value={saisieBudgetAnnuel}
-                onChange={(e) => setSaisieBudgetAnnuel(e.target.value)}
-                className="w-44 px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-            </div>
-            <BoutonPrincipal type="submit">
-              <Plus className="w-3.5 h-3.5" /> {sDict.budgets.ajouterLigne}
-            </BoutonPrincipal>
-          </form>
-        )}
+        <form onSubmit={gererAjoutLigneBudget} className="flex flex-wrap items-end gap-2 mb-4 pb-4 border-b border-slate-200 dark:border-slate-800 text-xs">
+          <div className="min-w-[220px] flex-1">
+            <label className="block font-semibold mb-1">{sDict.budgets.compteLabel}</label>
+            <select
+              value={nouveauCompteId}
+              onChange={(e) => setNouveauCompteId(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              {entreprise.accounts
+                .filter((a) => a.nature === 'produits' || a.nature === 'charges')
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code} — {a.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">
+              {t('stocksEtBudgets.budgets.budgetAnnuelLabel', '', { devise: baseCurrency })}
+            </label>
+            <input
+              type="number"
+              step={stepDevise}
+              value={saisieBudgetAnnuel}
+              onChange={(e) => setSaisieBudgetAnnuel(e.target.value)}
+              className="w-44 px-2.5 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
+          <BoutonPrincipal type="submit">
+            <Plus className="w-3.5 h-3.5" /> {sDict.budgets.ajouterLigne}
+          </BoutonPrincipal>
+        </form>
 
         {entreprise.budgets.length === 0 ? (
           <div className="py-8 text-center text-xs text-slate-500">
@@ -435,11 +425,7 @@ export function PanneauBudgetsEtPrevisionnel({
                       <td className="py-2.5 text-right font-mono tabular-nums">{formaterMontant(reelCentimes - budget2m, baseCurrency)}</td>
                       <td className="py-2.5 text-right font-mono tabular-nums font-bold">{pct} %</td>
                       <td className="py-2.5 text-right">
-                        {perms.peutEcrireComptabilite ? (
-                          <BoutonSecondaire onClick={() => ouvrirEditeurMensuel(b)}>{sDict.budgets.editer12Mois}</BoutonSecondaire>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">—</span>
-                        )}
+                        <BoutonSecondaire onClick={() => ouvrirEditeurMensuel(b)}>{sDict.budgets.editer12Mois}</BoutonSecondaire>
                       </td>
                     </tr>
                   );
@@ -515,11 +501,7 @@ export function PanneauStocksAvances({
     creerBonsCommandeReapprovisionnement,
     enregistrerEntrepot,
     definirRoute,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const entreprise = obtenirEntrepriseActive();
   const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
   const todayIso = dateDuJourDansFuseau(entreprise.settings.timezone);
@@ -577,26 +559,24 @@ export function PanneauStocksAvances({
         <div className="text-xs text-slate-500">
           {t('stocksEtBudgets.stocks.sousTitreValorisation', '', { methode: entreprise.settings.costingMethod })}
         </div>
-        {perms.peutEcrireComptabilite && (
-          <div className="flex flex-wrap items-center gap-2">
-            <BoutonSecondaire
-              onClick={() => {
-                const res = creerBonsCommandeReapprovisionnement();
-                if (res.ok) definirRoute('depenses', 'commandes');
-              }}
-            >
-              <ShoppingCart className="w-3.5 h-3.5" /> {stDict.commanderSousSeuil}
+        <div className="flex flex-wrap items-center gap-2">
+          <BoutonSecondaire
+            onClick={() => {
+              const res = creerBonsCommandeReapprovisionnement();
+              if (res.ok) definirRoute('depenses', 'commandes');
+            }}
+          >
+            <ShoppingCart className="w-3.5 h-3.5" /> {stDict.commanderSousSeuil}
+          </BoutonSecondaire>
+          {produitsKit.length > 0 && (
+            <BoutonSecondaire onClick={() => setKitCible(produitsKit[0])}>
+              <Boxes className="w-3.5 h-3.5" /> {stDict.assemblerKit}
             </BoutonSecondaire>
-            {produitsKit.length > 0 && (
-              <BoutonSecondaire onClick={() => setKitCible(produitsKit[0])}>
-                <Boxes className="w-3.5 h-3.5" /> {stDict.assemblerKit}
-              </BoutonSecondaire>
-            )}
-            <BoutonPrincipal onClick={() => setMultiOuvert(true)}>
-              <Layers className="w-3.5 h-3.5" /> {stDict.ajustementMulti}
-            </BoutonPrincipal>
-          </div>
-        )}
+          )}
+          <BoutonPrincipal onClick={() => setMultiOuvert(true)}>
+            <Layers className="w-3.5 h-3.5" /> {stDict.ajustementMulti}
+          </BoutonPrincipal>
+        </div>
       </div>
 
       <TableauDonnees
@@ -648,46 +628,41 @@ export function PanneauStocksAvances({
             key: 'act',
             header: stDict.colActions,
             align: 'right',
-            render: (p) =>
-              perms.peutEcrireComptabilite ? (
-                <div className="flex items-center justify-end gap-1.5">
-                  {p.type === 'lot' && (p.kitItems?.length || 0) > 0 && (
-                    <BoutonPrincipal onClick={() => setKitCible(p)}>
-                      <Wrench className="w-3 h-3" /> {stDict.assemblerBtn}
-                    </BoutonPrincipal>
-                  )}
-                  <BoutonSecondaire onClick={() => onSingleAdjust(p.id)}>{stDict.ajusterBtn}</BoutonSecondaire>
-                </div>
-              ) : (
-                <span className="text-[11px] text-slate-400">—</span>
-              ),
+            render: (p) => (
+              <div className="flex items-center justify-end gap-1.5">
+                {p.type === 'lot' && (p.kitItems?.length || 0) > 0 && (
+                  <BoutonPrincipal onClick={() => setKitCible(p)}>
+                    <Wrench className="w-3 h-3" /> {stDict.assemblerBtn}
+                  </BoutonPrincipal>
+                )}
+                <BoutonSecondaire onClick={() => onSingleAdjust(p.id)}>{stDict.ajusterBtn}</BoutonSecondaire>
+              </div>
+            ),
           },
         ]}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <Carte className="lg:col-span-5" title={stDict.titreEntrepots}>
-          {perms.peutEcrireComptabilite && (
-            <form onSubmit={gererAjoutEntrepot} className="grid grid-cols-3 gap-2 mb-3 text-xs">
-              <input
-                required
-                value={codeEntrepot}
-                onChange={(e) => setCodeEntrepot(e.target.value)}
-                placeholder={stDict.placeholderCodeEntrepot}
-                className="px-2 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <input
-                required
-                value={nomEntrepot}
-                onChange={(e) => setNomEntrepot(e.target.value)}
-                placeholder={stDict.placeholderNomEntrepot}
-                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
-              <BoutonPrincipal type="submit">
-                <IconeEntrepot className="w-3.5 h-3.5" /> {stDict.ajouterBtn}
-              </BoutonPrincipal>
-            </form>
-          )}
+          <form onSubmit={gererAjoutEntrepot} className="grid grid-cols-3 gap-2 mb-3 text-xs">
+            <input
+              required
+              value={codeEntrepot}
+              onChange={(e) => setCodeEntrepot(e.target.value)}
+              placeholder={stDict.placeholderCodeEntrepot}
+              className="px-2 py-1.5 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <input
+              required
+              value={nomEntrepot}
+              onChange={(e) => setNomEntrepot(e.target.value)}
+              placeholder={stDict.placeholderNomEntrepot}
+              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <BoutonPrincipal type="submit">
+              <IconeEntrepot className="w-3.5 h-3.5" /> {stDict.ajouterBtn}
+            </BoutonPrincipal>
+          </form>
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
             {(entreprise.warehouses || []).map((w) => (
               <div key={w.id} className="py-2 flex items-center justify-between">

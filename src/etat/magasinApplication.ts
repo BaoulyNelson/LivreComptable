@@ -25,7 +25,6 @@ import {
   obtenirRouteParDefautRole,
   peutAccederRoute,
 } from '../utilitaires/permissionsRoutes';
-import { calculerPermissionsLocales } from '../utilitaires/permissionsActions';
 import { creerActionsAchatsEtStocks } from './actions/actionsAchatsEtStocks';
 import { creerActionsAutomatisationEtEspace } from './actions/actionsAutomatisationEtEspace';
 import { creerActionsBanqueEtTaxes } from './actions/actionsBanqueEtTaxes';
@@ -153,7 +152,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     currentUserName: utilisateurInitial?.name || 'Nadège Jean-Louis',
     isSuperuser: false,
     isStaff: false,
-    permissions: calculerPermissionsLocales(utilisateurInitial?.role || 'Propriétaire', false),
     attachedCompaniesCount: 0,
     mustChangePassword: false,
     pendingInvitations: [],
@@ -258,9 +256,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: roleFinal,
           isSuperuser,
           isStaff,
-          permissions: authentifie
-            ? res.permissions ?? calculerPermissionsLocales(roleFinal, isSuperuser)
-            : null,
           attachedCompaniesCount,
           mustChangePassword: authentifie ? Boolean(res.mustChangePassword) : false,
           pendingInvitations: authentifie ? res.pendingInvitations || [] : [],
@@ -392,32 +387,14 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       }
     },
 
-    definirRoleUtilisateurActuel: (_role, _nom) => {
-      if (get().isAuthenticated) {
-        get().afficherNotification({
-          title: 'Action bloquée par la sécurité serveur',
-          description: 'Le rôle de session est contrôlé exclusivement par le serveur.',
-          variant: 'erreur',
-        });
-        return;
-      }
+    definirRoleUtilisateurActuel: (role, nom) =>
       set((s) => ({
-        currentUserRole: _role,
-        permissions: calculerPermissionsLocales(_role, s.isSuperuser),
+        currentUserRole: role,
         currentUserName:
-          _nom || (_role === 'Comptable externe' ? 'Me Réginald Saint-Cyr (CPA)' : s.currentUserName),
-      }));
-    },
+          nom || (role === 'Comptable externe' ? 'Me Réginald Saint-Cyr (CPA)' : s.currentUserName),
+      })),
 
     changerUtilisateurConnecte: (utilisateurId) => {
-      if (get().isAuthenticated && utilisateurId !== get().currentUserId) {
-        get().afficherNotification({
-          title: 'Changement de compte bloqué',
-          description: 'Utilisez la déconnexion ou la connexion avec identifiants pour changer de compte.',
-          variant: 'erreur',
-        });
-        return;
-      }
       const comp = get().obtenirEntrepriseActive();
       const cible = comp.users.find((u) => u.id === utilisateurId);
       if (!cible) return;
@@ -426,7 +403,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         currentUserId: cible.id,
         currentUserName: cible.name,
         currentUserRole: cible.role,
-        permissions: calculerPermissionsLocales(cible.role, Boolean(cible.isSuperuser)),
       });
       modifierEntrepriseActive((c) => ({
         ...c,
@@ -493,9 +469,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
           isStaff,
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(res.currentUserRole || get().currentUserRole, isSuperuser),
           attachedCompaniesCount,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -591,9 +564,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
           isStaff,
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(res.currentUserRole || get().currentUserRole, isSuperuser),
           attachedCompaniesCount,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -702,9 +672,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
           isStaff,
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(res.currentUserRole || get().currentUserRole, isSuperuser),
           attachedCompaniesCount,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -863,9 +830,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserId: uidFinal,
           currentUserName: res.currentUserName || parametres.fullName,
           currentUserRole: res.currentUserRole || 'Propriétaire',
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(res.currentUserRole || 'Propriétaire', Boolean(res.isSuperuser)),
           attachedCompaniesCount: res.attachedCompaniesCount ?? 1,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -928,12 +892,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser: Boolean(res.isSuperuser),
           isStaff: Boolean(res.isStaff),
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(
-              res.currentUserRole || get().currentUserRole,
-              Boolean(res.isSuperuser)
-            ),
           attachedCompaniesCount: attachedCount,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -1033,9 +991,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser,
           isStaff,
-          permissions:
-            res.permissions ??
-            calculerPermissionsLocales(res.currentUserRole || get().currentUserRole, isSuperuser),
           attachedCompaniesCount,
           mustChangePassword: Boolean(res.mustChangePassword),
           pendingInvitations: res.pendingInvitations || [],
@@ -1171,10 +1126,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             publicInvoiceToken: null,
             companySwitchCount: s.companySwitchCount + 1,
             currentUserRole: res.currentUserRole || res.role || s.currentUserRole,
-            permissions: calculerPermissionsLocales(
-              res.currentUserRole || res.role || s.currentUserRole,
-              s.isSuperuser
-            ),
             attachedCompaniesCount:
               res.attachedCompaniesCount ?? Math.max(1, s.attachedCompaniesCount),
             pendingInvitations:
@@ -1683,7 +1634,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         quickModal: null,
         isSuperuser: false,
         isStaff: false,
-        permissions: null,
         attachedCompaniesCount: 0,
         mustChangePassword: false,
         pendingInvitations: [],
@@ -1801,7 +1751,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         quickModal: null,
         searchOpen: false,
         companySwitchCount: etat.companySwitchCount + 1,
-        permissions: calculerPermissionsLocales(nouveauRole, etat.isSuperuser),
         ...(membreCible
           ? {
               currentUserId: membreCible.id,
@@ -1819,25 +1768,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
 
       if (etat.isAuthenticated) {
         void clientApi.definirEntrepriseActiveServeur(entrepriseId).then((resServeur) => {
-          if (resServeur.ok) {
-            set((s) => ({
-              ...(resServeur.pendingInvitations
-                ? { pendingInvitations: resServeur.pendingInvitations }
-                : {}),
-              ...(resServeur.currentUserRole
-                ? { currentUserRole: resServeur.currentUserRole }
-                : {}),
-              ...(resServeur.permissions
-                ? { permissions: resServeur.permissions }
-                : resServeur.currentUserRole
-                  ? {
-                      permissions: calculerPermissionsLocales(
-                        resServeur.currentUserRole,
-                        s.isSuperuser
-                      ),
-                    }
-                  : {}),
-            }));
+          if (resServeur.ok && resServeur.pendingInvitations) {
+            set({ pendingInvitations: resServeur.pendingInvitations });
           }
         });
         void get().rafraichirMonAbonnement();
@@ -1886,7 +1818,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
             ? {
                 currentUserRole: membreActuel.role,
                 currentUserName: membreActuel.name,
-                permissions: calculerPermissionsLocales(membreActuel.role, s.isSuperuser),
               }
             : {}),
         }));
@@ -2013,7 +1944,6 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
                 currentUserId: userFrais.id,
                 currentUserName: userFrais.name,
                 currentUserRole: userFrais.role,
-                permissions: calculerPermissionsLocales(userFrais.role, Boolean(userFrais.isSuperuser)),
               }
             : {}),
         });

@@ -102,10 +102,7 @@ def _synchroniser_session_admin(request, utilisateur: Utilisateur) -> None:
 
 
 def _generer_reponse_tokens(utilisateur: Utilisateur) -> dict:
-    from apps.noyau.matrice_rbac import calculer_permissions_role
-
     refresh = RefreshToken.for_user(utilisateur)
-    membres = list(utilisateur.appartenances.select_related("entreprise").filter(is_active=True))
     appartenances = [
         {
             "entreprise_id": str(m.entreprise_id),
@@ -113,29 +110,13 @@ def _generer_reponse_tokens(utilisateur: Utilisateur) -> dict:
             "role": m.role,
             "plan_tier": m.plan_tier,
         }
-        for m in membres
+        for m in utilisateur.appartenances.select_related("entreprise").filter(is_active=True)
     ]
-    membre_actif = next(
-        (m for m in membres if m.entreprise_id == getattr(utilisateur, "last_active_company_id", None)),
-        membres[0] if membres else None,
-    )
-    role_actif = (
-        membre_actif.role
-        if membre_actif
-        else ("Superutilisateur plateforme" if utilisateur.is_superuser else "Lecture seule")
-    )
-    if membre_actif:
-        refresh["company_id"] = str(membre_actif.entreprise_id)
-        refresh["role"] = membre_actif.role
-
     return {
         "access": str(refresh.access_token),
         "refresh": str(refresh),
         "utilisateur": UtilisateurSerializer(utilisateur).data,
         "entreprises": appartenances,
-        "companyId": str(membre_actif.entreprise_id) if membre_actif else None,
-        "currentUserRole": role_actif,
-        "permissions": calculer_permissions_role(role_actif, is_superuser=bool(utilisateur.is_superuser)),
         "isSuperuser": bool(utilisateur.is_superuser),
         "isStaff": bool(utilisateur.is_staff),
         "attachedCompaniesCount": len(appartenances),

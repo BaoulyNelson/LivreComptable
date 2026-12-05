@@ -27,7 +27,6 @@ import {
   calculerSyntheseTaxes,
   identifiantSuivantMoteur,
 } from '../moteur/moteurComptable';
-import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import {
   dateDuJourDansFuseau,
   formaterDateFr,
@@ -41,11 +40,7 @@ export function PageTaxes() {
     enregistrerTauxTaxe,
     creerDeclarationTaxe,
     payerDeclarationTaxe,
-    currentUserRole,
-    isSuperuser,
-    permissions,
   } = utiliserMagasinApplication();
-  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { langue, dict, t } = utiliserTraduction();
   const tx = dict.taxes;
   const intlLocale = langue === 'en' ? 'en-US' : langue === 'es' ? 'es-ES' : 'fr-FR';
@@ -118,20 +113,18 @@ export function PageTaxes() {
           authority: taxAuthority,
         })}
         actions={
-          perms.peutEcrireTaxes ? (
-            <>
-              <BoutonSecondaire onClick={() => setNewTaxOpen(true)}>
-                <Plus className="w-4 h-4" /> {tx.nouveauTaux}
-              </BoutonSecondaire>
-              <BoutonPrincipal
-                onClick={() =>
-                  creerDeclarationTaxe(periodRange.startDate, periodRange.endDate, periodRange.periodLabel)
-                }
-              >
-                {t('taxes.preparerDeclaration', '', { periode: periodRange.periodLabel })}
-              </BoutonPrincipal>
-            </>
-          ) : undefined
+          <>
+            <BoutonSecondaire onClick={() => setNewTaxOpen(true)}>
+              <Plus className="w-4 h-4" /> {tx.nouveauTaux}
+            </BoutonSecondaire>
+            <BoutonPrincipal
+              onClick={() =>
+                creerDeclarationTaxe(periodRange.startDate, periodRange.endDate, periodRange.periodLabel)
+              }
+            >
+              {t('taxes.preparerDeclaration', '', { periode: periodRange.periodLabel })}
+            </BoutonPrincipal>
+          </>
         }
       />
 
@@ -327,19 +320,15 @@ export function PageTaxes() {
               align: 'right',
               render: (d) =>
                 d.status !== 'payée' ? (
-                  perms.peutEcrireTaxes ? (
-                    <BoutonPrincipal
-                      disabled={!company.bankAccounts[0]?.id}
-                      onClick={() => {
-                        const bankId = company.bankAccounts[0]?.id;
-                        if (bankId) payerDeclarationTaxe(d.id, bankId, todayIso);
-                      }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> {tx.declarerPayer}
-                    </BoutonPrincipal>
-                  ) : (
-                    <span className="text-xs text-slate-400">—</span>
-                  )
+                  <BoutonPrincipal
+                    disabled={!company.bankAccounts[0]?.id}
+                    onClick={() => {
+                      const bankId = company.bankAccounts[0]?.id;
+                      if (bankId) payerDeclarationTaxe(d.id, bankId, todayIso);
+                    }}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> {tx.declarerPayer}
+                  </BoutonPrincipal>
                 ) : (
                   <span className="text-xs text-slate-400">
                     {t('taxes.regleeLe', '', { date: formaterDateFr(d.paidAt || '') })}

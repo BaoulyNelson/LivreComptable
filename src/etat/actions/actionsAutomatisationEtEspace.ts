@@ -22,7 +22,6 @@ import type {
   DocumentVente,
   InvitationUtilisateur,
   LigneEcriture,
-  PlanificationRapport,
   TacheInterne,
   VueRapportEnregistree,
 } from '../../types/comptabilite';
@@ -31,8 +30,6 @@ import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMag
 type ActionsAutomatisationEtEspace = Pick<
   EtatMagasinApplication,
   | 'ajouterPieceJointe'
-  | 'supprimerPieceJointeLocal'
-  | 'definirRapportsPlanifies'
   | 'basculerIntegration'
   | 'basculerChecklistComptable'
   | 'ajouterCommentaireComptable'
@@ -67,26 +64,12 @@ export function creerActionsAutomatisationEtEspace(
     ajouterPieceJointe: (piece) => {
       ctx.modifierEntrepriseActive((c) => ({
         ...c,
-        attachments: [piece, ...(c.attachments || []).filter((a) => a.id !== piece.id)],
+        attachments: [piece, ...c.attachments],
       }));
       ctx.lireEtat().afficherNotification({
         title: traduire('notifications.pieceJointeAjoutee', { nom: piece.fileName }),
         variant: 'succes',
       });
-    },
-
-    supprimerPieceJointeLocal: (pieceId) => {
-      ctx.modifierEntrepriseActive((c) => ({
-        ...c,
-        attachments: (c.attachments || []).filter((a) => a.id !== pieceId),
-      }));
-    },
-
-    definirRapportsPlanifies: (schedules: PlanificationRapport[]) => {
-      ctx.modifierEntrepriseActive((c) => ({
-        ...c,
-        reportSchedules: schedules,
-      }));
     },
 
     basculerIntegration: (id) => {
