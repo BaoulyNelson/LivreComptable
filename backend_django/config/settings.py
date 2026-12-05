@@ -132,6 +132,7 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
+STATICFILES_DIRS = [BASE_DIR / "static"] if (BASE_DIR / "static").is_dir() else []
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
@@ -141,7 +142,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # DRF & Authentification JWT Bearer partagée entre Web, PWA, Desktop et Mobile
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "apps.utilisateurs.authentication.ClairLivreJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
@@ -252,6 +253,9 @@ GEMINI_MODEL_ASSISTANT = (os.environ.get("GEMINI_MODEL_ASSISTANT") or "gemini-2.
 
 # Connexion démo rapide (/api/v1/auth/connexion-rapide/) — strictement opt-in et désactivée hors DEBUG
 ALLOW_DEMO_QUICK_LOGIN = _env_bool("ALLOW_DEMO_QUICK_LOGIN", default=False) and DEBUG
+
+# Flux bancaire simulé dans les snapshots — désactivé hors DEBUG
+ALLOW_SIMULATED_BANK_FEED = _env_bool("ALLOW_SIMULATED_BANK_FEED", default=False) and DEBUG
 
 LOGGING = {
     "version": 1,

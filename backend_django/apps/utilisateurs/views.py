@@ -112,6 +112,7 @@ def _generer_reponse_tokens(
     workspace: dict | None = None,
 ) -> dict:
     refresh = RefreshToken.for_user(utilisateur)
+    refresh["credential_version"] = int(getattr(utilisateur, "credential_version", 0) or 0)
     access_str = str(refresh.access_token)
     membres_qs = list(
         utilisateur.appartenances.select_related("entreprise").filter(is_active=True)
@@ -1873,19 +1874,31 @@ class DefinirMotDePasseView(APIView):
         utilisateur.set_password(new_password)
         utilisateur.password_updated_at = maintenant
         utilisateur.must_change_password = False
-        utilisateur.save(update_fields=["password", "password_updated_at", "must_change_password"])
-        if revoke_other:
-            revoquer_jetons_utilisateur(utilisateur)
+        utilisateur.credential_version = int(getattr(utilisateur, "credential_version", 0) or 0) + 1
+        utilisateur.save(
+            update_fields=["password", "password_updated_at", "must_change_password", "credential_version"]
+        )
+        revoquer_jetons_utilisateur(utilisateur)
+        nouveau_refresh = RefreshToken.for_user(utilisateur)
+        nouveau_refresh["credential_version"] = utilisateur.credential_version
+        nouvel_access = str(nouveau_refresh.access_token)
         payload_snap = synchroniser_champs_mdp_snapshot(utilisateur)
         _enregistrer_audit_utilisateur(
             utilisateur,
             action_audit=JournalAudit.Action.MODIFICATION,
             entity_type="Sécurité utilisateur",
-            after_summary="Mot de passe modifié" if avait_mdp else "Mot de passe local défini",
+            after_summary=(
+                "Mot de passe modifié (anciennes sessions révoquées)"
+                if avait_mdp
+                else "Mot de passe local défini (anciennes sessions révoquées)"
+            ),
         )
         return Response(
             {
                 "ok": True,
+                "sessionToken": nouvel_access,
+                "access": nouvel_access,
+                "refresh": str(nouveau_refresh),
                 "has_usable_password": True,
                 "mustChangePassword": False,
                 "passwordUpdatedAt": maintenant.isoformat(),
@@ -2133,7 +2146,10 @@ class ReinitialiserMotDePasseView(APIView):
         utilisateur.set_password(new_password)
         utilisateur.password_updated_at = maintenant
         utilisateur.must_change_password = False
-        utilisateur.save(update_fields=["password", "password_updated_at", "must_change_password"])
+        utilisateur.credential_version = int(getattr(utilisateur, "credential_version", 0) or 0) + 1
+        utilisateur.save(
+            update_fields=["password", "password_updated_at", "must_change_password", "credential_version"]
+        )
         revoquer_jetons_utilisateur(utilisateur)
         synchroniser_champs_mdp_snapshot(utilisateur)
         _enregistrer_audit_utilisateur(
@@ -2395,7 +2411,10 @@ class AdminReinitialiserMotDePasseMembreView(APIView):
         cible.set_password(temp_password)
         cible.password_updated_at = maintenant
         cible.must_change_password = must_change
-        cible.save(update_fields=["password", "password_updated_at", "must_change_password"])
+        cible.credential_version = int(getattr(cible, "credential_version", 0) or 0) + 1
+        cible.save(
+            update_fields=["password", "password_updated_at", "must_change_password", "credential_version"]
+        )
         if revoke_sessions:
             revoquer_jetons_utilisateur(cible)
         payload_snap = synchroniser_champs_mdp_snapshot(cible)

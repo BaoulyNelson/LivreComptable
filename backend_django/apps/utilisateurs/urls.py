@@ -1,6 +1,6 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenRefreshView
+from .authentication import ClairLivreTokenRefreshView
 from .views import (
     AccepterInvitationView,
     AdminCreerMembreDirectView,
@@ -59,7 +59,7 @@ urlpatterns = [
         AdminReinitialiserMotDePasseMembreView.as_view(),
         name="auth-membres-reinitialiser-mdp",
     ),
-    path("jeton/rafraichir/", TokenRefreshView.as_view(), name="auth-refresh"),
+    path("jeton/rafraichir/", ClairLivreTokenRefreshView.as_view(), name="auth-refresh"),
     path("profil/", ProfilUtilisateurView.as_view(), name="auth-profil"),
     path(
         "profil/telephone/demander-otp/",

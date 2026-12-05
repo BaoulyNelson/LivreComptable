@@ -29,6 +29,8 @@ backend_django/
 ├── requirements.txt              # Dépendances Python (Django, DRF, PyMySQL, JWT, etc.)
 ├── .env.example                  # Modèle de variables d'environnement (MySQL, JWT, CORS)
 ├── README.md                     # Documentation du backend
+├── static/images/logo.png        # Logo statique de la plateforme
+├── templates/admin/              # Gabarit d'administration Django
 ├── config/
 │   ├── __init__.py               # Enregistrement automatique de PyMySQL comme MySQLdb
 │   ├── settings.py               # Configuration MySQL, DRF, SimpleJWT, CORS/CSRF, médias
@@ -36,8 +38,8 @@ backend_django/
 │   ├── wsgi.py                   # Point d'entrée WSGI (Gunicorn)
 │   └── asgi.py                   # Point d'entrée ASGI
 └── apps/
-    ├── noyau/                    # Plateforme, entreprises, devises, taxes, périodes, audit SHA-256
-    ├── utilisateurs/             # Utilisateurs, 9 rôles RBAC, invitations, JWT & Google OAuth
+    ├── noyau/                    # Plateforme, entreprises, snapshot, validations_dates, assistant IA, initialiser_plateforme
+    ├── utilisateurs/             # Utilisateurs, 9 rôles RBAC, invitations, JWT révocable (credential_version), OTP SMS & Google OAuth
     ├── comptabilite/             # Plan comptable, écritures scellées, extourne, balance, budgets
     ├── ventes/                   # Clients, produits/kits, stocks, devis/factures, encaissements
     ├── achats/                   # Fournisseurs, commandes, réceptions 3-voies, dépenses, notes de frais
@@ -114,11 +116,14 @@ GOOGLE_OAUTH_CLIENT_ID=
 ```bash
 python manage.py makemigrations noyau utilisateurs comptabilite ventes achats banque paie_projets
 python manage.py migrate
-python manage.py createsuperuser
+python manage.py initialiser_plateforme
+# Ou manuellement : python manage.py createsuperuser
 python manage.py runserver 0.0.0.0:8000
 ```
 
-Le serveur API est accessible sur `http://127.0.0.1:8000`.
+La commande `initialiser_plateforme` initialise `PlateformeConfig` et crée (ou réinitialise si `DJANGO_BOOTSTRAP_SUPERUSER_RESET_PASSWORD=true`) le superutilisateur lorsque `DJANGO_BOOTSTRAP_SUPERUSER_EMAIL` et `DJANGO_BOOTSTRAP_SUPERUSER_PASSWORD` sont renseignés dans `.env`.
+
+Le serveur API est accessible sur `http://127.0.0.1:8000` (santé : `GET /api/v1/sante/`).
 
 ### Lancement en production (Gunicorn)
 
@@ -152,7 +157,9 @@ Lancez ensuite le serveur frontend (`npm run dev` sur le port `3000`). Toutes le
 ### Système & Documentation
 | Méthode | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/sante/` | État de santé de l'API |
+| `GET` | `/api/v1/sante/` | État de santé de l'API (`{"service": "clairlivre-django", "statut": "ok"}`) |
+| `GET` | `/api/v1/geo-defaults/` | Valeurs régionales initiales détectées |
+| `POST` | `/api/v1/assistant/question/` | Assistant comptable IA Gemini (authentifié, isolé par entreprise) |
 | `GET` | `/api/v1/schema/` | Schéma OpenAPI 3 (JSON/YAML) |
 | `GET` | `/api/v1/docs/` | Interface interactive Swagger UI |
 
@@ -160,17 +167,25 @@ Lancez ensuite le serveur frontend (`npm run dev` sur le port `3000`). Toutes le
 | Méthode | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/api/v1/auth/connexion/` | Connexion par adresse e-mail **ou** nom d'utilisateur + mot de passe (JWT `access` / `refresh`) |
+| `POST` | `/api/v1/auth/connexion-rapide/` | Connexion démo rapide (strictement si `DJANGO_DEBUG=true` et `ALLOW_DEMO_QUICK_LOGIN=true`, comptes non-admin) |
 | `POST` | `/api/v1/auth/telephone/connexion/` | Étape 1 téléphone : vérifie téléphone vérifié + mot de passe, envoie OTP SMS et retourne `challenge_id` |
 | `POST` | `/api/v1/auth/telephone/verifier-otp/` | Étape 2 téléphone : valide le code SMS à 6 chiffres et émet les jetons JWT |
 | `POST` | `/api/v1/auth/telephone/renvoyer-otp/` | Renvoie un nouveau code OTP SMS (cooldown 60 s, invalide le précédent) |
 | `POST` | `/api/v1/auth/deconnexion/` | Mise sur liste noire du refresh token |
 | `POST` | `/api/v1/auth/inscription/` | Création d'un compte et d'une nouvelle entreprise |
 | `POST` | `/api/v1/auth/invitation/` | Acceptation d'invitation par code ou e-mail (`accepter-invitation/` alias) |
+| `POST` | `/api/v1/auth/invitation/verifier/` | Vérification d'un code d'invitation |
+| `GET` | `/api/v1/auth/mes-invitations/` | Liste des invitations en attente (`POST .../{id}/repondre/` pour accepter/refuser) |
 | `POST` | `/api/v1/auth/google/` | Authentification Google OAuth (`id_token` vérifié serveur) |
-| `POST` | `/api/v1/auth/jeton/rafraichir/` | Renouvellement du jeton JWT |
+| `POST` | `/api/v1/auth/mot-de-passe/` | Changement / définition de mot de passe (incrémente `credential_version`, révoque les anciens JWT et émet un jeton neuf) |
+| `POST` | `/api/v1/auth/mot-de-passe/oublie/` | Demande de code OTP de réinitialisation (`.../renvoyer/` pour renvoyer) |
+| `POST` | `/api/v1/auth/mot-de-passe/reinitialiser/` | Validation du code et nouveau mot de passe (révocation globale des JWT) |
+| `POST` | `/api/v1/auth/jeton/rafraichir/` | Renouvellement du jeton JWT (vérifie `credential_version` et `must_change_password`) |
 | `GET` / `PATCH` | `/api/v1/auth/profil/` | Lecture et mise à jour du profil (`username`, photo, téléphone, bio, 2FA) |
 | `POST` | `/api/v1/auth/profil/telephone/demander-otp/` | Enregistre un numéro E.164 (`phone_verified=False`) et envoie un SMS de vérification |
 | `POST` | `/api/v1/auth/profil/telephone/verifier-otp/` | Valide le code SMS reçu et active `phone_verified=True` sur le profil |
+| `POST` | `/api/v1/auth/membres/creer/` | Création directe d'un membre par un administrateur |
+| `POST` | `/api/v1/auth/membres/{id}/reinitialiser-mot-de-passe/` | Réinitialisation / mot de passe temporaire d'un membre (incrémente `credential_version`) |
 | CRUD | `/api/v1/auth/membres/` | Gestion des membres et rôles d'entreprise |
 | CRUD | `/api/v1/auth/invitations/` | Envoi et révocation (`POST .../revoquer/`) des invitations |
 
@@ -229,7 +244,9 @@ Lancez ensuite le serveur frontend (`npm run dev` sur le port `3000`). Toutes le
 1. **Isolation multi-entreprises (`X-Company-Id`)** : chaque requête métier passe par la permission `EstMembreEntreprise`, qui vérifie que l'utilisateur authentifié possède un `MembreEntreprise` actif pour l'entreprise demandée (`X-Company-Id` ou `?entreprise=`).
 2. **Contrôle d'accès RBAC (9 rôles)** : `Propriétaire`, `Administrateur`, `Comptable`, `Gestionnaire de ventes`, `Gestionnaire d'achats`, `Caissier`, `Employé`, `Lecture seule`, `Comptable externe`.
 3. **Montants exacts en centimes** : tous les montants comptables sont stockés en `BigIntegerField` (centimes) afin d'éliminer toute erreur d'arrondi flottant.
-4. **Invariants comptables serveur** :
-   - Impossibilité de poster ou d'extourner dans une `PeriodeFiscale` verrouillée.
-   - Équilibre strict `débit == crédit` exigé sur chaque `EcritureComptable` (minimum 2 lignes non nulles).
-   - Immutabilité des écritures comptables validées (correction uniquement par extourne) et chaînage cryptographique **SHA-256** (`chain_index`, `previous_hash`, `hash`) sur les écritures et le `JournalAudit`.
+4. **Invariants comptables serveur (`validations_dates.py` & modèles)** :
+   - Impossibilité de poster ou d'extourner dans une `PeriodeFiscale` verrouillée ou hors période configurée (vérifié aussi sur `PUT /api/v1/noyau/espace/`).
+   - Équilibre strict `débit == crédit` exigé sur chaque écriture en centimes entiers positifs (minimum 2 lignes non nulles).
+   - Unicité des numéros de documents, ordre chronologique devis → facture → paiement, et seuils d'approbation d'achats contrôlés selon le rôle SQL serveur.
+   - Immutabilité des écritures et documents validés (correction uniquement par extourne / contre-passation) et chaînage cryptographique **SHA-256** (`chain_index`, `previous_hash`, `hash`) sur les écritures et le `JournalAudit`.
+5. **Révocation globale des JWT (`credential_version`)** : `ClairLivreJWTAuthentication` et `ClairLivreTokenRefreshSerializer` invalident immédiatement tous les jetons existants dès qu'un mot de passe est modifié ou réinitialisé, et bloquent les comptes avec mot de passe temporaire (`must_change_password=True`) hors routes de renouvellement.

@@ -794,6 +794,9 @@ export const clientApi = {
       ok?: boolean;
       error?: string;
       detail?: string;
+      sessionToken?: string;
+      access?: string;
+      refresh?: string;
       workspace?: InstantaneEspace;
       hasUsablePassword?: boolean;
       mustChangePassword?: boolean;
@@ -814,6 +817,10 @@ export const clientApi = {
         ok: false,
         error: extraireMessageErreurApi(res.data, 'Impossible de modifier le mot de passe.'),
       };
+    }
+    const nouveauJeton = res.data.sessionToken || res.data.access;
+    if (nouveauJeton) {
+      definirContexteApi({ token: nouveauJeton });
     }
     return {
       ok: true,

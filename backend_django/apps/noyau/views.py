@@ -16,6 +16,7 @@ from .services_snapshot import (
     enregistrer_entreprise_dans_snapshot,
     synchroniser_langue_utilisateur_depuis_snapshot,
 )
+from .validations_dates import valider_dates_snapshot
 from .models import (
     CentreCout,
     DeclarationTaxe,
@@ -80,6 +81,47 @@ def _resoudre_acces_entreprise_snapshot(user, cid: str, comp_val: dict | None, a
                 return True, str(u.get("role") or "Employé"), ent_sql
 
     return False, None, None
+
+
+def _construire_roles_snapshot_serveur(user, companies: dict, anciennes_entreprises: dict) -> dict[str, str]:
+    """Résout les rôles utilisateur par entreprise uniquement depuis SQL ou l'ancien snapshot serveur."""
+    roles: dict[str, str] = {}
+    if getattr(user, "is_superuser", False):
+        return {str(cid): "Propriétaire" for cid in companies}
+
+    appartenances = list(
+        user.appartenances.select_related("entreprise").filter(is_active=True)
+    )
+    email_u = (getattr(user, "email", "") or "").strip().lower()
+    uid_str = str(getattr(user, "id", ""))
+
+    for cid in companies:
+        cid_str = str(cid)
+        ancien_comp = (
+            anciennes_entreprises.get(cid)
+            if isinstance(anciennes_entreprises.get(cid), dict)
+            else None
+        )
+        ancien_nom = str(((ancien_comp or {}).get("settings") or {}).get("name") or "").strip().lower()
+        role_trouve = None
+        for m in appartenances:
+            if str(m.entreprise_id) == cid_str or (
+                ancien_nom and (m.entreprise.name or "").strip().lower() == ancien_nom
+            ):
+                role_trouve = m.role
+                break
+        if role_trouve is None and isinstance(ancien_comp, dict):
+            for u in ancien_comp.get("users") or []:
+                if not isinstance(u, dict) or not u.get("isActive", True):
+                    continue
+                if str(u.get("id") or "") == uid_str or (
+                    email_u and str(u.get("email") or "").strip().lower() == email_u
+                ):
+                    role_trouve = str(u.get("role") or "Employé")
+                    break
+        if role_trouve:
+            roles[cid_str] = role_trouve
+    return roles
 
 
 
@@ -305,6 +347,13 @@ class EspaceSnapshotView(APIView):
                         comp_val[cle_prot] = ancien_comp[cle_prot]
                     else:
                         comp_val.pop(cle_prot, None)
+
+        roles_par_entreprise = _construire_roles_snapshot_serveur(
+            request.user,
+            payload["companies"] if isinstance(payload.get("companies"), dict) else {},
+            anciennes_entreprises,
+        )
+        valider_dates_snapshot(payload, ancien_payload, roles_par_entreprise)
 
         snap.schema_version = int(payload.get("schemaVersion") or payload.get("version") or 3)
         snap.payload = payload
