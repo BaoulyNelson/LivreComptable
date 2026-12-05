@@ -29,10 +29,53 @@ class DemandeContactSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+_PLATEFORME_CAMEL_TO_SNAKE = {
+    "platformName": "platform_name",
+    "logoDataUrl": "logo_data_url",
+    "accentColor": "accent_color",
+    "supportEmail": "support_email",
+    "supportPhone": "support_phone",
+    "cityCountry": "city_country",
+    "defaultCurrency": "default_currency",
+    "copyrightText": "copyright_text",
+    "legalNotice": "legal_notice",
+    "allowPublicSignup": "allow_public_signup",
+    "maintenanceNotice": "maintenance_notice",
+}
+
+
 class PlateformeConfigSerializer(serializers.ModelSerializer):
     class Meta:
         model = PlateformeConfig
         fields = "__all__"
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict):
+            mapped = dict(data)
+            for camel, snake in _PLATEFORME_CAMEL_TO_SNAKE.items():
+                if camel in mapped and snake not in mapped:
+                    mapped[snake] = mapped.pop(camel)
+            data = mapped
+        return super().to_internal_value(data)
+
+    def to_representation(self, instance):
+        return {
+            "id": instance.id,
+            "platformName": instance.platform_name,
+            "tagline": instance.tagline,
+            "description": instance.description,
+            "logoDataUrl": instance.logo_data_url or "",
+            "accentColor": instance.accent_color,
+            "supportEmail": instance.support_email,
+            "supportPhone": instance.support_phone or "",
+            "cityCountry": instance.city_country or "",
+            "defaultCurrency": instance.default_currency,
+            "copyrightText": instance.copyright_text,
+            "legalNotice": instance.legal_notice,
+            "allowPublicSignup": bool(instance.allow_public_signup),
+            "maintenanceNotice": instance.maintenance_notice or "",
+            "updatedAt": instance.updated_at.isoformat() if instance.updated_at else None,
+        }
 
     def validate_default_currency(self, value: str) -> str:
         norm = (value or "").strip().upper()

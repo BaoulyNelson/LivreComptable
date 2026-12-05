@@ -7,6 +7,7 @@ from .views import (
     AdminReinitialiserMotDePasseMembreView,
     ConnexionGoogleView,
     ConnexionJwtView,
+    ConnexionRapideView,
     ConnexionTelephoneView,
     DeconnexionJwtView,
     DefinirMotDePasseView,
@@ -32,6 +33,7 @@ router.register("invitations", InvitationViewSet, basename="invitation")
 
 urlpatterns = [
     path("connexion/", ConnexionJwtView.as_view(), name="auth-connexion"),
+    path("connexion-rapide/", ConnexionRapideView.as_view(), name="auth-connexion-rapide"),
     path("telephone/connexion/", ConnexionTelephoneView.as_view(), name="auth-telephone-connexion"),
     path("telephone/verifier-otp/", VerifierOtpTelephoneView.as_view(), name="auth-telephone-verifier-otp"),
     path("telephone/renvoyer-otp/", RenvoyerOtpTelephoneView.as_view(), name="auth-telephone-renvoyer-otp"),

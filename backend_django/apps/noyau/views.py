@@ -10,6 +10,12 @@ from apps.utilisateurs.services_invitations import (
     synchroniser_invitations_snapshot_vers_db,
 )
 from .packs_pays import resoudre_geo_depuis_requete
+from .services_snapshot import (
+    assurer_entreprises_utilisateur_dans_snapshot,
+    calculer_octets_snapshot,
+    enregistrer_entreprise_dans_snapshot,
+    synchroniser_langue_utilisateur_depuis_snapshot,
+)
 from .models import (
     CentreCout,
     DeclarationTaxe,
@@ -168,7 +174,16 @@ class EspaceSnapshotView(APIView):
             or ""
         ).strip()
 
-        payload_retour = dict(snap.payload) if (isinstance(snap.payload, dict) and snap.payload.get("companies")) else None
+        payload_assure = assurer_entreprises_utilisateur_dans_snapshot(request.user, appartenances)
+        payload_retour = (
+            dict(payload_assure)
+            if (isinstance(payload_assure, dict) and payload_assure.get("companies"))
+            else (
+                dict(snap.payload)
+                if (isinstance(snap.payload, dict) and snap.payload.get("companies"))
+                else None
+            )
+        )
         role_courant = "Superutilisateur plateforme" if request.user.is_superuser else "Employé"
 
         if payload_retour and isinstance(payload_retour.get("companies"), dict):
@@ -250,6 +265,7 @@ class EspaceSnapshotView(APIView):
                 "pendingInvitations": pending_invitations,
                 "platform": plateforme_data,
                 "workspace": payload_retour,
+                "usedBytes": calculer_octets_snapshot(payload_retour),
                 "updatedAt": snap.updated_at.isoformat(),
             }
         )
@@ -294,7 +310,14 @@ class EspaceSnapshotView(APIView):
         snap.payload = payload
         snap.save(update_fields=["schema_version", "payload", "updated_at"])
         synchroniser_invitations_snapshot_vers_db(payload)
-        return Response({"ok": True, "updatedAt": snap.updated_at.isoformat()})
+        synchroniser_langue_utilisateur_depuis_snapshot(request.user, payload)
+        return Response(
+            {
+                "ok": True,
+                "usedBytes": calculer_octets_snapshot(payload),
+                "updatedAt": snap.updated_at.isoformat(),
+            }
+        )
 
 
 class EntrepriseActiveView(APIView):
@@ -373,17 +396,67 @@ class EntrepriseViewSet(viewsets.ModelViewSet):
     roles_autorises = ROLES_ADMINISTRATION
     roles_lecture = ROLES_TOUS
 
+    def get_permissions(self):
+        if self.action == "create":
+            return [permissions.IsAuthenticated()]
+        return super().get_permissions()
+
     def get_queryset(self):
         return Entreprise.objects.filter(membres__utilisateur=self.request.user, membres__is_active=True).distinct()
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
         from apps.utilisateurs.models import MembreEntreprise
 
+        camel_map = {
+            "primaryCurrency": "primary_currency",
+            "secondaryCurrencies": "secondary_currencies",
+            "countryCode": "country_code",
+            "dateFormat": "date_format",
+            "countryPackCode": "country_pack_code",
+            "accountingStandard": "accounting_standard",
+            "taxIdLabel": "tax_id_label",
+            "indirectTaxLabel": "indirect_tax_label",
+            "taxAuthorityName": "tax_authority_name",
+            "fiscalYearStartMonth": "fiscal_year_start_month",
+            "fiscalYearLabel": "fiscal_year_label",
+            "registreCommerce": "registre_commerce",
+            "expenseApprovalThresholdCents": "expense_approval_threshold_cents",
+            "logoDataUrl": "logo_data_url",
+        }
+        data = dict(request.data) if isinstance(request.data, dict) else request.data
+        if isinstance(data, dict):
+            for camel, snake in camel_map.items():
+                if camel in data and snake not in data:
+                    data[snake] = data.pop(camel)
+
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
         entreprise = serializer.save()
         MembreEntreprise.objects.get_or_create(
-            utilisateur=self.request.user,
+            utilisateur=request.user,
             entreprise=entreprise,
             defaults={"role": MembreEntreprise.Role.PROPRIETAIRE, "is_active": True},
+        )
+        request.user.last_active_company = entreprise
+        request.user.save(update_fields=["last_active_company"])
+        workspace = enregistrer_entreprise_dans_snapshot(
+            entreprise,
+            request.user,
+            role=MembreEntreprise.Role.PROPRIETAIRE,
+            set_active=True,
+        )
+        nb_dossiers = request.user.appartenances.filter(is_active=True).count()
+        headers = self.get_success_headers(serializer.data)
+        return Response(
+            {
+                **serializer.data,
+                "ok": True,
+                "companyId": str(entreprise.id),
+                "attachedCompaniesCount": nb_dossiers,
+                "workspace": workspace,
+            },
+            status=status.HTTP_201_CREATED,
+            headers=headers,
         )
 
     def perform_update(self, serializer):

@@ -1,0 +1,394 @@
+"""Endpoint direct Django pour l'assistant IA comptable Gemini (/api/v1/assistant/question/)."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+from django.conf import settings
+from django.utils import timezone
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.utilisateurs.services_otp import (
+    ErreurLimiteDebit,
+    enregistrer_evenement_limite,
+    verifier_limite,
+)
+from apps.utilisateurs.services_telephone import extraire_ip_cliente
+
+from .models import EspaceSnapshot
+from .services_snapshot import assurer_entreprises_utilisateur_dans_snapshot
+from .utils_timezone import normaliser_langue
+
+logger = logging.getLogger("clairlivre.assistant")
+
+_MODEL_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$")
+_AI_RATE_LIMIT_IP_15M = 40
+_AI_RATE_LIMIT_USER_15M = 30
+_MAX_QUESTION_CHARS = 4000
+_MAX_HISTORY_ITEMS = 12
+
+
+def _formater_centimes(centimes: int, devise: str) -> str:
+    montant = centimes / 100.0
+    return f"{montant:,.2f} {devise}".replace(",", " ")
+
+
+def _calculer_diagnostics_entreprise(comp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    settings_comp = comp.get("settings") or {}
+    devise = str(settings_comp.get("primaryCurrency") or "USD").upper()
+    date_ref = timezone.now().date().isoformat()
+
+    accounts = {
+        str(a.get("id") or a.get("code") or ""): a
+        for a in (comp.get("accounts") or [])
+        if isinstance(a, dict)
+    }
+    ecritures = [e for e in (comp.get("journalEntries") or []) if isinstance(e, dict)]
+    audit_logs = [a for a in (comp.get("auditLogs") or []) if isinstance(a, dict)]
+
+    total_debit = 0
+    total_credit = 0
+    soldes_par_type: dict[str, int] = {
+        "Actif": 0,
+        "Passif": 0,
+        "Capitaux propres": 0,
+        "Produit": 0,
+        "Charge": 0,
+    }
+    for e in ecritures:
+        if str(e.get("status") or "validée").lower() in {"brouillon", "annulée"}:
+            continue
+        for ligne in e.get("lines") or []:
+            if not isinstance(ligne, dict):
+                continue
+            d = int(ligne.get("debitCents") or ligne.get("debit") or 0)
+            c = int(ligne.get("creditCents") or ligne.get("credit") or 0)
+            total_debit += d
+            total_credit += c
+            compte = accounts.get(str(ligne.get("accountId") or ligne.get("accountCode") or ""))
+            if compte:
+                ctype = str(compte.get("type") or "")
+                if ctype in {"Actif", "Charge"}:
+                    soldes_par_type[ctype] = soldes_par_type.get(ctype, 0) + (d - c)
+                elif ctype in {"Passif", "Capitaux propres", "Produit"}:
+                    soldes_par_type[ctype] = soldes_par_type.get(ctype, 0) + (c - d)
+
+    ecart_bilan = total_debit - total_credit
+    resultat_net = soldes_par_type["Produit"] - soldes_par_type["Charge"]
+    controles_echoues: list[dict[str, str]] = []
+    if ecart_bilan != 0:
+        controles_echoues.append(
+            {
+                "id": "equilibre_grand_livre",
+                "label": "Équilibre Débit / Crédit du grand livre",
+                "differenceFormatee": _formater_centimes(abs(ecart_bilan), devise),
+                "details": "La somme des débits diffère de la somme des crédits.",
+            }
+        )
+
+    chaine_ecritures_valide = all(bool(e.get("hash")) for e in ecritures) if ecritures else True
+    chaine_audit_valide = all(bool(a.get("hash")) for a in audit_logs) if audit_logs else True
+
+    diagnostics = {
+        "dateReference": date_ref,
+        "bilanEquilibre": ecart_bilan == 0,
+        "ecartBilanCentimes": ecart_bilan,
+        "ecartBilanFormate": _formater_centimes(ecart_bilan, devise),
+        "tousControlesCroisesReussis": len(controles_echoues) == 0,
+        "chaineEcrituresValide": chaine_ecritures_valide,
+        "chaineAuditValide": chaine_audit_valide,
+        "controlesEchoues": controles_echoues,
+    }
+    ventes = [v for v in (comp.get("salesDocuments") or []) if isinstance(v, dict)]
+    achats = [a for a in (comp.get("purchaseDocuments") or []) if isinstance(a, dict)]
+    banques = [b for b in (comp.get("bankAccounts") or []) if isinstance(b, dict)]
+    resume = {
+        "devise": devise,
+        "norme": str(settings_comp.get("accountingStandard") or "IFRS_SME"),
+        "pays": str(settings_comp.get("country") or ""),
+        "nbComptes": len(accounts),
+        "nbEcritures": len(ecritures),
+        "nbDocumentsVentes": len(ventes),
+        "nbDocumentsAchats": len(achats),
+        "nbClients": len(comp.get("customers") or []),
+        "nbFournisseurs": len(comp.get("vendors") or []),
+        "nbEmployes": len(comp.get("employees") or []),
+        "nbComptesBancaires": len(banques),
+        "totalActif": _formater_centimes(soldes_par_type["Actif"], devise),
+        "totalPassif": _formater_centimes(soldes_par_type["Passif"], devise),
+        "totalCapitauxPropres": _formater_centimes(soldes_par_type["Capitaux propres"], devise),
+        "totalProduits": _formater_centimes(soldes_par_type["Produit"], devise),
+        "totalCharges": _formater_centimes(soldes_par_type["Charge"], devise),
+        "resultatNet": _formater_centimes(resultat_net, devise),
+    }
+    return diagnostics, resume
+
+
+def _appeler_gemini_rest(
+    *,
+    api_key: str,
+    model: str,
+    system_instruction: str,
+    history: list[dict[str, str]],
+    question: str,
+) -> str:
+    if not _MODEL_PATTERN.match(model):
+        raise ValueError("Nom de modèle Gemini invalide.")
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    contents = [
+        {
+            "role": "model" if item["role"] == "assistant" else "user",
+            "parts": [{"text": item["text"]}],
+        }
+        for item in history
+    ]
+    contents.append({"role": "user", "parts": [{"text": question}]})
+
+    corps = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": contents,
+    }
+    data_bytes = json.dumps(corps, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data_bytes,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "x-goog-api-key": api_key,
+            "User-Agent": "clairlivre-django",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    parsed = json.loads(raw)
+    candidates = parsed.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = ((candidates[0].get("content") or {}).get("parts")) or []
+    textes = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+    return "\n".join(textes).strip()
+
+
+class AssistantComptableView(APIView):
+    """Répond aux questions comptables de l'entreprise active via l'API Gemini côté serveur."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        from .views import _resoudre_acces_entreprise_snapshot
+
+        ip = extraire_ip_cliente(request)
+        user_id_str = str(request.user.id)
+        try:
+            verifier_limite("ai_ip", ip, _AI_RATE_LIMIT_IP_15M)
+            verifier_limite("ai_user", user_id_str, _AI_RATE_LIMIT_USER_15M)
+        except ErreurLimiteDebit as exc:
+            return Response(
+                {
+                    "ok": False,
+                    "code": "RATE_LIMITED",
+                    "error": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        body = request.data if isinstance(request.data, dict) else {}
+        question = str(body.get("question") or "").strip()
+        if not question:
+            return Response(
+                {"ok": False, "error": "Veuillez saisir une question comptable."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if len(question) > _MAX_QUESTION_CHARS:
+            return Response(
+                {
+                    "ok": False,
+                    "error": f"Question trop longue (maximum {_MAX_QUESTION_CHARS} caractères).",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        history_brut = body.get("history") if isinstance(body.get("history"), list) else []
+        history_clean: list[dict[str, str]] = []
+        for item in history_brut[-_MAX_HISTORY_ITEMS:]:
+            if not isinstance(item, dict):
+                continue
+            role = "assistant" if item.get("role") == "assistant" else ("user" if item.get("role") == "user" else "")
+            text = str(item.get("text") or "").strip()[:_MAX_QUESTION_CHARS]
+            if role and text:
+                history_clean.append({"role": role, "text": text})
+
+        api_key = (getattr(settings, "GEMINI_API_KEY", "") or "").strip()
+        if not api_key or api_key == "MY_GEMINI_API_KEY":
+            return Response(
+                {
+                    "ok": False,
+                    "code": "GEMINI_NOT_CONFIGURED",
+                    "error": (
+                        "L'assistant IA Gemini n'est pas configuré sur ce serveur Django "
+                        "(ajoutez GEMINI_API_KEY dans backend_django/.env)."
+                    ),
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        appartenances = list(
+            request.user.appartenances.select_related("entreprise").filter(is_active=True)
+        )
+        payload = assurer_entreprises_utilisateur_dans_snapshot(request.user, appartenances)
+        if not payload:
+            snap = EspaceSnapshot.objects.filter(id=1).first()
+            payload = dict(snap.payload) if (snap and isinstance(snap.payload, dict)) else {}
+        companies = payload.get("companies") if isinstance(payload.get("companies"), dict) else {}
+
+        requested_cid = str(
+            body.get("companyId")
+            or request.headers.get("X-Company-Id")
+            or payload.get("activeCompanyId")
+            or ""
+        ).strip()
+        if requested_cid not in companies and companies:
+            requested_cid = next(iter(companies))
+
+        comp = companies.get(requested_cid) if requested_cid else None
+        if not isinstance(comp, dict):
+            return Response(
+                {"ok": False, "error": "Aucun dossier entreprise actif n'est disponible pour l'assistant."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        autorise, role_trouve, _ = _resoudre_acces_entreprise_snapshot(
+            request.user, requested_cid, comp, appartenances
+        )
+        if not autorise:
+            return Response(
+                {"ok": False, "error": "Accès refusé : vous n'êtes pas membre actif de cette entreprise."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        member_role = role_trouve or "Employé"
+        settings_comp = comp.get("settings") or {}
+        comp_name = str(settings_comp.get("name") or "ClairLivre")
+        langue = normaliser_langue(
+            getattr(request.user, "preferred_language", "") or settings_comp.get("language") or "fr",
+            repli="fr",
+        )
+        noms_langues = {"fr": "français", "en": "anglais", "ht": "créole haïtien", "es": "espagnol"}
+        diagnostics, resume = _calculer_diagnostics_entreprise(comp)
+        portee = "complete" if member_role in {"Propriétaire", "Administrateur", "Comptable", "Comptable externe"} else "restreinte"
+
+        system_instruction = (
+            f"Tu es l'assistant comptable IA de ClairLivre pour l'entreprise « {comp_name} ».\n"
+            f"Réponds en {noms_langues.get(langue, 'français')}, de façon claire, concise et rigoureuse.\n"
+            f"Rôle de l'utilisateur : {member_role} (portée : {portee}).\n"
+            f"N'invente aucun chiffre absent du contexte ci-dessous. Signale clairement si une information manque.\n"
+            f"Contexte synthétique ({diagnostics['dateReference']}) : {json.dumps(resume, ensure_ascii=False)}\n"
+            f"Diagnostics : {json.dumps(diagnostics, ensure_ascii=False)}"
+        )
+
+        model = (getattr(settings, "GEMINI_MODEL_ASSISTANT", "") or "gemini-2.5-flash").strip()
+        enregistrer_evenement_limite("ai_ip", ip)
+        enregistrer_evenement_limite("ai_user", user_id_str)
+
+        last_status = 0
+        last_body = ""
+        for tentative in range(3):
+            try:
+                answer = _appeler_gemini_rest(
+                    api_key=api_key,
+                    model=model,
+                    system_instruction=system_instruction,
+                    history=history_clean,
+                    question=question,
+                )
+                if not answer:
+                    return Response(
+                        {
+                            "ok": False,
+                            "code": "GEMINI_EMPTY_RESPONSE",
+                            "error": "Le modèle Gemini n'a renvoyé aucune réponse exploitable. Veuillez reformuler.",
+                        },
+                        status=status.HTTP_502_BAD_GATEWAY,
+                    )
+                return Response(
+                    {
+                        "ok": True,
+                        "answer": answer,
+                        "model": model,
+                        "companyId": requested_cid,
+                        "companyName": comp_name,
+                        "memberRole": member_role,
+                        "scope": portee,
+                        "dateReference": diagnostics["dateReference"],
+                        "diagnostics": diagnostics,
+                        "generatedAt": timezone.now().isoformat(),
+                    }
+                )
+            except urllib.error.HTTPError as exc:
+                last_status = int(getattr(exc, "code", 0) or 0)
+                try:
+                    last_body = exc.read().decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    last_body = ""
+                if last_status in {500, 502, 503, 504} and tentative < 2:
+                    time.sleep(0.4 * (2 ** tentative))
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                logger.warning("Erreur réseau temporaire Gemini (tentative %d): %s", tentative + 1, type(exc).__name__)
+                if tentative < 2:
+                    time.sleep(0.4 * (2 ** tentative))
+                    continue
+                break
+            except ValueError as exc:
+                return Response(
+                    {"ok": False, "code": "GEMINI_MODEL_UNAVAILABLE", "error": str(exc)},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+
+        if last_status in {400, 403} or "API_KEY_INVALID" in last_body or "PERMISSION_DENIED" in last_body:
+            return Response(
+                {
+                    "ok": False,
+                    "code": "GEMINI_AUTH_ERROR",
+                    "error": "Clé API Gemini invalide ou refusée. Vérifiez GEMINI_API_KEY dans backend_django/.env.",
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        if last_status == 429 or "RESOURCE_EXHAUSTED" in last_body:
+            return Response(
+                {
+                    "ok": False,
+                    "code": "GEMINI_QUOTA_EXCEEDED",
+                    "error": "Le quota de requêtes Gemini est temporairement atteint. Réessayez dans un instant.",
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if last_status == 404 or "NOT_FOUND" in last_body:
+            return Response(
+                {
+                    "ok": False,
+                    "code": "GEMINI_MODEL_UNAVAILABLE",
+                    "error": "Le modèle Gemini configuré n'est pas disponible actuellement.",
+                },
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response(
+            {
+                "ok": False,
+                "code": "GEMINI_UPSTREAM_ERROR",
+                "error": "Impossible d'obtenir une réponse de l'assistant IA Gemini pour le moment.",
+            },
+            status=status.HTTP_502_BAD_GATEWAY,
+        )

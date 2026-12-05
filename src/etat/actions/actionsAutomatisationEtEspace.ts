@@ -16,7 +16,7 @@ import {
   verifierAccesFonctionnalite,
   verifierLimiteUtilisateurs,
 } from '../../services/serviceAbonnement';
-import { definirLangueActive, obtenirDictionnaire, traduire } from '../../traductions';
+import { enregistrerPreferenceLangue, obtenirDictionnaire, traduire } from '../../traductions';
 import type {
   DocumentAchat,
   DocumentVente,
@@ -223,7 +223,7 @@ export function creerActionsAutomatisationEtEspace(
           ctx.ecrireEtat({ currentUserName: modifs.name });
         }
         if (modifs.preferredLanguage) {
-          definirLangueActive(modifs.preferredLanguage);
+          enregistrerPreferenceLangue(modifs.preferredLanguage, false);
         }
       }
       if (nomMisAJour) {

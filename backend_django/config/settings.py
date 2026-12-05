@@ -2,6 +2,7 @@
 from datetime import timedelta
 import os
 from pathlib import Path
+from corsheaders.defaults import default_headers
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
@@ -85,7 +86,9 @@ ASGI_APPLICATION = "config.asgi.application"
 
 # Base de données MySQL par défaut (paramètres lus depuis les variables d'environnement)
 DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.mysql")
-DB_OPTIONS: dict[str, object] = {"connect_timeout": 10}
+DB_OPTIONS: dict[str, object] = {}
+if DB_ENGINE != "django.db.backends.sqlite3":
+    DB_OPTIONS["connect_timeout"] = 10
 if DB_ENGINE == "django.db.backends.mysql":
     DB_OPTIONS.update(
         {
@@ -179,6 +182,11 @@ CORS_ALLOWED_ORIGINS = _env_list(
     ],
 )
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = [
+    *default_headers,
+    "x-company-id",
+    "x-idempotency-key",
+]
 CSRF_TRUSTED_ORIGINS = _env_list(
     "CSRF_TRUSTED_ORIGINS",
     ["http://localhost:3000", "http://127.0.0.1:3000"],
@@ -236,7 +244,14 @@ CLAIRLIVRE_PRO_ANNUAL_PRICE_CENTS = max(0, int(os.environ.get("CLAIRLIVRE_PRO_AN
 PAYMENT_GATEWAY = (os.environ.get("PAYMENT_GATEWAY") or "non_configuree").strip().lower()
 PAYMENT_WEBHOOK_SECRET = os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip()
 PAYMENT_CHECKOUT_BASE_URL = os.environ.get("PAYMENT_CHECKOUT_BASE_URL", "").strip()
-ALLOW_DEV_PAYMENT_SIMULATION = _env_bool("ALLOW_DEV_PAYMENT_SIMULATION", default=DEBUG) and not (not DEBUG)
+ALLOW_DEV_PAYMENT_SIMULATION = _env_bool("ALLOW_DEV_PAYMENT_SIMULATION", default=DEBUG) and DEBUG
+
+# Assistant IA comptable Gemini (clé strictement côté serveur)
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL_ASSISTANT = (os.environ.get("GEMINI_MODEL_ASSISTANT") or "gemini-2.5-flash").strip()
+
+# Connexion démo rapide (/api/v1/auth/connexion-rapide/) — strictement opt-in et désactivée hors DEBUG
+ALLOW_DEMO_QUICK_LOGIN = _env_bool("ALLOW_DEMO_QUICK_LOGIN", default=False) and DEBUG
 
 LOGGING = {
     "version": 1,

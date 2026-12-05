@@ -22,6 +22,10 @@ from apps.noyau.devises import normaliser_code_devise
 from apps.noyau.models import Entreprise, EspaceSnapshot, JournalAudit, PeriodeFiscale, PlateformeConfig
 from apps.noyau.packs_pays import resoudre_geo_depuis_requete, resoudre_pack_pays
 from apps.noyau.serializers import AbonnementEntrepriseSerializer, PaiementAbonnementSerializer
+from apps.noyau.services_snapshot import (
+    assurer_entreprises_utilisateur_dans_snapshot,
+    enregistrer_entreprise_dans_snapshot,
+)
 from apps.noyau.utils_timezone import (
     calculer_periode_fiscale_initiale,
     normaliser_langue,
@@ -101,8 +105,17 @@ def _synchroniser_session_admin(request, utilisateur: Utilisateur) -> None:
         login(request, utilisateur, backend="django.contrib.auth.backends.ModelBackend")
 
 
-def _generer_reponse_tokens(utilisateur: Utilisateur) -> dict:
+def _generer_reponse_tokens(
+    utilisateur: Utilisateur,
+    *,
+    role_override: str | None = None,
+    workspace: dict | None = None,
+) -> dict:
     refresh = RefreshToken.for_user(utilisateur)
+    access_str = str(refresh.access_token)
+    membres_qs = list(
+        utilisateur.appartenances.select_related("entreprise").filter(is_active=True)
+    )
     appartenances = [
         {
             "entreprise_id": str(m.entreprise_id),
@@ -110,11 +123,29 @@ def _generer_reponse_tokens(utilisateur: Utilisateur) -> dict:
             "role": m.role,
             "plan_tier": m.plan_tier,
         }
-        for m in utilisateur.appartenances.select_related("entreprise").filter(is_active=True)
+        for m in membres_qs
     ]
-    return {
-        "access": str(refresh.access_token),
+    membre_actif = None
+    if getattr(utilisateur, "last_active_company_id", None):
+        membre_actif = next(
+            (m for m in membres_qs if m.entreprise_id == utilisateur.last_active_company_id),
+            None,
+        )
+    if membre_actif is None and membres_qs:
+        membre_actif = membres_qs[0]
+    role_courant = role_override or (
+        membre_actif.role
+        if membre_actif is not None
+        else ("Superutilisateur plateforme" if utilisateur.is_superuser else "Employé")
+    )
+    reponse = {
+        "ok": True,
+        "sessionToken": access_str,
+        "access": access_str,
         "refresh": str(refresh),
+        "currentUserId": str(utilisateur.id),
+        "currentUserName": utilisateur.full_name or utilisateur.email,
+        "currentUserRole": role_courant,
         "utilisateur": UtilisateurSerializer(utilisateur).data,
         "entreprises": appartenances,
         "isSuperuser": bool(utilisateur.is_superuser),
@@ -126,6 +157,25 @@ def _generer_reponse_tokens(utilisateur: Utilisateur) -> dict:
         ),
         "pendingInvitations": collecter_invitations_en_attente_utilisateur(utilisateur.email),
     }
+    if workspace is not None:
+        reponse["workspace"] = workspace
+    return reponse
+
+
+def _charger_workspace_connexion(utilisateur: Utilisateur) -> dict | None:
+    """Assure la présence des entreprises SQL de l'utilisateur dans EspaceSnapshot et aligne activeCompanyId."""
+    appartenances = list(
+        utilisateur.appartenances.select_related("entreprise").filter(is_active=True)
+    )
+    payload = assurer_entreprises_utilisateur_dans_snapshot(utilisateur, appartenances)
+    if not isinstance(payload, dict) or not payload.get("companies"):
+        return None
+    companies = payload["companies"]
+    if utilisateur.last_active_company_id and str(utilisateur.last_active_company_id) in companies:
+        payload = {**payload, "activeCompanyId": str(utilisateur.last_active_company_id)}
+    elif appartenances and str(appartenances[0].entreprise_id) in companies:
+        payload = {**payload, "activeCompanyId": str(appartenances[0].entreprise_id)}
+    return payload
 
 
 def _enregistrer_audit_utilisateur(
@@ -261,7 +311,13 @@ class ConnexionJwtView(APIView):
             verifier_limite("auth_ident", ident_norm, int(getattr(settings, "AUTH_RATE_LIMIT_IDENT_15M", 10)))
         except ErreurLimiteDebit as exc:
             return Response(
-                {"detail": str(exc), "retry_after_seconds": exc.retry_after_seconds},
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "detail": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
@@ -304,7 +360,94 @@ class ConnexionJwtView(APIView):
             entity_type="Session utilisateur",
             after_summary=f"Connexion API par {mode_ident}",
         )
-        return Response({"ok": True, **_generer_reponse_tokens(utilisateur)})
+        workspace = _charger_workspace_connexion(utilisateur)
+        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace))
+
+
+class ConnexionRapideView(APIView):
+    """Connexion démo rapide réservée au développement local (désactivée en production)."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        if not (getattr(settings, "DEBUG", False) and getattr(settings, "ALLOW_DEMO_QUICK_LOGIN", False)):
+            return Response(
+                {
+                    "ok": False,
+                    "error": (
+                        "La connexion rapide de démonstration est désactivée. "
+                        "Utilisez vos identifiants ou activez DJANGO_DEBUG=true et ALLOW_DEMO_QUICK_LOGIN=true en local."
+                    ),
+                    "detail": "Connexion rapide désactivée.",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        ip = extraire_ip_cliente(request)
+        try:
+            verifier_limite("auth_ip", ip, int(getattr(settings, "AUTH_RATE_LIMIT_IP_15M", 20)))
+        except ErreurLimiteDebit as exc:
+            return Response(
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "detail": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        body = request.data if isinstance(request.data, dict) else {}
+        utilisateur_id = str(body.get("utilisateurId") or body.get("userId") or "").strip()
+
+        base_qs = Utilisateur.objects.filter(is_active=True, is_superuser=False, is_staff=False)
+        utilisateur = None
+        if utilisateur_id:
+            try:
+                parsed_uuid = uuid.UUID(utilisateur_id)
+                utilisateur = base_qs.filter(id=parsed_uuid).first()
+            except ValueError:
+                snap = EspaceSnapshot.objects.filter(id=1).first()
+                payload_snap = snap.payload if (snap and isinstance(snap.payload, dict)) else {}
+                for comp in (payload_snap.get("companies") or {}).values():
+                    if not isinstance(comp, dict):
+                        continue
+                    for u_snap in comp.get("users") or []:
+                        if isinstance(u_snap, dict) and str(u_snap.get("id") or "") == utilisateur_id:
+                            email_cible = str(u_snap.get("email") or "").strip().lower()
+                            if email_cible:
+                                utilisateur = base_qs.filter(email__iexact=email_cible).first()
+                            break
+                    if utilisateur is not None:
+                        break
+
+        if utilisateur is None:
+            utilisateur = base_qs.filter(appartenances__is_active=True).distinct().order_by("date_joined").first()
+
+        if utilisateur is None:
+            return Response(
+                {
+                    "ok": False,
+                    "error": (
+                        "Aucun compte de démonstration non-administrateur disponible en base. "
+                        "Créez d'abord un espace depuis l'onglet Inscription."
+                    ),
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        utilisateur.last_login = timezone.now()
+        utilisateur.save(update_fields=["last_login"])
+        enregistrer_evenement_limite("auth_ip", ip)
+        _enregistrer_audit_utilisateur(
+            utilisateur,
+            action_audit=JournalAudit.Action.CONNEXION,
+            entity_type="Session utilisateur",
+            after_summary="Connexion rapide démo locale (DEBUG)",
+        )
+        workspace = _charger_workspace_connexion(utilisateur)
+        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace))
 
 
 class ConnexionTelephoneView(APIView):
@@ -335,7 +478,13 @@ class ConnexionTelephoneView(APIView):
             verifier_limite("auth_ident", phone_e164, int(getattr(settings, "AUTH_RATE_LIMIT_IDENT_15M", 10)))
         except ErreurLimiteDebit as exc:
             return Response(
-                {"detail": str(exc), "retry_after_seconds": exc.retry_after_seconds},
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "detail": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
@@ -414,7 +563,13 @@ class VerifierOtpTelephoneView(APIView):
             verifier_limite("auth_ip", ip, int(getattr(settings, "AUTH_RATE_LIMIT_IP_15M", 20)))
         except ErreurLimiteDebit as exc:
             return Response(
-                {"detail": str(exc), "retry_after_seconds": exc.retry_after_seconds},
+                {
+                    "ok": False,
+                    "error": str(exc),
+                    "detail": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
 
@@ -453,7 +608,8 @@ class VerifierOtpTelephoneView(APIView):
             entity_type="Session utilisateur",
             after_summary=f"Connexion API par téléphone + OTP SMS ({masquer_telephone(defi.phone_e164)})",
         )
-        return Response({"ok": True, **_generer_reponse_tokens(utilisateur)}, status=status.HTTP_200_OK)
+        workspace = _charger_workspace_connexion(utilisateur)
+        return Response(_generer_reponse_tokens(utilisateur, workspace=workspace), status=status.HTTP_200_OK)
 
 
 class RenvoyerOtpTelephoneView(APIView):
@@ -802,7 +958,7 @@ class InscriptionEspaceView(APIView):
             idempotency_key=idem_key,
         )
         nom_periode, date_deb, date_fin = calculer_periode_fiscale_initiale(mois, entreprise=entreprise)
-        PeriodeFiscale.objects.create(
+        periode_initiale = PeriodeFiscale.objects.create(
             entreprise=entreprise,
             name=nom_periode,
             start_date=date_deb,
@@ -819,9 +975,23 @@ class InscriptionEspaceView(APIView):
             entity_label=entreprise.name,
             after_summary=f"Création initiale ({plan_choisi.name} — {devis_final['modality']}/{devis_final['billingCycle']})",
         )
+        workspace = enregistrer_entreprise_dans_snapshot(
+            entreprise,
+            utilisateur,
+            role=MembreEntreprise.Role.PROPRIETAIRE,
+            plan_tier=plan_tier_legacy,
+            abonnement=abonnement,
+            paiement=paiement,
+            periode=periode_initiale,
+            set_active=True,
+        )
         return Response(
             {
-                **_generer_reponse_tokens(utilisateur),
+                **_generer_reponse_tokens(
+                    utilisateur,
+                    role_override=MembreEntreprise.Role.PROPRIETAIRE,
+                    workspace=workspace,
+                ),
                 "subscription": AbonnementEntrepriseSerializer(abonnement).data,
                 "quote": devis_final,
                 "payment": PaiementAbonnementSerializer(paiement).data if paiement else None,
@@ -1081,12 +1251,11 @@ class AccepterInvitationView(APIView):
 
         _synchroniser_session_admin(request, utilisateur)
         return Response(
-            {
-                "ok": True,
-                "currentUserRole": role_attribue,
-                **({"workspace": payload_snap} if payload_snap else {}),
-                **_generer_reponse_tokens(utilisateur),
-            },
+            _generer_reponse_tokens(
+                utilisateur,
+                role_override=role_attribue,
+                workspace=payload_snap if payload_snap else _charger_workspace_connexion(utilisateur),
+            ),
             status=statut_http,
         )
 
@@ -1385,12 +1554,12 @@ class ConnexionGoogleView(APIView):
             utilisateur.last_login = timezone.now()
             utilisateur.save(update_fields=["auth_provider", "google_sub", "google_email", "last_login"])
             _synchroniser_session_admin(request, utilisateur)
+            workspace = _charger_workspace_connexion(utilisateur)
             return Response(
                 {
-                    "ok": True,
                     "status": "authenticated",
                     "mode": "existing",
-                    **_generer_reponse_tokens(utilisateur),
+                    **_generer_reponse_tokens(utilisateur, workspace=workspace),
                 }
             )
 
@@ -1518,7 +1687,7 @@ class ConnexionGoogleView(APIView):
                 idempotency_key=idem_key,
             )
             nom_periode, date_deb, date_fin = calculer_periode_fiscale_initiale(mois, entreprise=entreprise)
-            PeriodeFiscale.objects.create(
+            periode_initiale = PeriodeFiscale.objects.create(
                 entreprise=entreprise,
                 name=nom_periode,
                 start_date=date_deb,
@@ -1535,12 +1704,25 @@ class ConnexionGoogleView(APIView):
                 entity_label=entreprise.name,
                 after_summary=f"Création Google OAuth ({plan_choisi.name} — {devis_final['modality']}/{devis_final['billingCycle']})",
             )
+            workspace = enregistrer_entreprise_dans_snapshot(
+                entreprise,
+                utilisateur,
+                role=MembreEntreprise.Role.PROPRIETAIRE,
+                plan_tier=plan_tier_legacy,
+                abonnement=abonnement,
+                paiement=paiement,
+                periode=periode_initiale,
+                set_active=True,
+            )
             return Response(
                 {
-                    "ok": True,
                     "status": "authenticated",
                     "mode": "created",
-                    **_generer_reponse_tokens(utilisateur),
+                    **_generer_reponse_tokens(
+                        utilisateur,
+                        role_override=MembreEntreprise.Role.PROPRIETAIRE,
+                        workspace=workspace,
+                    ),
                     "subscription": AbonnementEntrepriseSerializer(abonnement).data,
                     "quote": devis_final,
                     "payment": PaiementAbonnementSerializer(paiement).data if paiement else None,
@@ -1648,11 +1830,13 @@ class ConnexionGoogleView(APIView):
         _synchroniser_session_admin(request, utilisateur)
         return Response(
             {
-                "ok": True,
                 "status": "authenticated",
                 "mode": "invitation",
-                **({"workspace": payload_snap} if payload_snap else {}),
-                **_generer_reponse_tokens(utilisateur),
+                **_generer_reponse_tokens(
+                    utilisateur,
+                    role_override=inv.role,
+                    workspace=payload_snap if payload_snap else _charger_workspace_connexion(utilisateur),
+                ),
             },
             status=statut_http,
         )

@@ -16,7 +16,13 @@ import {
   type InstantaneEspace,
 } from '../services/serviceDonnees';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
-import { definirLangueActive, obtenirDictionnaire, traduire } from '../traductions';
+import {
+  consommerLanguePubliqueEnAttente,
+  definirLangueActive,
+  enregistrerPreferenceLangue,
+  obtenirDictionnaire,
+  traduire,
+} from '../traductions';
 import type { CodeLangue, ConfigPlateforme, DossierEntreprise, TypeRole } from '../types/comptabilite';
 import { definirContexteFormatageActif } from '../utilitaires/monnaie';
 import {
@@ -90,6 +96,58 @@ function synchroniserContexteRegional(
       definirLangueActive(langue);
     }
   }
+}
+
+function appliquerLangueUtilisateurDansEspace(
+  ws: InstantaneEspace,
+  userId: string,
+  langue: CodeLangue
+): { workspace: InstantaneEspace; modified: boolean } {
+  const emailNorm = userId ? obtenirEmailUtilisateurDansEspace(ws, userId) : '';
+  let modified = false;
+  const companiesMaj: Record<string, DossierEntreprise> = {};
+  for (const [compId, comp] of Object.entries(ws.companies || {})) {
+    let compModified = false;
+    const usersMaj = (comp.users || []).map((u) => {
+      const correspond =
+        u.id === userId || (emailNorm !== '' && u.email.trim().toLowerCase() === emailNorm);
+      if (correspond && u.preferredLanguage !== langue) {
+        compModified = true;
+        modified = true;
+        return { ...u, preferredLanguage: langue };
+      }
+      return u;
+    });
+    companiesMaj[compId] = compModified ? { ...comp, users: usersMaj } : comp;
+  }
+  return {
+    workspace: modified ? { ...ws, companies: companiesMaj } : ws,
+    modified,
+  };
+}
+
+function finaliserLangueApresAuthentification(
+  ws: InstantaneEspace,
+  userId: string,
+  estSuperuserSansDossier: boolean
+): { workspace: InstantaneEspace; doitSauvegarder: boolean } {
+  const languePublique = consommerLanguePubliqueEnAttente();
+  if (languePublique) {
+    enregistrerPreferenceLangue(languePublique, false);
+    if (estSuperuserSansDossier) {
+      synchroniserContexteRegional(ws, userId, false);
+      return { workspace: ws, doitSauvegarder: false };
+    }
+    const { workspace: wsMaj, modified } = appliquerLangueUtilisateurDansEspace(
+      ws,
+      userId,
+      languePublique
+    );
+    synchroniserContexteRegional(wsMaj, userId, false);
+    return { workspace: wsMaj, doitSauvegarder: modified };
+  }
+  synchroniserContexteRegional(ws, userId, !estSuperuserSansDossier);
+  return { workspace: ws, doitSauvegarder: false };
 }
 
 const espaceInitialMemoire = creerEspaceInitial();
@@ -246,9 +304,18 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         }
 
         const uidFinal = res.currentUserId || userActif?.id || get().currentUserId;
-        synchroniserContexteRegional(wsAvecPlateforme, uidFinal, authentifie);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } = authentifie
+          ? finaliserLangueApresAuthentification(
+              wsAvecPlateforme,
+              uidFinal,
+              estSuperuserSansDossier
+            )
+          : (() => {
+              synchroniserContexteRegional(wsAvecPlateforme, uidFinal, false);
+              return { workspace: wsAvecPlateforme, doitSauvegarder: false };
+            })();
         set({
-          workspace: wsAvecPlateforme,
+          workspace: wsFinal,
           isAuthenticated: authentifie,
           apiReady: true,
           currentUserId: uidFinal,
@@ -263,6 +330,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeSubTab: subTabFinal,
         });
         if (authentifie) {
+          if (doitSauvegarderLangue) {
+            void serviceDonnees.sauvegarderVersApi(wsFinal);
+          }
           if (estSuperuserSansDossier) {
             void get().chargerApercuPlateformeAdmin();
           } else {
@@ -373,16 +443,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     definirCompteDetailId: (compteId) => set({ drillDownAccountId: compteId }),
 
     definirLangueInterface: (langue: CodeLangue) => {
-      definirLangueActive(langue);
       const etat = get();
+      enregistrerPreferenceLangue(langue, !etat.isAuthenticated);
       if (etat.isAuthenticated && !(etat.isSuperuser && etat.attachedCompaniesCount === 0)) {
-        const comp = etat.obtenirEntrepriseActive();
-        const uid = etat.currentUserId;
-        if (comp && comp.users.some((u) => u.id === uid)) {
-          modifierEntrepriseActive((c) => ({
-            ...c,
-            users: c.users.map((u) => (u.id === uid ? { ...u, preferredLanguage: langue } : u)),
-          }));
+        const { workspace: wsMaj, modified } = appliquerLangueUtilisateurDansEspace(
+          etat.workspace,
+          etat.currentUserId,
+          langue
+        );
+        if (modified) {
+          set({ workspace: wsMaj });
+          void serviceDonnees.sauvegarderVersApi(wsMaj);
         }
       }
     },
@@ -458,9 +529,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           );
         }
         const uidFinal = res.currentUserId || get().currentUserId;
-        synchroniserContexteRegional(res.workspace, uidFinal, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(res.workspace, uidFinal, estSuperuserSansDossier);
         set({
-          workspace: res.workspace,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -475,6 +547,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeRoute: nouvelleRoute,
           activeSubTab: null,
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         if (estSuperuserSansDossier) {
           void get().chargerApercuPlateformeAdmin();
         } else {
@@ -552,9 +627,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           );
         }
         const uidFinal = res.currentUserId || get().currentUserId;
-        synchroniserContexteRegional(ws, uidFinal, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(ws, uidFinal, estSuperuserSansDossier);
         set({
-          workspace: ws,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -570,6 +646,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeRoute: routeCible,
           activeSubTab: null,
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         if (estSuperuserSansDossier) {
           void get().chargerApercuPlateformeAdmin();
         } else {
@@ -649,9 +728,15 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const compActive = ws.companies[ws.activeCompanyId];
         const routeCible = estSuperuserSansDossier ? 'admin-plateforme' : 'tableau-de-bord';
         if (estSuperuserSansDossier) {
-          definirContexteApi({ companyId: null });
+          definirContexteApi({
+            ...(res.sessionToken ? { token: res.sessionToken } : {}),
+            companyId: null,
+          });
         } else {
-          definirContexteApi({ companyId: ws.activeCompanyId });
+          definirContexteApi({
+            ...(res.sessionToken ? { token: res.sessionToken } : {}),
+            companyId: ws.activeCompanyId,
+          });
         }
         if (typeof window !== 'undefined') {
           window.location.hash = construireHashNavigation(
@@ -660,9 +745,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           );
         }
         const uidFinal = res.currentUserId || get().currentUserId;
-        synchroniserContexteRegional(ws, uidFinal, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(ws, uidFinal, estSuperuserSansDossier);
         set({
-          workspace: ws,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -678,6 +764,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeRoute: routeCible,
           activeSubTab: null,
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         if (estSuperuserSansDossier) {
           void get().chargerApercuPlateformeAdmin();
         } else {
@@ -816,14 +905,18 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         const statutSub = res.subscription?.status || ws.companies[ws.activeCompanyId]?.subscription?.status;
         const attentePaiement = Boolean(res.payment) || statutSub === 'en_attente_paiement';
         const routeCible = attentePaiement ? 'abonnement' : 'tableau-de-bord';
-        definirContexteApi({ companyId: ws.activeCompanyId });
+        definirContexteApi({
+          ...(res.sessionToken ? { token: res.sessionToken } : {}),
+          companyId: ws.activeCompanyId,
+        });
         if (typeof window !== 'undefined') {
           window.location.hash = construireHashNavigation(routeCible, ws.activeCompanyId);
         }
         const uidFinal = res.currentUserId || get().currentUserId;
-        synchroniserContexteRegional(ws, uidFinal, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(ws, uidFinal, false);
         set({
-          workspace: ws,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -837,6 +930,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeSubTab: null,
           onboardingOpen: !attentePaiement,
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         void get().rafraichirMonAbonnement();
         void get().rafraichirMesInvitations();
         const notifDict = obtenirDictionnaire().notifications;
@@ -877,13 +973,17 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           Object.values(ws.companies || {}).filter((c) =>
             (c.users || []).some((u) => u.id === uid && u.isActive)
           ).length;
-        definirContexteApi({ companyId: ws.activeCompanyId });
+        definirContexteApi({
+          ...(res.sessionToken ? { token: res.sessionToken } : {}),
+          companyId: ws.activeCompanyId,
+        });
         if (typeof window !== 'undefined') {
           window.location.hash = construireHashNavigation('tableau-de-bord', ws.activeCompanyId);
         }
-        synchroniserContexteRegional(ws, uid, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(ws, uid, false);
         set({
-          workspace: ws,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -898,6 +998,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeRoute: 'tableau-de-bord',
           activeSubTab: null,
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         void get().rafraichirMonAbonnement();
         void get().rafraichirMesInvitations();
         const rappelTel = parametres.phone?.trim()
@@ -980,9 +1083,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           );
         }
         const uidFinal = res.currentUserId || get().currentUserId;
-        synchroniserContexteRegional(ws, uidFinal, true);
+        const { workspace: wsFinal, doitSauvegarder: doitSauvegarderLangue } =
+          finaliserLangueApresAuthentification(ws, uidFinal, estSuperuserSansDossier);
         set({
-          workspace: ws,
+          workspace: wsFinal,
           isAuthenticated: true,
           viewingPublicLanding: false,
           logoutModalOpen: false,
@@ -998,6 +1102,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           activeSubTab: null,
           ...(res.mode === 'created' && !attentePaiement ? { onboardingOpen: true } : {}),
         });
+        if (doitSauvegarderLangue) {
+          void serviceDonnees.sauvegarderVersApi(wsFinal);
+        }
         if (estSuperuserSansDossier) {
           void get().chargerApercuPlateformeAdmin();
         } else {
