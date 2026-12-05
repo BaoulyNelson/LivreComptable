@@ -1,8 +1,10 @@
 """Services centralisés de gestion, vérification et synchronisation des invitations."""
 from datetime import datetime, timedelta
 import logging
+import re
 import uuid
 from django.conf import settings
+from django.core.mail import send_mail
 from django.db.models import Q
 from django.utils import timezone
 from apps.noyau.models import Entreprise, EspaceSnapshot
@@ -459,3 +461,152 @@ def collecter_invitations_en_attente_utilisateur(email: str) -> list[dict]:
                     }
                 )
     return resultat
+
+
+_REGEX_ID_HISTORIQUE_VALIDE = re.compile(r"^[A-Za-z0-9_.\-]{2,120}$")
+
+
+def construire_nom_defaut_invitation(recipient_name: str | None, email: str | None) -> str:
+    """Fournit un nom complet propre lorsque le destinataire n'en a pas saisi lors de l'acceptation."""
+    nom = (recipient_name or "").strip()
+    if nom and "@" not in nom:
+        return nom[:160]
+    adresse = (email or "").strip().lower()
+    if "@" in adresse:
+        local = adresse.split("@", 1)[0]
+        morceaux = [p for p in re.split(r"[._\-+]+", local) if p]
+        if morceaux:
+            return " ".join(m.capitalize() for m in morceaux)[:160]
+        return local[:160]
+    return (nom or "Collaborateur")[:160]
+
+
+def envoyer_email_invitation(inv: InvitationUtilisateur, *, language: str = "fr") -> bool:
+    """Envoie le courriel d'invitation via le backend Django configuré (SMTP, console ou locmem)."""
+    destinataire = (inv.email or "").strip().lower()
+    if not destinataire or "@" not in destinataire:
+        return False
+    email_backend = (getattr(settings, "EMAIL_BACKEND", "") or "").strip()
+    email_host = (getattr(settings, "EMAIL_HOST", "") or "").strip()
+    est_backend_test = email_backend in {
+        "django.core.mail.backends.console.EmailBackend",
+        "django.core.mail.backends.locmem.EmailBackend",
+    }
+    if not (email_host or est_backend_test):
+        return False
+
+    nom_dest = inv.recipient_name or destinataire
+    nom_ent = inv.entreprise.name if inv.entreprise_id else "ClairLivre"
+    est_externe = inv.role == MembreEntreprise.Role.COMPTABLE_EXTERNE
+    note_role = (
+        "Accès limité à la révision comptable (sans accès à la gestion des utilisateurs ni à la facturation)."
+        if est_externe
+        else f"Rôle attribué : {inv.role}."
+    )
+    lang = (language or "fr").strip().lower()
+    if lang == "en":
+        sujet = f"ClairLivre — Invitation to join {nom_ent}"
+        corps = (
+            f"Hello {nom_dest},\n\n"
+            f"You have been invited by {inv.invited_by_name} to join {nom_ent} on ClairLivre.\n"
+            f"Role: {inv.role}\n"
+            f"Invitation code: {inv.code}\n\n"
+            f"Sign in or open the Invitation tab using your code or email ({destinataire}) and choose your password.\n"
+        )
+    else:
+        sujet = f"ClairLivre — Invitation à rejoindre {nom_ent}"
+        corps = (
+            f"Bonjour {nom_dest},\n\n"
+            f"{inv.invited_by_name} vous invite à rejoindre le dossier « {nom_ent} » sur ClairLivre.\n"
+            f"{note_role}\n"
+            f"Code d'invitation : {inv.code}\n\n"
+            f"Rendez-vous dans l'onglet « Rejoindre sur invitation », saisissez ce code (ou votre courriel {destinataire}) "
+            f"et votre mot de passe pour activer votre accès.\n"
+        )
+    try:
+        nb = send_mail(
+            subject=sujet,
+            message=corps,
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "ClairLivre <noreply@clairlivre.local>"),
+            recipient_list=[destinataire],
+            fail_silently=False,
+        )
+        return bool(nb and nb > 0)
+    except Exception as exc:
+        logger.warning("Envoi e-mail d'invitation échoué (code=%s): %s", inv.code, exc)
+        return False
+
+
+def resoudre_membre_entreprise_par_identifiant(
+    entreprise: Entreprise,
+    membre_id: str,
+) -> tuple[MembreEntreprise | None, str | None, int]:
+    """
+    Résout un identifiant de membre (UUID MembreEntreprise/Utilisateur OU identifiant historique snapshot `usr_...`)
+    strictement dans le périmètre de `entreprise`.
+    Ne lève jamais ValidationError sur les champs UUID ; retourne `(membre, message_erreur, http_status)`.
+    """
+    ident = (membre_id or "").strip()
+    if not ident or len(ident) > 160 or any(ord(ch) < 32 for ch in ident):
+        return None, "Identifiant de membre invalide.", 400
+
+    # 1. Essai UUID standard (MembreEntreprise.id ou Utilisateur.id)
+    try:
+        uid = uuid.UUID(ident)
+    except (ValueError, TypeError, AttributeError):
+        uid = None
+
+    if uid is not None:
+        membre = (
+            MembreEntreprise.objects.select_related("utilisateur")
+            .filter(entreprise=entreprise)
+            .filter(Q(id=uid) | Q(utilisateur_id=uid))
+            .first()
+        )
+        if membre is None:
+            return None, "Membre introuvable dans cette entreprise.", 404
+        return membre, None, 200
+
+    # 2. Validation stricte du format d'identifiant historique (ex. usr_..., mem_...)
+    if not _REGEX_ID_HISTORIQUE_VALIDE.fullmatch(ident):
+        return None, "Format d'identifiant de membre invalide (UUID ou identifiant historique attendu).", 400
+
+    # 3. Résolution strictement bornée à l'entreprise active dans EspaceSnapshot
+    snap = EspaceSnapshot.objects.filter(id=1).first()
+    payload = snap.payload if (snap and isinstance(snap.payload, dict)) else None
+    _, comp_snap = _trouver_cle_comp_snapshot(payload, entreprise) if payload else (None, None)
+    if not isinstance(comp_snap, dict):
+        return None, "Membre introuvable dans cette entreprise.", 404
+
+    entrees_match = [
+        u
+        for u in (comp_snap.get("users") or [])
+        if isinstance(u, dict) and str(u.get("id") or "").strip() == ident
+    ]
+    if len(entrees_match) != 1:
+        return None, "Membre introuvable dans cette entreprise.", 404
+
+    entree = entrees_match[0]
+    email_cible = str(entree.get("email") or "").strip().lower()
+    username_cible = str(entree.get("username") or "").strip()
+
+    if email_cible:
+        membres_email = list(
+            MembreEntreprise.objects.select_related("utilisateur")
+            .filter(entreprise=entreprise, utilisateur__email__iexact=email_cible)[:2]
+        )
+        if len(membres_email) == 1:
+            return membres_email[0], None, 200
+        if len(membres_email) > 1:
+            return None, "Identifiant de membre ambigu dans cette entreprise.", 400
+
+    if username_cible:
+        membres_user = list(
+            MembreEntreprise.objects.select_related("utilisateur")
+            .filter(entreprise=entreprise, utilisateur__username__iexact=username_cible)[:2]
+        )
+        if len(membres_user) == 1:
+            return membres_user[0], None, 200
+
+    return None, "Membre introuvable dans cette entreprise.", 404
+

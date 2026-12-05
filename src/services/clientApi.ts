@@ -360,15 +360,35 @@ export const clientApi = {
     };
   },
 
-  async sauvegarderEspace(workspace: InstantaneEspace): Promise<{ ok: boolean; usedBytes?: number }> {
+  async sauvegarderEspace(
+    workspace: InstantaneEspace
+  ): Promise<{ ok: boolean; status?: number; usedBytes?: number; error?: string }> {
     if (workspace.activeCompanyId) {
       entrepriseActiveMemoire = workspace.activeCompanyId;
     }
-    const res = await appelApi<{ ok?: boolean; usedBytes?: number }>('/api/v1/noyau/espace/', {
-      method: 'PUT',
-      body: JSON.stringify({ workspace }),
-    });
-    return { ok: res.ok && (res.data.ok ?? true), usedBytes: res.data.usedBytes };
+    const res = await appelApi<{ ok?: boolean; usedBytes?: number; error?: string; detail?: string }>(
+      '/api/v1/noyau/espace/',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ workspace }),
+      }
+    );
+    const succes = res.ok && (res.data.ok ?? true);
+    if (!succes) {
+      return {
+        ok: false,
+        status: res.status,
+        error: extraireMessageErreurApi(
+          res.data,
+          res.status === 401
+            ? 'Votre session a expiré. Reconnectez-vous avant de réessayer.'
+            : res.status === 403
+              ? 'Action refusée par les permissions du serveur.'
+              : "Impossible d'enregistrer les modifications sur le serveur."
+        ),
+      };
+    }
+    return { ok: true, status: res.status, usedBytes: res.data.usedBytes };
   },
 
   async reinitialiserEspace(): Promise<ReponseEspaceApi> {
@@ -622,20 +642,33 @@ export const clientApi = {
 
   async accepterInvitation(parametres: {
     codeOrEmail: string;
-    fullName: string;
-    email: string;
+    fullName?: string;
+    email?: string;
     username?: string;
     phone?: string;
     countryCode?: string;
     password: string;
     twoFactorEnabled?: boolean;
   }): Promise<ReponseAuthApi> {
-    const corps = {
-      ...parametres,
+    const corps: Record<string, unknown> = {
+      codeOrEmail: parametres.codeOrEmail,
       code_or_email: parametres.codeOrEmail,
-      full_name: parametres.fullName,
-      country_code: parametres.countryCode,
-      two_factor_enabled: parametres.twoFactorEnabled,
+      password: parametres.password,
+      ...(parametres.fullName?.trim()
+        ? { fullName: parametres.fullName.trim(), full_name: parametres.fullName.trim() }
+        : {}),
+      ...(parametres.email?.trim() ? { email: parametres.email.trim().toLowerCase() } : {}),
+      ...(parametres.username?.trim() ? { username: parametres.username.trim() } : {}),
+      ...(parametres.phone?.trim() ? { phone: parametres.phone.trim() } : {}),
+      ...(parametres.countryCode?.trim()
+        ? { countryCode: parametres.countryCode.trim(), country_code: parametres.countryCode.trim() }
+        : {}),
+      ...(parametres.twoFactorEnabled !== undefined
+        ? {
+            twoFactorEnabled: parametres.twoFactorEnabled,
+            two_factor_enabled: parametres.twoFactorEnabled,
+          }
+        : {}),
     };
     const res = await appelApi<ReponseAuthApi & { detail?: string }>('/api/v1/auth/invitation/', {
       method: 'POST',
@@ -681,30 +714,83 @@ export const clientApi = {
     id?: string;
     code?: string;
     email: string;
-    recipientName: string;
+    recipientName?: string;
     role: TypeRole;
     expiresAt?: string;
-  }): Promise<{ ok: boolean; invitation?: InvitationUtilisateur; error?: string }> {
+  }): Promise<{
+    ok: boolean;
+    invitation?: InvitationUtilisateur;
+    emailSent?: boolean;
+    error?: string;
+  }> {
+    const nomNet = (payload.recipientName || '').trim();
     const res = await appelApi<{
       ok?: boolean;
       invitation?: InvitationUtilisateur;
+      emailSent?: boolean;
+      id?: string;
+      code?: string;
+      email?: string;
+      recipient_name?: string;
+      recipientName?: string;
+      role?: TypeRole;
+      entreprise?: string;
+      companyId?: string;
+      companyName?: string;
+      invitedByName?: string;
+      cree_le?: string;
+      createdAt?: string;
+      expires_at?: string;
+      expiresAt?: string;
+      status?: InvitationUtilisateur['status'];
       error?: string;
       detail?: string;
     }>('/api/v1/auth/invitations/', {
       method: 'POST',
       body: JSON.stringify({
         ...payload,
-        recipient_name: payload.recipientName,
+        recipientName: nomNet,
+        recipient_name: nomNet,
         expires_at: payload.expiresAt,
       }),
     });
     if (!res.ok) {
       return {
         ok: false,
-        error: extraireMessageErreurApi(res.data, "Impossible d'enregistrer l'invitation sur le serveur."),
+        error: extraireMessageErreurApi(
+          res.data,
+          "Impossible d'enregistrer l'invitation sur le serveur."
+        ),
       };
     }
-    return { ok: true, invitation: res.data.invitation };
+    const invitationFormatee: InvitationUtilisateur | undefined =
+      res.data.invitation ||
+      (res.data.id && res.data.code
+        ? {
+            id: String(res.data.id),
+            code: String(res.data.code),
+            email: String(res.data.email || payload.email),
+            recipientName: String(
+              res.data.recipientName || res.data.recipient_name || nomNet || payload.email
+            ),
+            role: (res.data.role || payload.role) as TypeRole,
+            companyId: String(res.data.companyId || res.data.entreprise || ''),
+            companyName: String(res.data.companyName || ''),
+            invitedByName: String(res.data.invitedByName || ''),
+            createdAt: String(res.data.createdAt || res.data.cree_le || new Date().toISOString()),
+            expiresAt: String(
+              res.data.expiresAt ||
+                res.data.expires_at ||
+                new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+            ),
+            status: res.data.status || 'en_attente',
+          }
+        : undefined);
+    return {
+      ok: true,
+      invitation: invitationFormatee,
+      emailSent: Boolean(res.data.emailSent),
+    };
   },
 
   async revoquerInvitationServeur(id: string): Promise<{ ok: boolean; error?: string }> {

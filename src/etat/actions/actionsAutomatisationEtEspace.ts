@@ -113,22 +113,27 @@ export function creerActionsAutomatisationEtEspace(
     },
 
     ajouterCommentaireComptable: (commentaire) => {
-      ctx.modifierEntrepriseActive((c) => ({
-        ...c,
-        accountantComments: [
-          {
-            ...commentaire,
-            id: identifiantSuivantMoteur('acm'),
-            createdAt: new Date().toISOString(),
-            isResolved: false,
-          },
-          ...c.accountantComments,
-        ],
-      }));
-      ctx.lireEtat().afficherNotification({
-        title: obtenirDictionnaire().notifications.commentaireComptableAjoute,
-        variant: 'succes',
-      });
+      void ctx
+        .modifierEntrepriseActive((c) => ({
+          ...c,
+          accountantComments: [
+            {
+              ...commentaire,
+              id: identifiantSuivantMoteur('acm'),
+              createdAt: new Date().toISOString(),
+              isResolved: false,
+            },
+            ...c.accountantComments,
+          ],
+        }))
+        .then((res) => {
+          if (res.ok) {
+            ctx.lireEtat().afficherNotification({
+              title: obtenirDictionnaire().notifications.commentaireComptableAjoute,
+              variant: 'succes',
+            });
+          }
+        });
     },
 
     resoudreCommentaireComptable: (id) => {
@@ -235,10 +240,28 @@ export function creerActionsAutomatisationEtEspace(
       }
     },
 
-    creerInvitationUtilisateur: ({ recipientName, email, role }) => {
+    creerInvitationUtilisateur: async ({ recipientName, email, role }) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const notifDict = obtenirDictionnaire().notifications;
+      if (!etat.isAuthenticated) {
+        const error = 'Authentification requise pour enregistrer une invitation.';
+        etat.afficherNotification({
+          title: notifDict.invitationInvalide,
+          description: error,
+          variant: 'erreur',
+        });
+        return { ok: false, error };
+      }
+      if (!etat.isSuperuser && !['Propriétaire', 'Administrateur'].includes(etat.currentUserRole)) {
+        const error = 'Seuls les propriétaires et administrateurs peuvent inviter un collaborateur ou un cabinet.';
+        etat.afficherNotification({
+          title: notifDict.accesNonAutorise,
+          description: error,
+          variant: 'erreur',
+        });
+        return { ok: false, error };
+      }
       const controleLimite = verifierLimiteUtilisateurs(entreprise, etat.workspace.plans);
       if (!controleLimite.allowed) {
         const error = controleLimite.reason || notifDict.limiteAtteinteForfaitActuel;
@@ -249,10 +272,9 @@ export function creerActionsAutomatisationEtEspace(
         });
         return { ok: false, error };
       }
-      const nomNet = recipientName.trim();
       const emailNet = email.trim().toLowerCase();
-      if (!nomNet || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
-        const error = notifDict.invitationInvalideReq;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
+        const error = 'Veuillez saisir une adresse courriel valide.';
         etat.afficherNotification({
           title: notifDict.invitationInvalide,
           description: error,
@@ -260,6 +282,14 @@ export function creerActionsAutomatisationEtEspace(
         });
         return { ok: false, error };
       }
+      const nomNet =
+        (recipientName || '').trim() ||
+        emailNet
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .trim()
+          .replace(/\b\w/g, (c) => c.toUpperCase()) ||
+        emailNet;
 
       const utilisateurExistant = entreprise.users.some(
         (u) => u.email.trim().toLowerCase() === emailNet && u.isActive
@@ -274,9 +304,12 @@ export function creerActionsAutomatisationEtEspace(
         return { ok: false, error };
       }
 
-      const invitationEnAttente = (entreprise.invitations || []).some(
-        (inv) => inv.email.trim().toLowerCase() === emailNet && inv.status === 'en_attente'
-      );
+      const maintenant = new Date();
+      const invitationEnAttente = (entreprise.invitations || []).some((inv) => {
+        if (inv.email.trim().toLowerCase() !== emailNet || inv.status !== 'en_attente') return false;
+        const expMs = Date.parse(inv.expiresAt);
+        return Number.isNaN(expMs) || expMs > maintenant.getTime();
+      });
       if (invitationEnAttente) {
         const error = traduire('notifications.invitationDejaAttente', { email: emailNet });
         etat.afficherNotification({
@@ -287,89 +320,138 @@ export function creerActionsAutomatisationEtEspace(
         return { ok: false, error };
       }
 
-      const maintenant = new Date();
       const expiration = new Date(maintenant.getTime() + 30 * 24 * 60 * 60 * 1000);
-      const suffixeAlea = Math.random().toString(36).slice(2, 6).toUpperCase();
-      const horodatageCode = Date.now().toString(36).slice(-4).toUpperCase();
-      const invitation: InvitationUtilisateur = {
-        id: identifiantSuivantMoteur('inv'),
-        code: `INV-${suffixeAlea}-${horodatageCode}`,
+      const resServeur = await clientApi.creerInvitationServeur({
         email: emailNet,
         recipientName: nomNet,
         role,
-        companyId: entreprise.settings.id,
-        companyName: entreprise.settings.name,
-        invitedByName: etat.currentUserName,
-        createdAt: maintenant.toISOString(),
         expiresAt: expiration.toISOString(),
-        status: 'en_attente',
-      };
-
-      ctx.modifierEntrepriseActive((c) => ({
-        ...c,
-        invitations: [invitation, ...(c.invitations || [])],
-        auditLogs: ajouterJournalAuditScelle(
-          c.auditLogs,
-          ctx.creerAudit(
-            'création',
-            'Invitation collaborateur',
-            invitation.id,
-            invitation.code,
-            `${nomNet} (${emailNet}) · Rôle : ${role}`
-          )
-        ),
-      }));
-
-      if (etat.isAuthenticated) {
-        void clientApi.creerInvitationServeur({
-          id: invitation.id,
-          code: invitation.code,
-          email: invitation.email,
-          recipientName: invitation.recipientName,
-          role: invitation.role,
-          expiresAt: invitation.expiresAt,
+      });
+      if (!resServeur.ok || !resServeur.invitation) {
+        const error =
+          resServeur.error ||
+          "Impossible d'enregistrer l'invitation sur le serveur. Rien n'a été envoyé.";
+        etat.afficherNotification({
+          title: 'Invitation refusée',
+          description: error,
+          variant: 'erreur',
         });
+        return { ok: false, error };
       }
 
+      const invitationPersistee: InvitationUtilisateur = {
+        ...resServeur.invitation,
+        companyId: resServeur.invitation.companyId || entreprise.settings.id,
+        companyName: resServeur.invitation.companyName || entreprise.settings.name,
+        invitedByName: resServeur.invitation.invitedByName || etat.currentUserName,
+      };
+
+      // Mise à jour directe en mémoire : le serveur a déjà persisté l'invitation et son entrée d'audit.
+      ctx.ecrireEtat((s) => {
+        const comp = s.workspace.companies[s.workspace.activeCompanyId];
+        if (!comp) return {};
+        const dejaPresente = (comp.invitations || []).some((i) => i.id === invitationPersistee.id);
+        return {
+          workspace: {
+            ...s.workspace,
+            companies: {
+              ...s.workspace.companies,
+              [s.workspace.activeCompanyId]: {
+                ...comp,
+                invitations: dejaPresente
+                  ? (comp.invitations || []).map((i) =>
+                      i.id === invitationPersistee.id ? invitationPersistee : i
+                    )
+                  : [invitationPersistee, ...(comp.invitations || [])],
+                auditLogs: ajouterJournalAuditScelle(
+                  comp.auditLogs,
+                  ctx.creerAudit(
+                    'création',
+                    'Invitation collaborateur',
+                    invitationPersistee.id,
+                    invitationPersistee.code,
+                    `${invitationPersistee.recipientName} (${invitationPersistee.email}) · Rôle : ${invitationPersistee.role}`
+                  )
+                ),
+              },
+            },
+          },
+        };
+      });
+
+      const description = resServeur.emailSent
+        ? `Invitation enregistrée et courriel envoyé à ${invitationPersistee.email} (${invitationPersistee.role}).`
+        : `${traduire('notifications.invitationCreeeDesc', {
+            nom: invitationPersistee.recipientName,
+            entreprise: entreprise.settings.name,
+          })} Partagez le code ${invitationPersistee.code} si aucun serveur SMTP n'est configuré.`;
+
       etat.afficherNotification({
-        title: traduire('notifications.invitationCreee', { code: invitation.code }),
-        description: traduire('notifications.invitationCreeeDesc', {
-          nom: nomNet,
-          entreprise: entreprise.settings.name,
-        }),
+        title: traduire('notifications.invitationCreee', { code: invitationPersistee.code }),
+        description,
         variant: 'succes',
       });
-      return { ok: true, invitation };
+      return { ok: true, invitation: invitationPersistee, emailSent: resServeur.emailSent };
     },
 
-    revoquerInvitationUtilisateur: (invitationId) => {
+    revoquerInvitationUtilisateur: async (invitationId) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const cible = (entreprise.invitations || []).find((i) => i.id === invitationId);
-      if (!cible || cible.status !== 'en_attente') return;
-      ctx.modifierEntrepriseActive((c) => ({
-        ...c,
-        invitations: (c.invitations || []).map((inv) =>
-          inv.id === invitationId ? { ...inv, status: 'révoquée' } : inv
-        ),
-        auditLogs: ajouterJournalAuditScelle(
-          c.auditLogs,
-          ctx.creerAudit(
-            'modification',
-            'Invitation collaborateur',
-            cible.id,
-            cible.code,
-            `Invitation révoquée pour ${cible.email}`
-          )
-        ),
-      }));
-      if (etat.isAuthenticated) {
-        void clientApi.revoquerInvitationServeur(invitationId);
+      if (!cible || cible.status !== 'en_attente') {
+        return { ok: false, error: 'Invitation introuvable ou déjà traitée.' };
       }
+      if (!etat.isAuthenticated) {
+        const error = 'Authentification requise pour révoquer une invitation.';
+        etat.afficherNotification({ title: 'Action impossible', description: error, variant: 'erreur' });
+        return { ok: false, error };
+      }
+
+      const resServeur = await clientApi.revoquerInvitationServeur(invitationId);
+      if (!resServeur.ok) {
+        const error = resServeur.error || "Impossible de révoquer l'invitation sur le serveur.";
+        etat.afficherNotification({
+          title: 'Révocation refusée',
+          description: error,
+          variant: 'erreur',
+        });
+        return { ok: false, error };
+      }
+
+      ctx.ecrireEtat((s) => {
+        const comp = s.workspace.companies[s.workspace.activeCompanyId];
+        if (!comp) return {};
+        return {
+          workspace: {
+            ...s.workspace,
+            companies: {
+              ...s.workspace.companies,
+              [s.workspace.activeCompanyId]: {
+                ...comp,
+                invitations: (comp.invitations || []).map((inv) =>
+                  inv.id === invitationId ? { ...inv, status: 'révoquée' } : inv
+                ),
+                auditLogs: ajouterJournalAuditScelle(
+                  comp.auditLogs,
+                  ctx.creerAudit(
+                    'modification',
+                    'Invitation collaborateur',
+                    cible.id,
+                    cible.code,
+                    `Invitation révoquée pour ${cible.email}`
+                  )
+                ),
+              },
+            },
+          },
+        };
+      });
+
       etat.afficherNotification({
         title: traduire('notifications.invitationRevoquee', { code: cible.code }),
         variant: 'info',
       });
+      return { ok: true };
     },
 
     enregistrerSuccursale: (etablissement) => {

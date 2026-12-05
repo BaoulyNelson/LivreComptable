@@ -152,6 +152,9 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
     repondreInvitation,
     newCompanyModalOpen,
     definirModaleNouvelleEntrepriseOuverte,
+    saveError,
+    effacerErreurSauvegarde,
+    initialiserDepuisApi,
   } = utiliserMagasinApplication();
 
   const estSuperuserSansDossier = isSuperuser && attachedCompaniesCount === 0;
@@ -1107,6 +1110,41 @@ export function CadreApplication({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         </header>
+
+        {/* Bannière d'échec de sauvegarde serveur (persistance refusée) */}
+        {saveError && (
+          <div
+            role="alert"
+            className="no-print border-b border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/50 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 dark:text-red-100"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              <span className="font-medium">
+                <strong>Rien n’a été enregistré :</strong> {saveError}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  effacerErreurSauvegarde();
+                  void initialiserDepuisApi();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-700 hover:bg-red-800 text-white font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Recharger depuis le serveur
+              </button>
+              <button
+                type="button"
+                onClick={effacerErreurSauvegarde}
+                className="p-1 rounded text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/50 cursor-pointer"
+                aria-label="Fermer l'alerte d'enregistrement"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Bannière discrète de quota local ou rappel de sauvegarde hebdomadaire */}
         {!estSuperuserSansDossier && !banniereSauvegardeMasquee && (infoQuota.isWarning || sauvegardeHebdoDue) && (

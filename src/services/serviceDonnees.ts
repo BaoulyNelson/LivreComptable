@@ -87,8 +87,20 @@ export interface InfoQuotaStockage {
   quotaExceeded: boolean;
 }
 
+export interface ResultatSauvegardeApi {
+  ok: boolean;
+  status?: number;
+  usedBytes?: number;
+  error?: string;
+}
+
 let dernierEchecApi = false;
-let fileSauvegarde: Promise<boolean> = Promise.resolve(true);
+let derniereErreurApi: string | null = null;
+let fileSauvegarde: Promise<ResultatSauvegardeApi> = Promise.resolve({ ok: true });
+
+export function obtenirDerniereErreurSauvegardeApi(): string | null {
+  return derniereErreurApi;
+}
 
 export function creerEspaceVide(platform?: Partial<ConfigPlateforme>): InstantaneEspace {
   return {
@@ -263,20 +275,29 @@ export const serviceDonnees = {
     return res;
   },
 
-  sauvegarderVersApi(instantane: InstantaneEspace): Promise<boolean> {
-    fileSauvegarde = fileSauvegarde
-      .catch(() => false)
-      .then(async () => {
+  sauvegarderVersApi(instantane: InstantaneEspace): Promise<ResultatSauvegardeApi> {
+    const tache = fileSauvegarde
+      .catch((): ResultatSauvegardeApi => ({ ok: false }))
+      .then(async (): Promise<ResultatSauvegardeApi> => {
         try {
           const res = await clientApi.sauvegarderEspace(instantane);
           dernierEchecApi = !res.ok;
-          return res.ok;
+          derniereErreurApi = res.ok
+            ? null
+            : res.error || "Impossible d'enregistrer les modifications sur le serveur.";
+          return res;
         } catch {
           dernierEchecApi = true;
-          return false;
+          derniereErreurApi =
+            'Erreur réseau : impossible de joindre le serveur. Aucune modification n’a été enregistrée.';
+          return {
+            ok: false,
+            error: derniereErreurApi,
+          };
         }
       });
-    return fileSauvegarde;
+    fileSauvegarde = tache;
+    return tache;
   },
 
   async reinitialiserViaApi(): Promise<ReponseEspaceApi> {

@@ -75,9 +75,12 @@ from .serializers import (
 )
 from .services_invitations import (
     collecter_invitations_en_attente_utilisateur,
+    construire_nom_defaut_invitation,
+    envoyer_email_invitation,
     formater_invitation_sql,
     parser_datetime_iso,
     rechercher_invitation,
+    resoudre_membre_entreprise_par_identifiant,
     synchroniser_invitation_vers_snapshot,
 )
 from .services_mot_de_passe import (
@@ -1196,20 +1199,37 @@ class AccepterInvitationView(APIView):
 
     @transaction.atomic
     def post(self, request):
+        ip = extraire_ip_cliente(request)
         serializer = AccepterInvitationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         cle = data["code_or_email"].strip()
-        email = data["email"].strip().lower()
+        email_fourni = (data.get("email") or "").strip().lower()
         username = (data.get("username") or "").strip()
 
-        inv, inv_snap, msg_err, reason = rechercher_invitation(cle, email_utilisateur=email)
+        try:
+            verifier_limite("auth_ip", ip, int(getattr(settings, "AUTH_RATE_LIMIT_IP_15M", 20)))
+            verifier_limite("auth_ident", cle.lower(), int(getattr(settings, "AUTH_RATE_LIMIT_IDENT_15M", 10)))
+        except ErreurLimiteDebit as exc:
+            return Response(
+                {
+                    "ok": False,
+                    "detail": str(exc),
+                    "error": str(exc),
+                    "retryAfterSeconds": exc.retry_after_seconds,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
+        inv, inv_snap, msg_err, reason = rechercher_invitation(cle, email_utilisateur=email_fourni or None)
         if msg_err or (inv is None and inv_snap is None):
+            enregistrer_evenement_limite("auth_ip", ip)
+            enregistrer_evenement_limite("auth_ident", cle.lower())
             if settings.DEBUG:
                 logger.debug(
                     "[AccepterInvitation] Échec verification cle=%r email=%r raison=%s",
                     cle,
-                    email,
+                    email_fourni,
                     reason,
                 )
             return Response(
@@ -1234,6 +1254,22 @@ class AccepterInvitationView(APIView):
                     {"detail": "Invitation introuvable, expirée ou déjà utilisée."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            email = email_fourni or (inv.email or "").strip().lower()
+            nom_complet = (data.get("full_name") or "").strip() or construire_nom_defaut_invitation(
+                inv.recipient_name, email
+            )
+        else:
+            item_snap = inv_snap["inv"]
+            email = email_fourni or str(item_snap.get("email") or "").strip().lower()
+            nom_complet = (data.get("full_name") or "").strip() or construire_nom_defaut_invitation(
+                str(item_snap.get("recipientName") or ""), email
+            )
+
+        if not email or "@" not in email:
+            return Response(
+                {"detail": "Aucun courriel valide n'est associé à cette invitation."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         utilisateur_existant = Utilisateur.objects.filter(email__iexact=email).first()
         statut_http = status.HTTP_201_CREATED
@@ -1247,6 +1283,8 @@ class AccepterInvitationView(APIView):
             )
             if not est_connecte_meme_email:
                 if not utilisateur_existant.has_usable_password() or not utilisateur_existant.check_password(data["password"]):
+                    enregistrer_evenement_limite("auth_ip", ip)
+                    enregistrer_evenement_limite("auth_ident", email)
                     if settings.DEBUG:
                         logger.debug(
                             "[AccepterInvitation] Compte existant pour %s mais mot de passe non concordant",
@@ -1263,6 +1301,11 @@ class AccepterInvitationView(APIView):
                 return Response({"detail": "Ce compte est désactivé."}, status=status.HTTP_403_FORBIDDEN)
             statut_http = status.HTTP_200_OK
         else:
+            if len(data["password"]) < 8:
+                return Response(
+                    {"detail": "Le mot de passe doit contenir au moins 8 caractères pour créer votre compte."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if username and Utilisateur.objects.filter(username__iexact=username).exists():
                 return Response(
                     {"detail": "Ce nom d'utilisateur est déjà pris."},
@@ -1289,7 +1332,10 @@ class AccepterInvitationView(APIView):
                     )
 
             try:
-                validate_password(data["password"], user=Utilisateur(email=email, username=username or email, full_name=data["full_name"].strip()))
+                validate_password(
+                    data["password"],
+                    user=Utilisateur(email=email, username=username or email, full_name=nom_complet),
+                )
             except DjangoValidationError as exc:
                 return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1300,7 +1346,7 @@ class AccepterInvitationView(APIView):
                 email=email,
                 username=username or email,
                 password=data["password"],
-                full_name=data["full_name"].strip(),
+                full_name=nom_complet,
                 phone=phone_e164 or "",
                 phone_e164=phone_e164,
                 phone_verified=False,
@@ -2470,16 +2516,11 @@ class AdminReinitialiserMotDePasseMembreView(APIView):
         acteur = request.user
         role_acteur = request.membre_entreprise.role
 
-        membre = (
-            MembreEntreprise.objects.select_related("utilisateur")
-            .filter(entreprise=entreprise)
-            .filter(Q(id=membre_id) | Q(utilisateur_id=membre_id))
-            .first()
-        )
-        if not membre:
+        membre, err_msg, err_status = resoudre_membre_entreprise_par_identifiant(entreprise, membre_id)
+        if err_msg or membre is None:
             return Response(
-                {"detail": "Membre introuvable dans cette entreprise."},
-                status=status.HTTP_404_NOT_FOUND,
+                {"ok": False, "detail": err_msg or "Membre introuvable dans cette entreprise."},
+                status=err_status,
             )
 
         cible = membre.utilisateur
@@ -2533,6 +2574,7 @@ class AdminReinitialiserMotDePasseMembreView(APIView):
                     "ok": True,
                     "mode": "send_reset",
                     "channel": defi.channel,
+                    "resolvedUserId": str(cible.id),
                     "message": f"Un code de réinitialisation a été envoyé à {cible.full_name}.",
                 }
             )
@@ -2546,31 +2588,33 @@ class AdminReinitialiserMotDePasseMembreView(APIView):
             return Response({"detail": " ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
 
         maintenant = timezone.now()
-        cible.set_password(temp_password)
-        cible.password_updated_at = maintenant
-        cible.must_change_password = must_change
-        cible.credential_version = int(getattr(cible, "credential_version", 0) or 0) + 1
-        cible.save(
-            update_fields=["password", "password_updated_at", "must_change_password", "credential_version"]
-        )
-        if revoke_sessions:
-            revoquer_jetons_utilisateur(cible)
-        payload_snap = synchroniser_champs_mdp_snapshot(cible)
-        JournalAudit.enregistrer_scelle(
-            entreprise=entreprise,
-            user_id=str(acteur.id),
-            user_name=acteur.full_name or acteur.email,
-            user_role=role_acteur,
-            action=JournalAudit.Action.MODIFICATION,
-            entity_type="Sécurité utilisateur",
-            entity_id=str(cible.id),
-            entity_label=cible.full_name,
-            after_summary=f"Mot de passe temporaire défini par administrateur{' (renouvellement imposé)' if must_change else ''}",
-        )
+        with transaction.atomic():
+            cible.set_password(temp_password)
+            cible.password_updated_at = maintenant
+            cible.must_change_password = must_change
+            cible.credential_version = int(getattr(cible, "credential_version", 0) or 0) + 1
+            cible.save(
+                update_fields=["password", "password_updated_at", "must_change_password", "credential_version"]
+            )
+            if revoke_sessions:
+                revoquer_jetons_utilisateur(cible)
+            payload_snap = synchroniser_champs_mdp_snapshot(cible)
+            JournalAudit.enregistrer_scelle(
+                entreprise=entreprise,
+                user_id=str(acteur.id),
+                user_name=acteur.full_name or acteur.email,
+                user_role=role_acteur,
+                action=JournalAudit.Action.MODIFICATION,
+                entity_type="Sécurité utilisateur",
+                entity_id=str(cible.id),
+                entity_label=cible.full_name,
+                after_summary=f"Mot de passe temporaire défini par administrateur{' (renouvellement imposé)' if must_change else ''}",
+            )
         return Response(
             {
                 "ok": True,
                 "mode": "temp_password",
+                "resolvedUserId": str(cible.id),
                 "mustChangePassword": must_change,
                 "passwordUpdatedAt": maintenant.isoformat(),
                 **({"workspace": payload_snap} if payload_snap else {}),
@@ -2587,10 +2631,43 @@ class InvitationViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return super().get_queryset().filter(entreprise=self.request.membre_entreprise.entreprise)
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        inv, email_envoye = self._creer_invitation_atomique(serializer)
+        out = dict(self.get_serializer(inv).data)
+        out["ok"] = True
+        out["invitation"] = formater_invitation_sql(inv)
+        out["emailSent"] = email_envoye
+        headers = self.get_success_headers(out)
+        return Response(out, status=status.HTTP_201_CREATED, headers=headers)
+
+    @transaction.atomic
+    def _creer_invitation_atomique(self, serializer) -> tuple[InvitationUtilisateur, bool]:
         entreprise = self.request.membre_entreprise.entreprise
         _verifier_limite_utilisateurs_entreprise(entreprise)
         email_norm = (serializer.validated_data.get("email") or "").strip().lower()
+        if not email_norm:
+            raise DrfValidationError({"email": "L'adresse courriel est obligatoire."})
+        if MembreEntreprise.objects.filter(
+            entreprise=entreprise, utilisateur__email__iexact=email_norm, is_active=True
+        ).exists():
+            raise DrfValidationError(
+                {"email": f"Un membre actif utilise déjà le courriel {email_norm} sur ce dossier."}
+            )
+        en_attente_existante = InvitationUtilisateur.objects.filter(
+            entreprise=entreprise,
+            email__iexact=email_norm,
+            status=InvitationUtilisateur.Statut.EN_ATTENTE,
+        )
+        if any(not existing.est_expiree() for existing in en_attente_existante):
+            raise DrfValidationError(
+                {"email": f"Une invitation en attente existe déjà pour {email_norm}."}
+            )
+
+        nom_dest = (serializer.validated_data.get("recipient_name") or "").strip() or construire_nom_defaut_invitation(
+            None, email_norm
+        )
         code_fourni = (serializer.validated_data.get("code") or "").strip().upper()
         if not code_fourni or InvitationUtilisateur.objects.filter(code__iexact=code_fourni).exists():
             code_fourni = InvitationUtilisateur.generer_code()
@@ -2602,9 +2679,21 @@ class InvitationViewSet(viewsets.ModelViewSet):
             entreprise=entreprise,
             code=code_fourni,
             email=email_norm,
+            recipient_name=nom_dest,
             invited_by_name=self.request.user.full_name or self.request.user.email,
             expires_at=expires_at,
             status=InvitationUtilisateur.Statut.EN_ATTENTE,
+        )
+        JournalAudit.enregistrer_scelle(
+            entreprise=entreprise,
+            user_id=str(self.request.user.id),
+            user_name=self.request.user.full_name or self.request.user.email,
+            user_role=self.request.membre_entreprise.role,
+            action=JournalAudit.Action.CREATION,
+            entity_type="Invitation collaborateur",
+            entity_id=str(inv.id),
+            entity_label=inv.code,
+            after_summary=f"{inv.recipient_name} ({inv.email}) · Rôle : {inv.role}",
         )
         if settings.DEBUG:
             logger.debug(
@@ -2617,13 +2706,31 @@ class InvitationViewSet(viewsets.ModelViewSet):
                 inv.expires_at.isoformat(),
             )
         synchroniser_invitation_vers_snapshot(inv)
+        langue = resoudre_langue_requete(self.request, entreprise=entreprise)
+        email_envoye = envoyer_email_invitation(inv, language=langue)
+        return inv, email_envoye
 
     @action(detail=True, methods=["post"])
     def revoquer(self, request, pk=None):
         inv = self.get_object()
-        inv.status = InvitationUtilisateur.Statut.REVOQUEE
-        inv.save(update_fields=["status"])
-        if settings.DEBUG:
-            logger.debug("[Invitation] REVOKED id=%s code=%s email=%s", inv.id, inv.code, inv.email)
-        synchroniser_invitation_vers_snapshot(inv)
-        return Response(InvitationSerializer(inv).data)
+        if inv.status == InvitationUtilisateur.Statut.EN_ATTENTE:
+            inv.status = InvitationUtilisateur.Statut.REVOQUEE
+            inv.save(update_fields=["status"])
+            JournalAudit.enregistrer_scelle(
+                entreprise=inv.entreprise,
+                user_id=str(request.user.id),
+                user_name=request.user.full_name or request.user.email,
+                user_role=request.membre_entreprise.role,
+                action=JournalAudit.Action.MODIFICATION,
+                entity_type="Invitation collaborateur",
+                entity_id=str(inv.id),
+                entity_label=inv.code,
+                after_summary=f"Invitation révoquée pour {inv.email}",
+            )
+            if settings.DEBUG:
+                logger.debug("[Invitation] REVOKED id=%s code=%s email=%s", inv.id, inv.code, inv.email)
+            synchroniser_invitation_vers_snapshot(inv)
+        out = dict(InvitationSerializer(inv).data)
+        out["ok"] = True
+        out["invitation"] = formater_invitation_sql(inv)
+        return Response(out)

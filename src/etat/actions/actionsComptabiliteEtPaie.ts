@@ -13,6 +13,7 @@ import {
   comptabiliserAmortissement,
   comptabiliserCessionImmobilisation,
   comptabiliserCyclePaie,
+  comptabiliserDocumentVente,
   construireEcritureValidee,
   creerEcritureExtourne,
   identifiantSuivantMoteur,
@@ -23,11 +24,18 @@ import type {
   DocumentVente,
   NoteFraisEmploye,
   SaisieTemps,
+  StatutDocumentVente,
 } from '../../types/comptabilite';
 import { verifierAccesFonctionnalite } from '../../services/serviceAbonnement';
 import { obtenirDictionnaire, traduire } from '../../traductions';
-import { pourcentageDeCentimes } from '../../utilitaires/monnaie';
+import { dateDuJourDansFuseau, pourcentageDeCentimes } from '../../utilitaires/monnaie';
 import type { ContexteActionsMagasin, EtatMagasinApplication } from '../typesMagasin';
+
+function ajouterJoursIsoDate(dateIso: string, jours: number): string {
+  const [a, m, j] = dateIso.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(a || 2026, (m || 1) - 1, (j || 1) + jours));
+  return dt.toISOString().slice(0, 10);
+}
 
 type ActionsComptabiliteEtPaie = Pick<
   EtatMagasinApplication,
@@ -612,40 +620,133 @@ export function creerActionsComptabiliteEtPaie(
       });
     },
 
-    ajouterProjet: (projet) => {
+    ajouterProjet: async (projet) => {
       const etat = ctx.lireEtat();
-      const acces = verifierAccesFonctionnalite(
-        etat.obtenirEntrepriseActive(),
-        etat.workspace.plans,
-        'projects'
-      );
+      const entreprise = etat.obtenirEntrepriseActive();
+      const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'projects');
       if (!acces.allowed) {
+        const error = acces.reason || obtenirDictionnaire().notifications.projetsReservesPro;
         etat.afficherNotification({
           title: obtenirDictionnaire().notifications.projetsReservesPro,
-          description: acces.reason,
+          description: error,
           variant: 'erreur',
         });
-        return;
+        return { ok: false, error };
       }
-      ctx.modifierEntrepriseActive((c) => ({ ...c, projects: [projet, ...c.projects] }));
-      etat.afficherNotification({
-        title: traduire('notifications.projetCree', { nom: projet.name }),
-        variant: 'succes',
-      });
-    },
 
-    enregistrerTempsPasse: (saisie) => {
-      ctx.modifierEntrepriseActive((c) => ({
+      const codeNet = projet.code.trim().toUpperCase();
+      const nomNet = projet.name.trim();
+      if (!codeNet || !nomNet) {
+        return { ok: false, error: 'Le code et le nom du projet sont obligatoires.' };
+      }
+      if (
+        entreprise.projects.some(
+          (p) => p.id !== projet.id && p.code.trim().toUpperCase() === codeNet
+        )
+      ) {
+        return { ok: false, error: `Un projet utilise déjà le code « ${codeNet} ».` };
+      }
+      const client = entreprise.customers.find((c) => c.id === projet.customerId);
+      if (!client) {
+        return { ok: false, error: 'Veuillez associer un client valide au projet.' };
+      }
+      if (!projet.startDate || !projet.endDate || projet.endDate < projet.startDate) {
+        return {
+          ok: false,
+          error: 'La date de fin du projet doit être postérieure ou égale à la date de début.',
+        };
+      }
+      if (
+        projet.budgetRevenueCents < 0 ||
+        projet.budgetCostCents < 0 ||
+        projet.hourlyRateCents < 0
+      ) {
+        return { ok: false, error: 'Les budgets et le taux horaire doivent être positifs ou nuls.' };
+      }
+
+      const projetPropre = {
+        ...projet,
+        id: projet.id || identifiantSuivantMoteur('prj'),
+        code: codeNet,
+        name: nomNet,
+        tasks: projet.tasks || [],
+      };
+
+      const saveRes = await ctx.modifierEntrepriseActive((c) => ({
         ...c,
-        timeEntries: [{ ...saisie, id: identifiantSuivantMoteur('te') }, ...c.timeEntries],
+        projects: [projetPropre, ...c.projects],
+        auditLogs: ajouterJournalAuditScelle(
+          c.auditLogs,
+          ctx.creerAudit(
+            'création',
+            'Projet',
+            projetPropre.id,
+            `${projetPropre.code} — ${projetPropre.name}`,
+            `Client : ${client.name} · Statut : ${projetPropre.status}`
+          )
+        ),
       }));
-      ctx.lireEtat().afficherNotification({
-        title: traduire('notifications.heuresEnregistrees', { heures: saisie.hours }),
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error };
+      }
+      etat.afficherNotification({
+        title: traduire('notifications.projetCree', { nom: projetPropre.name }),
+        description: `${projetPropre.code} · ${client.name}`,
         variant: 'succes',
       });
+      return { ok: true, project: projetPropre };
     },
 
-    facturerTempsEnFacture: (projetId, saisieIds) => {
+    enregistrerTempsPasse: async (saisie) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const proj = entreprise.projects.find((p) => p.id === saisie.projectId);
+      if (!proj) {
+        return { ok: false, error: 'Veuillez sélectionner un projet valide avant d’enregistrer des heures.' };
+      }
+      const emp = entreprise.employees.find((e) => e.id === saisie.employeeId);
+      if (!emp) {
+        return { ok: false, error: 'Veuillez sélectionner un collaborateur valide.' };
+      }
+      const heures = Number(saisie.hours);
+      if (!Number.isFinite(heures) || heures <= 0) {
+        return { ok: false, error: 'La durée enregistrée doit être strictement supérieure à 0 h.' };
+      }
+      const nouvelleSaisie: SaisieTemps = {
+        ...saisie,
+        id: identifiantSuivantMoteur('te'),
+        hours: Math.round(heures * 100) / 100,
+        hourlyRateCents: saisie.hourlyRateCents ?? proj.hourlyRateCents,
+        description: saisie.description.trim() || 'Temps passé',
+        isBilled: false,
+      };
+      const saveRes = await ctx.modifierEntrepriseActive((c) => ({
+        ...c,
+        timeEntries: [nouvelleSaisie, ...c.timeEntries],
+        auditLogs: ajouterJournalAuditScelle(
+          c.auditLogs,
+          ctx.creerAudit(
+            'création',
+            'Saisie de temps',
+            nouvelleSaisie.id,
+            `${proj.code} (${nouvelleSaisie.hours} h)`,
+            `${emp.firstName} ${emp.lastName} · ${nouvelleSaisie.date}`
+          )
+        ),
+      }));
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error };
+      }
+      ctx.lireEtat().afficherNotification({
+        title: traduire('notifications.heuresEnregistrees', { heures: nouvelleSaisie.hours }),
+        description: `${proj.code} · ${emp.firstName} ${emp.lastName}`,
+        variant: 'succes',
+      });
+      return { ok: true };
+    },
+
+    facturerTempsEnFacture: async (projetId, saisieIds, options) => {
+      const mode = options?.mode === 'validee' ? 'validee' : 'brouillon';
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const acces = verifierAccesFonctionnalite(entreprise, etat.workspace.plans, 'projects');
@@ -658,25 +759,71 @@ export function creerActionsComptabiliteEtPaie(
         return { ok: false, error: acces.reason };
       }
       const proj = entreprise.projects.find((p) => p.id === projetId);
-      if (!proj) return { ok: false, error: obtenirDictionnaire().notifications.projetIntrouvable };
-      const saisies = entreprise.timeEntries.filter((t) => saisieIds.includes(t.id) && !t.isBilled);
+      if (!proj) {
+        return { ok: false, error: obtenirDictionnaire().notifications.projetIntrouvable };
+      }
+      const client = entreprise.customers.find((cu) => cu.id === proj.customerId);
+      if (!client) {
+        return {
+          ok: false,
+          error: 'Aucun client valide n’est associé à ce projet. Impossible de générer une facture.',
+        };
+      }
+      const idSet = new Set(saisieIds);
+      const saisies = entreprise.timeEntries.filter(
+        (t) => idSet.has(t.id) && t.projectId === proj.id && t.isBillable && !t.isBilled
+      );
       if (saisies.length === 0) {
         return { ok: false, error: obtenirDictionnaire().notifications.aucuneHeureFacturable };
       }
 
-      const client = entreprise.customers.find((cu) => cu.id === proj.customerId);
-      const compteProduit = entreprise.accounts.find((a) => a.code === '4120') || entreprise.accounts[0];
-      const numFacture = `${entreprise.settings.invoicePrefix}-2026-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
+      const compteProduit =
+        entreprise.accounts.find((a) => a.code === '4120' || a.code === '7060' || a.code === '706') ||
+        entreprise.accounts.find((a) => a.type === 'produits' && a.isActive) ||
+        entreprise.accounts[0];
+      if (!compteProduit) {
+        return {
+          ok: false,
+          error: 'Aucun compte comptable de produit n’est configuré dans le plan comptable.',
+        };
+      }
+
+      const taxeParDefaut =
+        (client.defaultTaxId
+          ? entreprise.taxRates.find((tr) => tr.id === client.defaultTaxId && tr.isActive)
+          : undefined) ||
+        entreprise.taxRates.find(
+          (tr) => tr.isActive && (tr.scope === 'ventes' || tr.scope === 'les_deux') && tr.ratePercent === 0
+        ) ||
+        entreprise.taxRates.find(
+          (tr) => tr.isActive && (tr.scope === 'ventes' || tr.scope === 'les_deux')
+        );
+      const tauxTaxePct = taxeParDefaut?.ratePercent ?? 0;
+      const taxRateId = taxeParDefaut?.id || '';
+
+      const dateFacture = dateDuJourDansFuseau(entreprise.settings.timezone);
+      const delaiJours = Math.max(0, Number(client.paymentTermsDays ?? 30));
+      const dateEcheance = ajouterJoursIsoDate(dateFacture, delaiJours);
+      const annee = dateFacture.slice(0, 4);
+      const prefixe = entreprise.settings.invoicePrefix || 'FAC';
+      const numerosExistants = new Set(entreprise.salesDocuments.map((d) => d.number));
+      let seq = entreprise.salesDocuments.length + 1;
+      let numFacture = `${prefixe}-${annee}-${String(seq).padStart(4, '0')}`;
+      while (numerosExistants.has(numFacture)) {
+        seq += 1;
+        numFacture = `${prefixe}-${annee}-${String(seq).padStart(4, '0')}`;
+      }
+
       const lignes = saisies.map((te) => {
         const sub = Math.round(te.hours * te.hourlyRateCents);
-        const taxe = pourcentageDeCentimes(sub, 10);
+        const taxe = tauxTaxePct > 0 ? pourcentageDeCentimes(sub, tauxTaxePct) : 0;
         return {
           id: identifiantSuivantMoteur('sl'),
-          description: `${proj.code} — ${te.description} (${te.hours} h)`,
+          description: `${proj.code} — ${te.description} (${te.hours} h · ${te.date})`,
           quantity: te.hours,
           unitPriceCents: te.hourlyRateCents,
           discountPercent: 0,
-          taxRateId: 'tax_tca10',
+          taxRateId,
           accountId: compteProduit.id,
           projectId: proj.id,
           subtotalCents: sub,
@@ -685,14 +832,15 @@ export function creerActionsComptabiliteEtPaie(
         };
       });
 
+      const statutFinal: StatutDocumentVente = mode === 'validee' ? 'envoyée' : 'brouillon';
       const doc: DocumentVente = {
         id: identifiantSuivantMoteur('inv'),
         type: 'facture',
         number: numFacture,
-        customerId: proj.customerId,
-        date: '2026-11-22',
-        dueDate: '2026-12-22',
-        currency: client?.currency || entreprise.settings.primaryCurrency,
+        customerId: client.id,
+        date: dateFacture,
+        dueDate: dateEcheance,
+        currency: client.currency || entreprise.settings.primaryCurrency,
         exchangeRate: 1,
         lines: lignes,
         shippingCents: 0,
@@ -703,67 +851,166 @@ export function creerActionsComptabiliteEtPaie(
         withholdingCents: 0,
         totalCents: lignes.reduce((s, l) => s + l.totalCents, 0),
         paidCents: 0,
-        status: 'envoyée',
+        status: statutFinal,
         templateStyle: 'moderne',
         shareToken: `pub_${Date.now().toString(36)}`,
         createdAt: new Date().toISOString(),
       };
 
-      const res = etat.enregistrerDocumentVente(doc, true);
-      if (!res.ok) return res;
+      let ecritureGeneree: ReturnType<typeof comptabiliserDocumentVente> | undefined;
+      if (mode === 'validee') {
+        try {
+          ecritureGeneree = comptabiliserDocumentVente({
+            doc,
+            customerName: client.name,
+            accounts: entreprise.accounts,
+            taxRates: entreprise.taxRates,
+            products: entreprise.products,
+            periods: entreprise.fiscalPeriods,
+            entryNumber: `EC-${annee}-${String(entreprise.journalEntries.length + 1).padStart(4, '0')}`,
+            createdBy: etat.currentUserName,
+          });
+          doc.journalEntryId = ecritureGeneree.id;
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Impossible de comptabiliser la facture (vérifiez la période fiscale et les comptes).';
+          etat.afficherNotification({
+            title: 'Facturation refusée',
+            description: msg,
+            variant: 'erreur',
+          });
+          return { ok: false, error: msg };
+        }
+      }
 
-      ctx.modifierEntrepriseActive((comp) => ({
-        ...comp,
-        timeEntries: comp.timeEntries.map((te) =>
-          saisieIds.includes(te.id) ? { ...te, isBilled: true, invoiceId: doc.id } : te
-        ),
-      }));
-      return { ok: true, invoiceNumber: numFacture };
+      const idsFactures = new Set(saisies.map((s) => s.id));
+      const saveRes = await ctx.modifierEntrepriseActive(
+        (comp) => ({
+          ...comp,
+          salesDocuments: [doc, ...comp.salesDocuments],
+          journalEntries: ecritureGeneree
+            ? ajouterEcritureScellee(comp.journalEntries, ecritureGeneree)
+            : comp.journalEntries,
+          timeEntries: comp.timeEntries.map((te) =>
+            idsFactures.has(te.id) ? { ...te, isBilled: true, invoiceId: doc.id } : te
+          ),
+          auditLogs: ajouterJournalAuditScelle(
+            comp.auditLogs,
+            ctx.creerAudit(
+              'création',
+              'Facture temps projet',
+              doc.id,
+              doc.number,
+              `${saisies.length} saisie(s) facturée(s) pour ${proj.code} (${mode === 'validee' ? 'validée & comptabilisée' : 'brouillon'})`
+            )
+          ),
+        }),
+        true
+      );
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error };
+      }
+
+      etat.afficherNotification({
+        title:
+          mode === 'validee'
+            ? `Facture ${doc.number} émise et comptabilisée`
+            : `Brouillon ${doc.number} créé`,
+        description: `${saisies.length} saisie(s) marquée(s) comme facturée(s) pour ${client.name}.`,
+        variant: 'succes',
+      });
+      return { ok: true, invoiceNumber: doc.number, status: statutFinal };
     },
 
-    enregistrerFeuilleTempsHebdo: ({ projectId, employeeId, entries }) => {
+    enregistrerFeuilleTempsHebdo: async ({ projectId, employeeId, entries }) => {
       const etat = ctx.lireEtat();
       const entreprise = etat.obtenirEntrepriseActive();
       const proj = entreprise.projects.find((p) => p.id === projectId);
-      const tauxHoraire = proj?.hourlyRateCents || 300_000;
-      const saisiesValides = entries.filter((e) => e.hours > 0);
-      if (saisiesValides.length === 0) return;
+      if (!proj) {
+        return { ok: false, error: 'Veuillez sélectionner un projet valide.' };
+      }
+      const emp = entreprise.employees.find((e) => e.id === employeeId);
+      if (!emp) {
+        return { ok: false, error: 'Veuillez sélectionner un collaborateur valide.' };
+      }
+      const saisiesValides = entries.filter((e) => Number.isFinite(e.hours) && e.hours > 0);
+      if (saisiesValides.length === 0) {
+        return {
+          ok: false,
+          error: 'Saisissez au moins une journée avec un nombre d’heures supérieur à 0.',
+        };
+      }
 
+      const tauxHoraire = proj.hourlyRateCents;
       const creees: SaisieTemps[] = saisiesValides.map((e) => ({
         id: identifiantSuivantMoteur('te'),
         projectId,
         employeeId,
         date: e.date,
-        hours: e.hours,
+        hours: Math.round(e.hours * 100) / 100,
         hourlyRateCents: tauxHoraire,
-        description: e.description || 'Feuille de temps hebdomadaire',
+        description: e.description.trim() || 'Feuille de temps hebdomadaire',
         isBillable: e.isBillable,
         isBilled: false,
       }));
-      ctx.modifierEntrepriseActive((comp) => ({
+      const totalHeures = Math.round(creees.reduce((s, e) => s + e.hours, 0) * 100) / 100;
+      const saveRes = await ctx.modifierEntrepriseActive((comp) => ({
         ...comp,
         timeEntries: [...creees, ...comp.timeEntries],
+        auditLogs: ajouterJournalAuditScelle(
+          comp.auditLogs,
+          ctx.creerAudit(
+            'création',
+            'Feuille de temps hebdomadaire',
+            proj.id,
+            `${proj.code} (${creees.length} jour(s))`,
+            `${emp.firstName} ${emp.lastName} · ${totalHeures} h`
+          )
+        ),
       }));
-      const totalHeures = saisiesValides.reduce((s, e) => s + e.hours, 0);
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error };
+      }
       etat.afficherNotification({
         title: traduire('notifications.feuilleHebdoEnregistree', { heures: totalHeures }),
+        description: `${creees.length} saisie(s) enregistrée(s) · ${emp.firstName} ${emp.lastName}`,
         variant: 'succes',
       });
+      return { ok: true, createdCount: creees.length };
     },
 
-    ajouterTacheProjet: (projetId, tache) => {
-      ctx.modifierEntrepriseActive((c) => ({
+    ajouterTacheProjet: async (projetId, tache) => {
+      const etat = ctx.lireEtat();
+      const entreprise = etat.obtenirEntrepriseActive();
+      const proj = entreprise.projects.find((p) => p.id === projetId);
+      if (!proj) {
+        return { ok: false, error: 'Projet introuvable.' };
+      }
+      const titreNet = tache.title.trim();
+      if (!titreNet) {
+        return { ok: false, error: 'Le titre de la tâche est obligatoire.' };
+      }
+      const saveRes = await ctx.modifierEntrepriseActive((c) => ({
         ...c,
         projects: c.projects.map((p) =>
           p.id === projetId
-            ? { ...p, tasks: [...p.tasks, { ...tache, id: identifiantSuivantMoteur('pt') }] }
+            ? {
+                ...p,
+                tasks: [...p.tasks, { ...tache, title: titreNet, id: identifiantSuivantMoteur('pt') }],
+              }
             : p
         ),
       }));
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error };
+      }
       ctx.lireEtat().afficherNotification({
-        title: traduire('notifications.tacheProjetAjoutee', { titre: tache.title }),
+        title: traduire('notifications.tacheProjetAjoutee', { titre: titreNet }),
         variant: 'succes',
       });
+      return { ok: true };
     },
   };
 }

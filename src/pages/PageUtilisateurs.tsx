@@ -569,15 +569,25 @@ export function PageUtilisateurs() {
                 setErreurCreationDirecte(null);
                 if (!newName.trim() || !newEmail.trim()) return;
                 if (modeAjout === 'inviter') {
-                  const res = creerInvitationUtilisateur({
-                    recipientName: newName,
-                    email: newEmail,
-                    role: newRole,
-                  });
-                  if (res.ok && res.invitation) {
+                  setCreationDirecteEnCours(true);
+                  setDernierCodeInvite(null);
+                  try {
+                    const res = await creerInvitationUtilisateur({
+                      recipientName: newName,
+                      email: newEmail,
+                      role: newRole,
+                    });
+                    if (!res.ok || !res.invitation) {
+                      setErreurCreationDirecte(
+                        res.error || "Impossible d'enregistrer l'invitation sur le serveur."
+                      );
+                      return;
+                    }
                     setDernierCodeInvite(res.invitation.code);
                     setNewName('');
                     setNewEmail('');
+                  } finally {
+                    setCreationDirecteEnCours(false);
                   }
                 } else {
                   const evalMdp = evaluerRobustesseMotDePasse(newTempPassword, {
@@ -716,8 +726,11 @@ export function PageUtilisateurs() {
                 </div>
               )}
 
-              {erreurCreationDirecte && modeAjout === 'direct' && (
-                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300">
+              {erreurCreationDirecte && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300"
+                >
                   {erreurCreationDirecte}
                 </div>
               )}
@@ -962,7 +975,7 @@ export function PageUtilisateurs() {
                         inv.status === 'en_attente' ? (
                           <button
                             type="button"
-                            onClick={() => revoquerInvitationUtilisateur(inv.id)}
+                            onClick={() => void revoquerInvitationUtilisateur(inv.id)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-200 dark:border-red-900/70 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap cursor-pointer"
                           >
                             <XCircle className="w-3 h-3" /> {up.revoquerBtn}

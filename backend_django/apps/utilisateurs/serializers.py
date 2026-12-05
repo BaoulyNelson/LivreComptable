@@ -135,6 +135,7 @@ class MembreEntrepriseSerializer(serializers.ModelSerializer):
 
 class InvitationSerializer(serializers.ModelSerializer):
     code = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    recipient_name = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     expires_at = serializers.DateTimeField(required=False)
 
     class Meta:
@@ -147,6 +148,9 @@ class InvitationSerializer(serializers.ModelSerializer):
 
     def validate_code(self, value: str) -> str:
         return (value or "").strip().upper()
+
+    def validate_recipient_name(self, value: str) -> str:
+        return (value or "").strip()
 
 
 class InscriptionEspaceSerializer(serializers.Serializer):
@@ -301,7 +305,7 @@ class AccepterInvitationSerializer(serializers.Serializer):
     codeOrEmail = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     full_name = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
     fullName = serializers.CharField(max_length=160, required=False, allow_blank=True, default="")
-    email = serializers.EmailField()
+    email = serializers.EmailField(required=False, allow_blank=True, default="")
     username = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     country_code = serializers.CharField(max_length=8, required=False, allow_blank=True, default="")
@@ -324,11 +328,9 @@ class AccepterInvitationSerializer(serializers.Serializer):
         cle = (attrs.get("code_or_email") or attrs.get("codeOrEmail") or "").strip()
         if not cle:
             raise serializers.ValidationError({"code_or_email": "Le code d'invitation ou courriel est requis."})
-        nom = (attrs.get("full_name") or attrs.get("fullName") or "").strip()
-        if not nom:
-            raise serializers.ValidationError({"full_name": "Votre nom complet est obligatoire."})
         attrs["code_or_email"] = cle
-        attrs["full_name"] = nom
+        attrs["full_name"] = (attrs.get("full_name") or attrs.get("fullName") or "").strip()
+        attrs["email"] = (attrs.get("email") or "").strip().lower()
         attrs["two_factor_enabled"] = bool(attrs.get("two_factor_enabled") or attrs.get("twoFactorEnabled"))
         return attrs
 

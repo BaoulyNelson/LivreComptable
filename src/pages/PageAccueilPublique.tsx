@@ -280,15 +280,10 @@ export function PageAccueilPublique() {
     setInsMoisExercice(pack.fiscalYearStartMonth);
   };
 
-  // Onglet 3 : Rejoindre sur invitation
+  // Onglet 3 : Rejoindre sur invitation (formulaire simplifié : code/courriel + mot de passe)
   const [invCodeOuEmail, setInvCodeOuEmail] = useState('');
-  const [invNom, setInvNom] = useState('');
-  const [invCourriel, setInvCourriel] = useState('');
-  const [invUsername, setInvUsername] = useState('');
-  const [invPaysTelephone, setInvPaysTelephone] = useState<CountryCode>(paysNavigateurInitial);
-  const [invTelephone, setInvTelephone] = useState('');
   const [invMotDePasse, setInvMotDePasse] = useState('');
-  const [inv2FA, setInv2FA] = useState(false);
+  const [invitationEnCours, setInvitationEnCours] = useState(false);
   const [erreurInvitation, setErreurInvitation] = useState<string | null>(null);
 
   // Parcours Google OAuth (GIS réel si VITE_GOOGLE_CLIENT_ID configuré, sinon sélecteur d'aperçu local)
@@ -322,7 +317,6 @@ export function PageAccueilPublique() {
       if (annule || !res.ok) return;
       const geoCode = res.countryCode as CountryCode | undefined;
       if (geoCode && !loginNumeroTelephone) setLoginPaysTelephone(geoCode);
-      if (geoCode && !invTelephone) setInvPaysTelephone(geoCode);
       if (geoCode && !insTelephone) setInsPaysTelephone(geoCode);
       if (!insRegionalTouched && res.countryPackCode) {
         const pack = obtenirPackPays(res.countryPackCode, res.countryCode);
@@ -622,26 +616,13 @@ export function PageAccueilPublique() {
     }
 
     // flow === 'invite'
-    let invTelPayload: { phone?: string; countryCode?: string } = {};
-    if (invTelephone.trim()) {
-      const normTel = normaliserTelephoneE164(invTelephone, invPaysTelephone);
-      if (!normTel.ok) {
-        setErreurGoogle(normTel.error);
-        setErreurInvitation(normTel.error);
-        setModaleGoogleOuverte(false);
-        return;
-      }
-      invTelPayload = { phone: normTel.e164, countryCode: normTel.country };
-    }
     const res = await connecterAvecGoogle({
       flow: 'invite',
       idToken: identite.idToken,
       email: identite.email,
       fullName: identite.name,
-      ...invTelPayload,
       googleSub: identite.sub,
       invitationCode: (options?.invitationCode ?? googleCodeInvitation) || invCodeOuEmail.trim() || undefined,
-      twoFactorEnabled: inv2FA,
     });
     if (!res.ok) {
       if (res.code === 'google_email_mismatch') {
@@ -1069,34 +1050,28 @@ export function PageAccueilPublique() {
 
   const gererSoumissionInvitation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (invitationEnCours) return;
     setErreurInvitation(null);
-    if (invUsername.trim()) {
-      const verifUser = validerNomUtilisateur(invUsername);
-      if (!verifUser.ok) {
-        setErreurInvitation(verifUser.error);
-        return;
-      }
+    const cle = invCodeOuEmail.trim();
+    if (!cle) {
+      setErreurInvitation("Saisissez le code d'invitation ou le courriel invité.");
+      return;
     }
-    let invTelPayload: { phone?: string; countryCode?: string } = {};
-    if (invTelephone.trim()) {
-      const normTel = normaliserTelephoneE164(invTelephone, invPaysTelephone);
-      if (!normTel.ok) {
-        setErreurInvitation(normTel.error);
-        return;
-      }
-      invTelPayload = { phone: normTel.e164, countryCode: normTel.country };
+    if (!invMotDePasse) {
+      setErreurInvitation('Veuillez saisir un mot de passe.');
+      return;
     }
-    const res = await accepterInvitation({
-      codeOrEmail: invCodeOuEmail,
-      fullName: invNom,
-      email: invCourriel,
-      username: invUsername.trim() || undefined,
-      ...invTelPayload,
-      password: invMotDePasse,
-      twoFactorEnabled: inv2FA,
-    });
-    if (!res.ok) {
-      setErreurInvitation(res.error || tr.acces.invErrValidation);
+    setInvitationEnCours(true);
+    try {
+      const res = await accepterInvitation({
+        codeOrEmail: cle,
+        password: invMotDePasse,
+      });
+      if (!res.ok) {
+        setErreurInvitation(res.error || tr.acces.invErrValidation);
+      }
+    } finally {
+      setInvitationEnCours(false);
     }
   };
 
@@ -2556,8 +2531,6 @@ export function PageAccueilPublique() {
                             onClick={() => {
                               const demoInv = invitationsEnAttenteDisponibles[0];
                               setInvCodeOuEmail(demoInv.code);
-                              if (!invNom) setInvNom(demoInv.recipientName);
-                              if (!invCourriel) setInvCourriel(demoInv.email);
                             }}
                             className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                           >
@@ -2572,7 +2545,10 @@ export function PageAccueilPublique() {
                         type="text"
                         required
                         value={invCodeOuEmail}
-                        onChange={(e) => setInvCodeOuEmail(e.target.value)}
+                        onChange={(e) => {
+                          setInvCodeOuEmail(e.target.value);
+                          setErreurInvitation(null);
+                        }}
                         placeholder={tr.acces.invPlaceholderCode}
                         className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
@@ -2587,67 +2563,13 @@ export function PageAccueilPublique() {
                         </div>
                         <div className="text-emerald-800 dark:text-emerald-200">
                           {tr.acces.invRoleAttribue} <strong>{invitationReconnue.role}</strong> ·{' '}
-                          {tr.acces.invDestinatairePrevu} {invitationReconnue.recipientName}
+                          {tr.acces.invDestinatairePrevu} {invitationReconnue.recipientName} (
+                          {invitationReconnue.email})
                         </div>
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="inv-nom" className="block text-xs font-semibold mb-1">
-                          {tr.acces.invLabelNom}
-                        </label>
-                        <input
-                          id="inv-nom"
-                          type="text"
-                          required
-                          value={invNom}
-                          onChange={(e) => setInvNom(e.target.value)}
-                          placeholder={tr.acces.invPlaceholderNom}
-                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="inv-courriel" className="block text-xs font-semibold mb-1">
-                          {tr.acces.invLabelCourriel}
-                        </label>
-                        <input
-                          id="inv-courriel"
-                          type="email"
-                          required
-                          value={invCourriel}
-                          onChange={(e) => setInvCourriel(e.target.value)}
-                          placeholder={tr.acces.invPlaceholderCourriel}
-                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="sm:col-span-2">
-                        <ChampTelephoneInternational
-                          id="inv-telephone"
-                          label={tr.acces.insLabelTelOpt}
-                          countryCode={invPaysTelephone}
-                          value={invTelephone}
-                          onChangeCountry={setInvPaysTelephone}
-                          onChangeValue={setInvTelephone}
-                          hint={tr.acces.insAideTelOpt}
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="inv-username" className="block text-xs font-semibold mb-1">
-                          {tr.acces.invLabelUsernameOpt}
-                        </label>
-                        <input
-                          id="inv-username"
-                          type="text"
-                          value={invUsername}
-                          onChange={(e) => setInvUsername(e.target.value)}
-                          placeholder={tr.acces.invPlaceholderUsernameOpt}
-                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
+                    <div className="space-y-2">
                       <div>
                         <label htmlFor="inv-pass" className="block text-xs font-semibold mb-1">
                           {tr.acces.invLabelMdp}
@@ -2658,32 +2580,30 @@ export function PageAccueilPublique() {
                           required
                           minLength={6}
                           value={invMotDePasse}
-                          onChange={(e) => setInvMotDePasse(e.target.value)}
+                          onChange={(e) => {
+                            setInvMotDePasse(e.target.value);
+                            setErreurInvitation(null);
+                          }}
                           className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
-                      <div className="sm:col-span-2">
-                        <IndicateurRobustesseMotDePasse
-                          password={invMotDePasse}
-                          email={invCourriel}
-                          username={invUsername}
-                          fullName={invNom}
-                        />
-                      </div>
+                      <IndicateurRobustesseMotDePasse
+                        password={invMotDePasse}
+                        email={invitationReconnue?.email || ''}
+                        fullName={invitationReconnue?.recipientName || ''}
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Votre courriel et votre nom sont récupérés automatiquement depuis
+                        l’invitation. Vous pourrez compléter votre profil (téléphone, 2FA, nom
+                        d’utilisateur) une fois connecté.
+                      </p>
                     </div>
 
-                    <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={inv2FA}
-                        onChange={(e) => setInv2FA(e.target.checked)}
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>{tr.acces.invActiver2FA}</span>
-                    </label>
-
                     {erreurInvitation && (
-                      <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 space-y-2">
+                      <div
+                        role="alert"
+                        className="p-3 rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 space-y-2"
+                      >
                         <div>{erreurInvitation}</div>
                         {googleMismatchInfo && (
                           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -2692,9 +2612,10 @@ export function PageAccueilPublique() {
                               onClick={() =>
                                 void ouvrirModaleGoogle({
                                   flow: 'invite',
-                                  invitationCode: invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
+                                  invitationCode:
+                                    invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
                                   defaultEmail: googleMismatchInfo.invitedEmail,
-                                  defaultName: invitationReconnue?.recipientName || invNom,
+                                  defaultName: invitationReconnue?.recipientName || '',
                                 })
                               }
                               className="font-semibold underline underline-offset-2 cursor-pointer"
@@ -2715,13 +2636,14 @@ export function PageAccueilPublique() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={googleEnCours}
+                          disabled={googleEnCours || invitationEnCours}
                           onClick={() =>
                             void ouvrirModaleGoogle({
                               flow: 'invite',
-                              invitationCode: invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
-                              defaultEmail: invitationReconnue?.email || invCourriel,
-                              defaultName: invitationReconnue?.recipientName || invNom,
+                              invitationCode:
+                                invCodeOuEmail.trim() || invitationsEnAttenteDisponibles[0]?.code,
+                              defaultEmail: invitationReconnue?.email || '',
+                              defaultName: invitationReconnue?.recipientName || '',
                             })
                           }
                           className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap cursor-pointer disabled:opacity-60"
@@ -2729,8 +2651,9 @@ export function PageAccueilPublique() {
                           <IconeGoogle className="w-4 h-4" />
                           <span>{tr.acces.invAccepterGoogle}</span>
                         </button>
-                        <BoutonPrincipal type="submit">
-                          {tr.acces.invAccepterRejoindre} <ArrowRight className="w-4 h-4" />
+                        <BoutonPrincipal type="submit" disabled={invitationEnCours}>
+                          {invitationEnCours ? 'Validation…' : tr.acces.invAccepterRejoindre}{' '}
+                          <ArrowRight className="w-4 h-4" />
                         </BoutonPrincipal>
                       </div>
                     </div>

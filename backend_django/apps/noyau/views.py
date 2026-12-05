@@ -135,6 +135,116 @@ def _construire_roles_snapshot_serveur(user, companies: dict, anciennes_entrepri
     return roles
 
 
+_CLES_INTERDITES_COMPTABLE_EXTERNE = (
+    "invitations",
+    "salesDocuments",
+    "customerPayments",
+    "customers",
+    "products",
+    "purchaseDocuments",
+    "purchaseOrders",
+    "goodsReceipts",
+    "vendorPayments",
+    "vendors",
+    "employees",
+    "payrollRuns",
+    "leaveRequests",
+    "expenseClaims",
+    "projects",
+    "timeEntries",
+    "settings",
+    "integrations",
+    "workflowRules",
+    "recurringTemplates",
+)
+
+_CHAMPS_PROFIL_PERSO_AUTORISES = {
+    "name",
+    "jobTitle",
+    "bio",
+    "avatarDataUrl",
+    "preferredLanguage",
+    "twoFactorEnabled",
+    "phone",
+    "phoneE164",
+    "username",
+}
+
+
+def _mutation_utilisateurs_non_admin_detectee(user, anciens_users: list, nouveaux_users: list) -> bool:
+    """Vérifie si une liste d'utilisateurs a été modifiée au-delà du propre profil de l'utilisateur."""
+    if not isinstance(anciens_users, list) or not isinstance(nouveaux_users, list):
+        return anciens_users != nouveaux_users
+    if len(anciens_users) != len(nouveaux_users):
+        return True
+    uid_str = str(getattr(user, "id", ""))
+    email_u = (getattr(user, "email", "") or "").strip().lower()
+    anciens_par_id = {str(u.get("id") or ""): u for u in anciens_users if isinstance(u, dict)}
+    for u_new in nouveaux_users:
+        if not isinstance(u_new, dict):
+            return True
+        uid_new = str(u_new.get("id") or "")
+        u_old = anciens_par_id.get(uid_new)
+        if u_old is None:
+            return True
+        if u_new == u_old:
+            continue
+        est_soi = uid_new == uid_str or (
+            email_u and str(u_old.get("email") or "").strip().lower() == email_u
+        )
+        if not est_soi:
+            return True
+        cles_diff = {
+            k for k in (set(u_old.keys()) | set(u_new.keys())) if u_old.get(k) != u_new.get(k)
+        }
+        if not cles_diff.issubset(_CHAMPS_PROFIL_PERSO_AUTORISES):
+            return True
+    return False
+
+
+def _verifier_rbac_snapshot_put(
+    user,
+    nouvelles_entreprises: dict,
+    anciennes_entreprises: dict,
+    roles_par_entreprise: dict[str, str],
+) -> str | None:
+    """Bloque côté serveur toute mutation hors rôle (notamment Comptable externe et Lecture seule)."""
+    if getattr(user, "is_superuser", False):
+        return None
+    for cid, comp_new in nouvelles_entreprises.items():
+        if not isinstance(comp_new, dict):
+            continue
+        comp_old = anciennes_entreprises.get(cid)
+        if not isinstance(comp_old, dict):
+            continue
+        role = roles_par_entreprise.get(str(cid))
+        if not role:
+            if comp_new != comp_old:
+                return "Accès refusé : vous n'êtes pas membre actif de cette entreprise."
+            continue
+        if role in ROLES_ADMINISTRATION:
+            continue
+        if _mutation_utilisateurs_non_admin_detectee(
+            user, comp_old.get("users") or [], comp_new.get("users") or []
+        ):
+            return "Accès refusé : seuls les propriétaires et administrateurs peuvent gérer les utilisateurs."
+        if (comp_new.get("invitations") or []) != (comp_old.get("invitations") or []):
+            return "Accès refusé : seuls les propriétaires et administrateurs peuvent gérer les invitations."
+        if role == "Lecture seule":
+            for cle in set(comp_old.keys()) | set(comp_new.keys()):
+                if cle in {"users", "subscription", "payments", "subscriptionHistory"}:
+                    continue
+                if comp_new.get(cle) != comp_old.get(cle):
+                    return "Accès refusé : le rôle Lecture seule ne permet aucune modification."
+        if role == "Comptable externe":
+            for cle in _CLES_INTERDITES_COMPTABLE_EXTERNE:
+                if comp_new.get(cle) != comp_old.get(cle):
+                    return (
+                        "Accès refusé : le rôle Comptable externe est limité à la révision comptable "
+                        "(aucun accès en écriture aux utilisateurs, paramètres ou à la facturation)."
+                    )
+    return None
+
 
 class GeoDefaultsView(APIView):
     """Détecte dynamiquement les valeurs régionales initiales (pays, devise, fuseau, langue, pack pays)."""
@@ -491,6 +601,14 @@ class EspaceSnapshotView(APIView):
             payload["companies"] if isinstance(payload.get("companies"), dict) else {},
             anciennes_entreprises,
         )
+        err_rbac = _verifier_rbac_snapshot_put(
+            request.user,
+            payload["companies"] if isinstance(payload.get("companies"), dict) else {},
+            anciennes_entreprises,
+            roles_par_entreprise,
+        )
+        if err_rbac:
+            return Response({"ok": False, "detail": err_rbac, "error": err_rbac}, status=status.HTTP_403_FORBIDDEN)
         valider_dates_snapshot(payload, ancien_payload, roles_par_entreprise)
 
         snap.schema_version = int(payload.get("schemaVersion") or payload.get("version") or 3)

@@ -13,6 +13,7 @@ import {
   migrerInstantaneEspace,
   serviceDonnees,
   type InstantaneEspace,
+  type ResultatSauvegardeApi,
 } from '../services/serviceDonnees';
 import { obtenirCataloguePlans } from '../services/serviceAbonnement';
 import {
@@ -146,13 +147,46 @@ synchroniserContexteRegional(espaceInitialMemoire, undefined, false);
 const navInitialeUrl = typeof window !== 'undefined' ? analyserNavigationUrl() : null;
 
 export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, get) => {
-  const modifierEntrepriseActive: ContexteActionsMagasin['modifierEntrepriseActive'] = (
+  const sauvegarderInstantaneAvecRetour = async (
+    espaceSuivant: InstantaneEspace,
+    precedent?: InstantaneEspace,
+    options?: { silencieux?: boolean }
+  ): Promise<ResultatSauvegardeApi> => {
+    const res = await serviceDonnees.sauvegarderVersApi(espaceSuivant);
+    if (res.ok) {
+      if (get().saveError) {
+        set({ saveError: null });
+      }
+      return res;
+    }
+    const message =
+      res.error ||
+      "Impossible d'enregistrer sur le serveur. Aucune modification n'a été sauvegardée.";
+    if (precedent && get().workspace === espaceSuivant) {
+      synchroniserClasseModeSombre(precedent.darkMode);
+      set({ workspace: precedent, saveError: message });
+    } else {
+      set({ saveError: message });
+    }
+    if (!options?.silencieux) {
+      get().afficherNotification({
+        title: 'Enregistrement refusé — rien n’a été sauvegardé',
+        description: message,
+        variant: 'erreur',
+      });
+    }
+    return { ...res, error: message };
+  };
+
+  const modifierEntrepriseActive: ContexteActionsMagasin['modifierEntrepriseActive'] = async (
     modificateur,
     enregistrerAnnulation = false
   ) => {
     const precedent = get().workspace;
     const active = precedent.companies[precedent.activeCompanyId];
-    if (!active) return;
+    if (!active) {
+      return { ok: false, error: 'Aucune entreprise active.' };
+    }
     const entrepriseMaj = modificateur(active);
     const espaceSuivant: InstantaneEspace = {
       ...precedent,
@@ -163,9 +197,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     };
     set({
       workspace: espaceSuivant,
+      saveError: null,
       undoSnapshot: enregistrerAnnulation ? precedent : get().undoSnapshot,
     });
-    void serviceDonnees.sauvegarderVersApi(espaceSuivant);
+    return sauvegarderInstantaneAvecRetour(espaceSuivant, precedent);
   };
 
   const contexte: ContexteActionsMagasin = {
@@ -205,8 +240,10 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     platformAdminOverview: null,
     platformAdminLoading: false,
     toasts: [],
+    saveError: null,
     undoSnapshot: null,
     subscriptionSummary: null,
+    effacerErreurSauvegarde: () => set({ saveError: null }),
 
     initialiserDepuisApi: async () => {
       try {
@@ -425,7 +462,9 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       const suivant: InstantaneEspace = { ...ws, darkMode: !ws.darkMode };
       synchroniserClasseModeSombre(suivant.darkMode);
       set({ workspace: suivant });
-      void serviceDonnees.sauvegarderVersApi(suivant);
+      if (get().isAuthenticated) {
+        void sauvegarderInstantaneAvecRetour(suivant, ws);
+      }
     },
 
     definirRechercheOuverte: (ouverte) => set({ searchOpen: ouverte }),
@@ -446,7 +485,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         );
         if (modified) {
           set({ workspace: wsMaj });
-          void serviceDonnees.sauvegarderVersApi(wsMaj);
+          void sauvegarderInstantaneAvecRetour(wsMaj, etat.workspace);
         }
       }
     },
@@ -993,7 +1032,8 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
           viewingPublicLanding: false,
           logoutModalOpen: false,
           currentUserId: uid,
-          currentUserName: res.currentUserName || parametres.fullName,
+          currentUserName:
+            res.currentUserName || parametres.fullName || parametres.email || parametres.codeOrEmail,
           currentUserRole: res.currentUserRole || get().currentUserRole,
           isSuperuser: Boolean(res.isSuperuser),
           isStaff: Boolean(res.isStaff),
@@ -1765,6 +1805,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         platformAdminOverview: null,
         platformAdminLoading: false,
         subscriptionSummary: null,
+        saveError: null,
       });
       get().afficherNotification({
         title: obtenirDictionnaire().notifications.deconnecteTitre,
@@ -1787,15 +1828,19 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
     annulerDerniereAction: () => {
+      const precedent = get().workspace;
       const instantane = get().undoSnapshot;
       if (!instantane) return;
       synchroniserClasseModeSombre(instantane.darkMode);
       set({ workspace: instantane, undoSnapshot: null });
-      void serviceDonnees.sauvegarderVersApi(instantane);
-      get().afficherNotification({
-        title: obtenirDictionnaire().notifications.actionAnnulee,
-        description: obtenirDictionnaire().notifications.etatPrecedentRestaure,
-        variant: 'info',
+      void sauvegarderInstantaneAvecRetour(instantane, precedent).then((res) => {
+        if (res.ok) {
+          get().afficherNotification({
+            title: obtenirDictionnaire().notifications.actionAnnulee,
+            description: obtenirDictionnaire().notifications.etatPrecedentRestaure,
+            variant: 'info',
+          });
+        }
       });
     },
 
@@ -2119,13 +2164,19 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
     },
 
     restaurerSauvegardeEspace: (instantane) => {
+      const precedent = get().workspace;
       synchroniserClasseModeSombre(instantane.darkMode);
       synchroniserContexteRegional(instantane, get().currentUserId, true);
       set({ workspace: instantane });
-      void serviceDonnees.sauvegarderVersApi(instantane);
-      get().afficherNotification({
-        title: obtenirDictionnaire().notifications.sauvegardeRestaureeApi,
-        variant: 'succes',
+      void sauvegarderInstantaneAvecRetour(instantane, precedent).then((res) => {
+        if (res.ok) {
+          get().afficherNotification({
+            title: obtenirDictionnaire().notifications.sauvegardeRestaureeApi,
+            variant: 'succes',
+          });
+        } else {
+          synchroniserContexteRegional(precedent, get().currentUserId, true);
+        }
       });
     },
 
@@ -2136,7 +2187,7 @@ export const utiliserMagasinApplication = create<EtatMagasinApplication>((set, g
         lastBackupAt: new Date().toISOString(),
       };
       set({ workspace: suivant });
-      void serviceDonnees.sauvegarderVersApi(suivant);
+      void sauvegarderInstantaneAvecRetour(suivant, ws);
     },
 
     ...creerActionsVentes(contexte),

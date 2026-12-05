@@ -2,7 +2,7 @@
 // TYPES DE L'ÉTAT GLOBAL DU MAGASIN (ZUSTAND) — CLAIRLIVRE
 // ============================================================================
 
-import type { InstantaneEspace } from '../services/serviceDonnees';
+import type { InstantaneEspace, ResultatSauvegardeApi } from '../services/serviceDonnees';
 import type {
   ApercuAdminPlateforme,
   AvisClient,
@@ -131,8 +131,10 @@ export interface EtatMagasinApplication {
   platformAdminOverview: ApercuAdminPlateforme | null;
   platformAdminLoading: boolean;
   toasts: MessageNotification[];
+  saveError: string | null;
   undoSnapshot: InstantaneEspace | null;
   subscriptionSummary: ReponseMonAbonnementApi | null;
+  effacerErreurSauvegarde: () => void;
 
   // Initialisation & Accès rapide
   initialiserDepuisApi: () => Promise<void>;
@@ -239,8 +241,8 @@ export interface EtatMagasinApplication {
   }) => Promise<{ ok: boolean; error?: string; requiresPayment?: boolean; subscriptionStatus?: StatutAbonnement }>;
   accepterInvitation: (parametres: {
     codeOrEmail: string;
-    fullName: string;
-    email: string;
+    fullName?: string;
+    email?: string;
     username?: string;
     phone?: string;
     countryCode?: string;
@@ -631,18 +633,27 @@ export interface EtatMagasinApplication {
     date: string
   ) => { ok: boolean; error?: string };
   refuserNoteFrais: (noteId: string) => void;
-  ajouterProjet: (projet: Projet) => void;
-  enregistrerTempsPasse: (saisie: Omit<SaisieTemps, 'id'>) => void;
+  ajouterProjet: (projet: Projet) => Promise<{ ok: boolean; project?: Projet; error?: string }>;
+  enregistrerTempsPasse: (saisie: Omit<SaisieTemps, 'id'>) => Promise<{ ok: boolean; error?: string }>;
   facturerTempsEnFacture: (
     projetId: string,
-    saisieIds: string[]
-  ) => { ok: boolean; error?: string; invoiceNumber?: string };
+    saisieIds: string[],
+    options?: { mode?: 'brouillon' | 'validee' }
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    invoiceNumber?: string;
+    status?: StatutDocumentVente;
+  }>;
   enregistrerFeuilleTempsHebdo: (parametres: {
     projectId: string;
     employeeId: string;
     entries: { date: string; hours: number; description: string; isBillable: boolean }[];
-  }) => void;
-  ajouterTacheProjet: (projetId: string, tache: Omit<TacheProjet, 'id'>) => void;
+  }) => Promise<{ ok: boolean; createdCount?: number; error?: string }>;
+  ajouterTacheProjet: (
+    projetId: string,
+    tache: Omit<TacheProjet, 'id'>
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   // Automatisation, Documents, Espace comptable, Dimensions & Rapports
   ajouterPieceJointe: (piece: PieceJointe) => void;
@@ -678,11 +689,18 @@ export interface EtatMagasinApplication {
     >
   ) => void;
   creerInvitationUtilisateur: (parametres: {
-    recipientName: string;
+    recipientName?: string;
     email: string;
     role: TypeRole;
-  }) => { ok: boolean; invitation?: InvitationUtilisateur; error?: string };
-  revoquerInvitationUtilisateur: (invitationId: string) => void;
+  }) => Promise<{
+    ok: boolean;
+    invitation?: InvitationUtilisateur;
+    emailSent?: boolean;
+    error?: string;
+  }>;
+  revoquerInvitationUtilisateur: (
+    invitationId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   enregistrerSuccursale: (etablissement: Etablissement) => void;
   enregistrerEntrepot: (entrepot: Entrepot) => void;
   enregistrerCentreCout: (centreCout: CentreCout) => void;
@@ -715,7 +733,7 @@ export interface ContexteActionsMagasin {
   modifierEntrepriseActive: (
     modificateur: (entreprise: DossierEntreprise) => DossierEntreprise,
     enregistrerAnnulation?: boolean
-  ) => void;
+  ) => Promise<ResultatSauvegardeApi>;
   creerAudit: (
     action: JournalAudit['action'],
     typeEntite: string,
