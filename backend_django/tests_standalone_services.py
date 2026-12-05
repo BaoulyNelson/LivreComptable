@@ -12,6 +12,13 @@ BASE_BACKEND = Path(__file__).resolve().parent
 if str(BASE_BACKEND) not in sys.path:
     sys.path.insert(0, str(BASE_BACKEND))
 
+from apps.noyau.matrice_rbac import calculer_permissions_role  # noqa: E402
+from apps.noyau.regles_arrondi import (  # noqa: E402
+    calculer_ligne_montant_brut_centimes,
+    calculer_remise_centimes,
+    calculer_taxe_centimes,
+    convertir_devise_centimes,
+)
 from apps.paie_projets.services_paie import (  # noqa: E402
     AVERTISSEMENT_REGLES_PAIE,
     PACKS_REGLES_PAIE,
@@ -37,6 +44,40 @@ class ServicesPaieEtFacturationStandaloneTests(unittest.TestCase):
             selectionner_prochain_numero_libre("INV", 2026, ["INV-2026-0002", "FAC-2026-0099"]),
             "INV-2026-0003",
         )
+
+    def test_regles_arrondi_decimal_tca_remise_et_change(self):
+        # 2.5 * 333 = 832.5 -> 833 (ROUND_HALF_UP)
+        self.assertEqual(calculer_ligne_montant_brut_centimes(Decimal("2.5"), 333), 833)
+        # Remise 15% sur 333 = 49.95 -> 50
+        self.assertEqual(calculer_remise_centimes(333, Decimal("15")), 50)
+        # TCA 10% sur 1005 = 100.5 -> 101 (ROUND_HALF_UP, pas ROUND_HALF_EVEN)
+        self.assertEqual(calculer_taxe_centimes(1005, Decimal("10")), 101)
+        # Conversion USD -> HTG (10.00 USD * 131.55 = 1315.50 HTG -> 131550 centimes)
+        self.assertEqual(convertir_devise_centimes(1000, Decimal("131.55"), 2, 2), 131550)
+        with self.assertRaises(ValueError):
+            calculer_taxe_centimes(-10, Decimal("10"))
+        with self.assertRaises(ValueError):
+            convertir_devise_centimes(1000, Decimal("0"))
+
+    def test_matrice_rbac_canonique(self):
+        lecture = calculer_permissions_role("Lecture seule")
+        self.assertTrue(lecture["estLectureSeule"])
+        for k, val in lecture.items():
+            if k != "estLectureSeule":
+                self.assertFalse(val, f"Lecture seule ne doit pas avoir {k}")
+
+        caissier = calculer_permissions_role("Caissier")
+        self.assertTrue(caissier["peutEcrireVentes"])
+        self.assertFalse(caissier["peutGererParametres"])
+        self.assertFalse(caissier["peutGererUtilisateurs"])
+        self.assertFalse(caissier["peutApprouverAchats"])
+        self.assertFalse(caissier["peutEcrirePaie"])
+        self.assertFalse(caissier["peutReinitialiserEspace"])
+
+        proprio = calculer_permissions_role("Propriétaire")
+        self.assertTrue(proprio["peutGererParametres"])
+        self.assertTrue(proprio["peutApprouverAchats"])
+        self.assertFalse(proprio["estLectureSeule"])
 
     def test_calcul_montant_temps_decimal_sans_derive_float(self):
         # 1.50 * 3333 = 4999.5 -> 5000 en ROUND_HALF_UP

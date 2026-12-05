@@ -78,8 +78,6 @@ export function PageUtilisateurs() {
     currentUserId,
     currentUserRole,
     isSuperuser,
-    definirRoleUtilisateurActuel,
-    changerUtilisateurConnecte,
     definirRoute,
     enregistrerCompteUtilisateur,
     creerMembreDirectServeur,
@@ -239,20 +237,10 @@ export function PageUtilisateurs() {
         title={up.titre}
         subtitle={up.sousTitre}
         actions={
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-slate-500">{up.testerRole}</span>
-            <select
-              value={currentUserRole}
-              onChange={(e) => definirRoleUtilisateurActuel(e.target.value as TypeRole)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
-            >
-              {LISTE_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {roles[r] || r}
-                </option>
-              ))}
-            </select>
-          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Shield className="w-3.5 h-3.5 text-emerald-600" />
+            {roles[currentUserRole] || currentUserRole}
+          </span>
         }
       />
 
@@ -863,16 +851,15 @@ export function PageUtilisateurs() {
                           <Lock className="w-3 h-3" /> {up.motDePasseBtn}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          changerUtilisateurConnecte(u.id);
-                          definirRoute('profil');
-                        }}
-                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        {u.id === currentUserId ? up.monProfilBtn : up.ouvrirProfilBtn}
-                      </button>
+                      {u.id === currentUserId && (
+                        <button
+                          type="button"
+                          onClick={() => definirRoute('profil')}
+                          className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          {up.monProfilBtn}
+                        </button>
+                      )}
                     </div>
                   ),
                 },

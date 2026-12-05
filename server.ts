@@ -1627,6 +1627,7 @@ function proxyVersDjango(req: Request, res: Response): void {
   const clientHttp = cible.protocol === 'https:' ? https : http;
   const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: cible.host };
   delete headers['content-length'];
+  delete headers['x-company-id'];
 
   const corps =
     req.method && !['GET', 'HEAD'].includes(req.method.toUpperCase()) && req.body !== undefined
@@ -1658,13 +1659,251 @@ function proxyVersDjango(req: Request, res: Response): void {
   proxyReq.end();
 }
 
+const ROLES_ADMIN_SERVEUR = new Set(['Propriétaire', 'Administrateur']);
+const ROLES_COMPTA_SERVEUR = new Set(['Propriétaire', 'Administrateur', 'Comptable']);
+const ROLES_COMPTA_EXT_SERVEUR = new Set([
+  'Propriétaire',
+  'Administrateur',
+  'Comptable',
+  'Comptable externe',
+]);
+const ROLES_VENTES_SERVEUR = new Set([
+  'Propriétaire',
+  'Administrateur',
+  'Comptable',
+  'Gestionnaire de ventes',
+  'Caissier',
+]);
+const ROLES_ACHATS_SERVEUR = new Set([
+  'Propriétaire',
+  'Administrateur',
+  'Comptable',
+  'Gestionnaire d\'achats',
+]);
+
+function calculerPermissionsServeur(role: string, isSuperuser = false): Record<string, boolean> {
+  const roleEff = isSuperuser ? 'Propriétaire' : role || 'Lecture seule';
+  const estAdmin = ROLES_ADMIN_SERVEUR.has(roleEff);
+  const estCompta = ROLES_COMPTA_SERVEUR.has(roleEff);
+  const estComptaOuExt = ROLES_COMPTA_EXT_SERVEUR.has(roleEff);
+  return {
+    peutGererParametres: estAdmin,
+    peutGererUtilisateurs: estAdmin,
+    peutReinitialiserEspace: isSuperuser || estAdmin,
+    peutGererAbonnement: estAdmin,
+    peutGererAutomatisation: estAdmin,
+    peutEcrireVentes: ROLES_VENTES_SERVEUR.has(roleEff),
+    peutEcrireAchats: ROLES_ACHATS_SERVEUR.has(roleEff),
+    peutApprouverAchats: estCompta,
+    peutEcrireComptabilite: estCompta,
+    peutRegulariserComptabilite: estComptaOuExt,
+    peutVerrouillerPeriodes: estComptaOuExt,
+    peutEcrireBanque: ROLES_COMPTA_SERVEUR.has(roleEff) || roleEff === 'Caissier',
+    peutEcrireTaxes: estCompta,
+    peutEcrireDevises: estCompta,
+    peutEcrirePaie: estCompta,
+    peutSoumettreNotesFraisOuTemps: roleEff !== 'Lecture seule' && roleEff !== 'Comptable externe',
+    peutGererDocuments: roleEff !== 'Lecture seule' && roleEff !== 'Comptable externe',
+    peutPlanifierRapports:
+      estComptaOuExt || roleEff === 'Gestionnaire de ventes' || roleEff === 'Gestionnaire d\'achats',
+    peutInviterCabinet: estAdmin || roleEff === 'Comptable',
+    estLectureSeule: roleEff === 'Lecture seule',
+  };
+}
+
+function nettoyerParametreEntreprise(val: unknown): string {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
 function trouverEntrepriseEtMembrePourSession(ws: any, session: SessionServeur, companyIdParam?: string) {
-  const targetCompanyId = companyIdParam || session.companyId || ws.activeCompanyId;
+  const reqCid = nettoyerParametreEntreprise(companyIdParam);
+  const sessCid = session.companyId || '';
+  if (reqCid && sessCid && reqCid !== sessCid) {
+    return null;
+  }
+  const targetCompanyId = sessCid || reqCid || ws.activeCompanyId;
   const comp = ws.companies?.[targetCompanyId];
   if (!comp) return null;
   const member = (comp.users || []).find((u: any) => u.id === session.userId && u.isActive);
   if (!member) return null;
   return { comp, member };
+}
+
+function aChangementJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
+}
+
+function verifierMutationEntrepriseServeur(
+  compExistante: any,
+  compPayload: any,
+  roleServeur: string,
+  session: SessionServeur
+): { ok: true } | { ok: false; status: number; detail: string } {
+  const estSuperuser = Boolean(session.isSuperuser);
+  const roleEff = estSuperuser ? 'Propriétaire' : roleServeur;
+  if (roleEff === 'Lecture seule') {
+    return { ok: false, status: 403, detail: 'Action refusée : votre rôle est strictement en lecture seule.' };
+  }
+
+  const estAdmin = ROLES_ADMIN_SERVEUR.has(roleEff);
+  if (!estAdmin && aChangementJson(compPayload.settings, compExistante.settings)) {
+    return {
+      ok: false,
+      status: 403,
+      detail: 'Action refusée : seuls les propriétaires et administrateurs peuvent modifier les paramètres.',
+    };
+  }
+
+  if (Array.isArray(compPayload.users)) {
+    const anciensParId = new Map<string, any>((compExistante.users || []).map((u: any) => [u.id, u]));
+    if (!estAdmin) {
+      if (compPayload.users.length !== (compExistante.users || []).length) {
+        return {
+          ok: false,
+          status: 403,
+          detail: 'Action refusée : gestion des utilisateurs réservée aux administrateurs.',
+        };
+      }
+      for (const u of compPayload.users) {
+        const ref = anciensParId.get(u.id);
+        if (!ref) {
+          return {
+            ok: false,
+            status: 403,
+            detail: 'Action refusée : ajout ou suppression d’utilisateur non autorisé.',
+          };
+        }
+        if (u.id !== session.userId) {
+          // Tolérer uniquement lastLoginAt / champs techniques identiques, jamais de mutation d'un autre compte
+          const { lastLoginAt: _a, ...restNew } = u;
+          const { lastLoginAt: _b, ...restOld } = ref;
+          if (aChangementJson(restNew, restOld)) {
+            return {
+              ok: false,
+              status: 403,
+              detail: 'Action refusée : vous ne pouvez pas modifier un autre compte utilisateur.',
+            };
+          }
+        } else {
+          if (
+            u.role !== ref.role ||
+            Boolean(u.isActive) !== Boolean(ref.isActive) ||
+            String(u.email || '').toLowerCase() !== String(ref.email || '').toLowerCase() ||
+            Boolean(u.isSuperuser) !== Boolean(ref.isSuperuser) ||
+            Boolean(u.isStaff) !== Boolean(ref.isStaff)
+          ) {
+            return {
+              ok: false,
+              status: 403,
+              detail: 'Action refusée : vous ne pouvez pas modifier votre rôle, statut ou privilèges.',
+            };
+          }
+        }
+      }
+    } else if (roleEff !== 'Propriétaire' && !estSuperuser) {
+      for (const u of compPayload.users) {
+        const ref = anciensParId.get(u.id);
+        if (u.role === 'Propriétaire' && ref?.role !== 'Propriétaire') {
+          return {
+            ok: false,
+            status: 403,
+            detail: 'Seul un propriétaire peut attribuer le rôle Propriétaire.',
+          };
+        }
+      }
+    }
+  }
+
+  // Matrice RBAC par domaine pour mutations sur les collections de l'entreprise
+  const reglesCollections: [string, (r: string) => boolean][] = [
+    ['salesDocuments', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['customerPayments', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['customers', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['crmOpportunities', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['customerContracts', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['customerReviews', (r) => ROLES_VENTES_SERVEUR.has(r)],
+    ['purchaseDocuments', (r) => ROLES_ACHATS_SERVEUR.has(r) || r === 'Employé'],
+    ['purchaseOrders', (r) => ROLES_ACHATS_SERVEUR.has(r)],
+    ['goodsReceipts', (r) => ROLES_ACHATS_SERVEUR.has(r)],
+    ['vendorPayments', (r) => ROLES_ACHATS_SERVEUR.has(r)],
+    ['vendors', (r) => ROLES_ACHATS_SERVEUR.has(r)],
+    ['products', (r) => ROLES_VENTES_SERVEUR.has(r) || ROLES_ACHATS_SERVEUR.has(r)],
+    ['stockMovements', (r) => ROLES_VENTES_SERVEUR.has(r) || ROLES_ACHATS_SERVEUR.has(r)],
+    ['employees', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['payRuns', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['leaveRequests', (r) => r !== 'Comptable externe'],
+    ['projects', (r) => ROLES_COMPTA_SERVEUR.has(r) || r === 'Gestionnaire de ventes' || r === 'Gestionnaire d\'achats'],
+    ['timeEntries', (r) => r !== 'Comptable externe'],
+    ['internalTasks', (r) => r !== 'Comptable externe'],
+    ['bankAccounts', (r) => ROLES_COMPTA_SERVEUR.has(r) || r === 'Caissier'],
+    ['bankTransactions', (r) => ROLES_COMPTA_SERVEUR.has(r) || r === 'Caissier'],
+    ['reconciliations', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['bankRules', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['cheques', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['accounts', (r) => ROLES_VENTES_SERVEUR.has(r) || ROLES_ACHATS_SERVEUR.has(r) || ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['journalEntries', (r) => ROLES_VENTES_SERVEUR.has(r) || ROLES_ACHATS_SERVEUR.has(r) || ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['fiscalPeriods', (r) => ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['taxRates', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['taxDeclarations', (r) => ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['currencyRates', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['fixedAssets', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['budgets', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['deferrals', (r) => ROLES_COMPTA_SERVEUR.has(r)],
+    ['automations', (r) => estAdmin || ROLES_COMPTA_SERVEUR.has(r)],
+    ['integrations', (r) => estAdmin],
+    ['accountantChecklist', (r) => ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['accountantComments', (r) => ROLES_COMPTA_EXT_SERVEUR.has(r)],
+    ['reportSchedules', (r) => ROLES_COMPTA_EXT_SERVEUR.has(r) || r === 'Gestionnaire de ventes' || r === 'Gestionnaire d\'achats'],
+  ];
+
+  for (const [cle, pred] of reglesCollections) {
+    if (aChangementJson(compPayload[cle], compExistante[cle]) && !pred(roleEff)) {
+      return {
+        ok: false,
+        status: 403,
+        detail: `Action refusée : le rôle « ${roleEff} » n'est pas autorisé à modifier « ${cle} ».`,
+      };
+    }
+  }
+
+  // Intégrité métier achats : un Gestionnaire d'achats ne peut pas auto-approuver ou contourner le seuil d'approbation
+  if (Array.isArray(compPayload.purchaseDocuments) && !ROLES_COMPTA_SERVEUR.has(roleEff)) {
+    const seuil = Number(compExistante.settings?.expenseApprovalThresholdCents || 5_000_000);
+    const anciensDocs = new Map<string, any>((compExistante.purchaseDocuments || []).map((d: any) => [d.id, d]));
+    for (const doc of compPayload.purchaseDocuments) {
+      if (doc.type === 'facture_fournisseur' && Number(doc.totalCents || 0) >= seuil) {
+        const ancien = anciensDocs.get(doc.id);
+        const etaitDejaApprouve = ancien && ['approuvée', 'payée', 'partiellement_payée'].includes(ancien.status);
+        if (!etaitDejaApprouve && ['approuvée', 'payée', 'partiellement_payée'].includes(doc.status)) {
+          return {
+            ok: false,
+            status: 403,
+            detail: 'Approbation requise par un Comptable ou Administrateur pour ce montant.',
+          };
+        }
+      }
+    }
+  }
+
+  // Intégrité périodes clôturées : empêcher l'ajout de nouvelles écritures dans un exercice verrouillé
+  if (Array.isArray(compPayload.journalEntries) && Array.isArray(compExistante.fiscalPeriods)) {
+    const idsExistants = new Set((compExistante.journalEntries || []).map((e: any) => e.id));
+    const periodesVerrouillees = (compExistante.fiscalPeriods || []).filter((fp: any) => fp.isLocked);
+    for (const je of compPayload.journalEntries) {
+      if (idsExistants.has(je.id)) continue;
+      const d = String(je.date || '').slice(0, 10);
+      const fpVerrou = periodesVerrouillees.find((fp: any) => d >= fp.startDate && d <= fp.endDate);
+      if (fpVerrou) {
+        return {
+          ok: false,
+          status: 400,
+          detail: `Impossible de comptabiliser à la date ${d} : l'exercice « ${fpVerrou.name} » est clôturé.`,
+        };
+      }
+    }
+  }
+
+  return { ok: true };
 }
 
 function verifierMontantNonFalsifieClient(corps: Record<string, unknown>, montantServeurCentimes: number): string | null {
@@ -1944,49 +2183,83 @@ async function demarrerServeur(): Promise<void> {
     let comp: any = null;
     let member: any = null;
     let userIdPourLimite = '';
-    const requestedCompanyId = String(
-      req.body?.companyId || req.headers['x-company-id'] || ''
-    ).trim();
+    const requestedCompanyId = nettoyerParametreEntreprise(req.body?.companyId);
 
     if (DJANGO_API_TARGET) {
       try {
         const headersProxy: Record<string, string> = {};
         if (req.headers.authorization) headersProxy.Authorization = String(req.headers.authorization);
         if (req.headers.cookie) headersProxy.Cookie = String(req.headers.cookie);
-        if (requestedCompanyId) headersProxy['X-Company-Id'] = requestedCompanyId;
 
-        const djangoResp = await fetch(`${DJANGO_API_TARGET}/api/v1/noyau/espace/`, {
+        const permResp = await fetch(`${DJANGO_API_TARGET}/api/v1/noyau/permissions/`, {
           method: 'GET',
           headers: headersProxy,
         });
-        if (!djangoResp.ok) {
-          res.status(401).json({ ok: false, error: 'Authentification requise pour accéder à l’assistant IA.' });
+        if (!permResp.ok) {
+          res
+            .status(permResp.status === 403 ? 403 : 401)
+            .json({ ok: false, error: 'Authentification requise pour accéder à l’assistant IA.' });
           return;
         }
-        const djangoData = (await djangoResp.json()) as {
-          authenticated?: boolean;
-          currentUserId?: string;
-          workspace?: any;
+        const permData = (await permResp.json()) as {
+          companyId?: string | null;
+          role?: string;
         };
-        if (!djangoData.authenticated || !djangoData.currentUserId || !djangoData.workspace?.companies) {
-          res.status(401).json({ ok: false, error: 'Session expirée ou invalide.' });
+        if (!permData.companyId) {
+          res.status(403).json({ ok: false, error: 'Aucune entreprise active autorisée dans cette session.' });
           return;
         }
-        userIdPourLimite = String(djangoData.currentUserId);
-        const targetId = requestedCompanyId || djangoData.workspace.activeCompanyId;
-        const candidateComp = djangoData.workspace.companies[targetId];
-        const candidateMember = (candidateComp?.users || []).find(
-          (u: any) => String(u.id) === userIdPourLimite && u.isActive
-        );
-        if (!candidateComp || !candidateMember) {
+        if (requestedCompanyId && requestedCompanyId !== String(permData.companyId)) {
           res.status(403).json({
             ok: false,
-            error: "Accès refusé : vous n'êtes pas membre actif de ce dossier d'entreprise.",
+            error: "Accès refusé : l'entreprise demandée ne correspond pas à votre session active.",
           });
           return;
         }
-        comp = candidateComp;
-        member = candidateMember;
+        const [entResp, cptResp, ecritResp, taxResp] = await Promise.all([
+          fetch(`${DJANGO_API_TARGET}/api/v1/noyau/entreprises/`, { headers: headersProxy }),
+          fetch(`${DJANGO_API_TARGET}/api/v1/comptabilite/comptes/`, { headers: headersProxy }),
+          fetch(`${DJANGO_API_TARGET}/api/v1/comptabilite/ecritures/`, { headers: headersProxy }),
+          fetch(`${DJANGO_API_TARGET}/api/v1/noyau/taxes/`, { headers: headersProxy }),
+        ]);
+        const entList = entResp.ok ? ((await entResp.json()) as any) : [];
+        const entreprises = Array.isArray(entList) ? entList : entList?.results || [];
+        const entActive = entreprises.find((e: any) => String(e.id) === String(permData.companyId)) || entreprises[0];
+        if (!entActive) {
+          res.status(403).json({ ok: false, error: "Entreprise active introuvable ou inaccessible." });
+          return;
+        }
+        const comptesRaw = cptResp.ok ? await cptResp.json() : [];
+        const ecrituresRaw = ecritResp.ok ? await ecritResp.json() : [];
+        const taxesRaw = taxResp.ok ? await taxResp.json() : [];
+        const accounts = Array.isArray(comptesRaw) ? comptesRaw : comptesRaw?.results || [];
+        const journalEntries = Array.isArray(ecrituresRaw) ? ecrituresRaw : ecrituresRaw?.results || [];
+        const taxRates = Array.isArray(taxesRaw) ? taxesRaw : taxesRaw?.results || [];
+        userIdPourLimite = String(permData.companyId) + ':' + String(permData.role || 'member');
+        comp = {
+          settings: entActive,
+          accounts,
+          journalEntries,
+          taxRates,
+          salesDocuments: [],
+          purchaseDocuments: [],
+          customers: [],
+          vendors: [],
+          products: [],
+          bankAccounts: [],
+          bankTransactions: [],
+          employees: [],
+          payRuns: [],
+          projects: [],
+          fiscalPeriods: [],
+          users: [],
+          auditLogs: [],
+        };
+        member = {
+          id: 'session_user',
+          name: 'Utilisateur',
+          role: permData.role || 'Lecture seule',
+        };
       } catch {
         res.status(502).json({ ok: false, error: "Impossible de vérifier vos droits d'accès auprès du serveur." });
         return;
@@ -2157,7 +2430,7 @@ async function demarrerServeur(): Promise<void> {
   });
 
   if (DJANGO_API_TARGET) {
-    app.use('/api/v1', proxyVersDjango);
+    app.use(['/api/v1', '/admin'], proxyVersDjango);
   } else {
     app.get('/api/v1/geo-defaults/', async (req: Request, res: Response) => {
       const seed = await obtenirSeedModule();
@@ -2173,6 +2446,432 @@ async function demarrerServeur(): Promise<void> {
       });
     });
 
+    app.get('/api/v1/noyau/permissions/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        if (session.isSuperuser) {
+          res.json({
+            ok: true,
+            role: 'Superutilisateur plateforme',
+            isSuperuser: true,
+            companyId: null,
+            permissions: calculerPermissionsServeur('Propriétaire', true),
+          });
+          return;
+        }
+        res.status(403).json({ detail: 'Aucune entreprise active autorisée dans cette session.' });
+        return;
+      }
+      const role = info.member.role || session.userRole || 'Lecture seule';
+      res.json({
+        ok: true,
+        role,
+        isSuperuser: Boolean(session.isSuperuser),
+        companyId: info.comp.settings.id,
+        permissions: calculerPermissionsServeur(role, Boolean(session.isSuperuser)),
+      });
+    });
+
+    app.post('/api/v1/noyau/contact/', async (req: Request, res: Response) => {
+      const ip = extraireIpCliente(req);
+      const lim = verifierLimiteDebit('auth_ip', ip, 25);
+      if (!lim.ok) {
+        res.status(429).json({
+          ok: false,
+          error: 'Trop de demandes envoyées. Veuillez patienter avant de réessayer.',
+        });
+        return;
+      }
+      enregistrerEvenementLimite('auth_ip', ip);
+
+      const fullName = String(
+        req.body?.fullName || req.body?.full_name || req.body?.name || ''
+      ).trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const companyName = String(req.body?.companyName || req.body?.company_name || '').trim();
+      const phone = String(req.body?.phone || '').trim();
+      const sector = String(req.body?.sector || '').trim();
+      const subject = String(req.body?.subject || '').trim() || (sector ? `Demande (${sector})` : 'Demande de contact');
+      const message = String(req.body?.message || '').trim();
+
+      if (!fullName) {
+        res.status(400).json({ ok: false, error: 'Veuillez saisir votre nom complet.' });
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ ok: false, error: 'Veuillez saisir une adresse e-mail valide.' });
+        return;
+      }
+      if (message.length < 10) {
+        res.status(400).json({
+          ok: false,
+          error: 'Veuillez détailler votre message (au moins 10 caractères).',
+        });
+        return;
+      }
+
+      assurerDossierDonnees();
+      const contactFile = path.join(DATA_DIR, 'contact-requests.json');
+      let demandes: any[] = [];
+      try {
+        if (fs.existsSync(contactFile)) {
+          const parsed = JSON.parse(fs.readFileSync(contactFile, 'utf-8'));
+          if (Array.isArray(parsed)) demandes = parsed;
+        }
+      } catch {
+        demandes = [];
+      }
+      const nouvelle = {
+        id: `cnt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        fullName,
+        email,
+        companyName,
+        phone,
+        subject,
+        message: message.slice(0, 4000),
+        createdAt: new Date().toISOString(),
+      };
+      demandes.unshift(nouvelle);
+      fs.writeFileSync(contactFile, JSON.stringify(demandes.slice(0, 500), null, 2), 'utf-8');
+      res.status(201).json({ ok: true, id: nouvelle.id, createdAt: nouvelle.createdAt });
+    });
+
+    app.get('/api/v1/noyau/rapports-planifies/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        schedules: info.comp.reportSchedules || [],
+        results: info.comp.reportSchedules || [],
+      });
+    });
+
+    app.post('/api/v1/noyau/rapports-planifies/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const perms = calculerPermissionsServeur(info.member.role, Boolean(session.isSuperuser));
+      if (!perms.peutPlanifierRapports) {
+        res.status(403).json({
+          ok: false,
+          error: 'Action refusée : votre rôle ne permet pas de planifier des rapports.',
+        });
+        return;
+      }
+      const reportType = String(req.body?.reportType || req.body?.report_type || 'pnl').trim();
+      const reportTitle = String(req.body?.reportTitle || req.body?.report_title || '').trim();
+      const recipientEmail = String(req.body?.recipientEmail || req.body?.recipient_email || '').trim().toLowerCase();
+      const frequency = String(req.body?.frequency || 'mensuel').trim();
+      const formatExport = String(req.body?.formatExport || req.body?.format_export || 'pdf').trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+        res.status(400).json({ ok: false, error: 'Adresse e-mail du destinataire invalide.' });
+        return;
+      }
+      if (!['hebdomadaire', 'mensuel', 'trimestriel'].includes(frequency)) {
+        res.status(400).json({ ok: false, error: 'Fréquence de planification invalide.' });
+        return;
+      }
+      if (!['pdf', 'csv', 'xlsx'].includes(formatExport)) {
+        res.status(400).json({ ok: false, error: 'Format d’export invalide.' });
+        return;
+      }
+
+      const seed = await obtenirSeedModule();
+      const nowIso = new Date().toISOString();
+      const joursProchain = frequency === 'hebdomadaire' ? 7 : frequency === 'trimestriel' ? 90 : 30;
+      const planif = {
+        id: `rp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        reportType,
+        reportTitle: reportTitle || reportType,
+        recipientEmail,
+        frequency,
+        formatExport,
+        isActive: true,
+        nextSendDate: seed.ajouterJoursIso(nowIso.slice(0, 10), joursProchain),
+        createdByName: info.member.name,
+        createdAt: nowIso,
+      };
+      info.comp.reportSchedules = [planif, ...(info.comp.reportSchedules || [])];
+      info.comp.auditLogs = seed.ajouterJournalAuditScelle(info.comp.auditLogs || [], {
+        id: seed.identifiantSuivantMoteur('aud'),
+        timestamp: nowIso,
+        userId: info.member.id,
+        userName: info.member.name,
+        userRole: info.member.role,
+        action: 'création',
+        entityType: 'Rapport planifié',
+        entityId: planif.id,
+        entityLabel: `${planif.reportTitle} (${planif.frequency})`,
+        afterSummary: `Destinataire : ${planif.recipientEmail}`,
+      });
+      sauvegarderEspaceServeur(ws);
+      res.status(201).json({
+        ok: true,
+        schedule: planif,
+        schedules: info.comp.reportSchedules,
+        results: info.comp.reportSchedules,
+      });
+    });
+
+    app.delete('/api/v1/noyau/rapports-planifies/:id/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const perms = calculerPermissionsServeur(info.member.role, Boolean(session.isSuperuser));
+      if (!perms.peutPlanifierRapports) {
+        res.status(403).json({
+          ok: false,
+          error: 'Action refusée : votre rôle ne permet pas de supprimer une planification.',
+        });
+        return;
+      }
+      const avant = (info.comp.reportSchedules || []).length;
+      info.comp.reportSchedules = (info.comp.reportSchedules || []).filter(
+        (r: any) => r.id !== req.params.id
+      );
+      if (info.comp.reportSchedules.length === avant) {
+        res.status(404).json({ ok: false, error: 'Planification introuvable.' });
+        return;
+      }
+      sauvegarderEspaceServeur(ws);
+      res.json({
+        ok: true,
+        schedules: info.comp.reportSchedules,
+        results: info.comp.reportSchedules,
+      });
+    });
+
+    const MIME_PIECES_AUTORISES = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'image/gif',
+      'text/csv',
+      'text/plain',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel',
+    ]);
+    const MAX_PIECE_OCTETS = 5 * 1024 * 1024;
+
+    app.post('/api/v1/noyau/pieces-jointes/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const perms = calculerPermissionsServeur(info.member.role, Boolean(session.isSuperuser));
+      if (!perms.peutGererDocuments) {
+        res.status(403).json({
+          ok: false,
+          error: 'Action refusée : votre rôle ne permet pas de déposer des documents.',
+        });
+        return;
+      }
+      const fileNameRaw = String(req.body?.fileName || '').trim();
+      const fileName = path.basename(fileNameRaw).replace(/[^\w.\- ()À-ÿ]/g, '_');
+      const mimeType = String(req.body?.mimeType || '').trim().toLowerCase();
+      const contentBase64 = String(req.body?.contentBase64 || '').trim();
+      const linkedEntityType = String(req.body?.linkedEntityType || 'autre').trim();
+      const linkedEntityId = req.body?.linkedEntityId ? String(req.body.linkedEntityId).trim() : undefined;
+      const notes = req.body?.notes ? String(req.body.notes).trim().slice(0, 500) : undefined;
+      const amountCentsRaw = req.body?.amountCents;
+      const amountCents =
+        amountCentsRaw !== undefined && amountCentsRaw !== null && Number.isFinite(Number(amountCentsRaw))
+          ? Math.round(Number(amountCentsRaw))
+          : undefined;
+      const supplierName = req.body?.supplierName ? String(req.body.supplierName).trim().slice(0, 120) : undefined;
+      const documentDate = req.body?.documentDate ? String(req.body.documentDate).trim().slice(0, 10) : undefined;
+
+      if (!fileName || !contentBase64) {
+        res.status(400).json({ ok: false, error: 'Nom de fichier ou contenu manquant.' });
+        return;
+      }
+      if (!MIME_PIECES_AUTORISES.has(mimeType)) {
+        res.status(400).json({
+          ok: false,
+          error: 'Format de fichier non autorisé (PDF, PNG, JPEG, WEBP, GIF, CSV, TXT ou Excel uniquement).',
+        });
+        return;
+      }
+      const base64Clean = contentBase64.includes(',') ? contentBase64.split(',').pop() || '' : contentBase64;
+      const buffer = Buffer.from(base64Clean, 'base64');
+      if (buffer.length === 0 || buffer.length > MAX_PIECE_OCTETS) {
+        res.status(400).json({
+          ok: false,
+          error: 'Fichier vide ou supérieur à la limite maximale de 5 Mo.',
+        });
+        return;
+      }
+
+      const seed = await obtenirSeedModule();
+      const id = seed.identifiantSuivantMoteur('att');
+      const ext = path.extname(fileName).slice(0, 12).toLowerCase();
+      const storageName = `${id}${ext}`;
+      const dossierUpload = path.join(DATA_DIR, 'uploads', info.comp.settings.id);
+      fs.mkdirSync(dossierUpload, { recursive: true });
+      const cheminDisque = path.join(dossierUpload, storageName);
+      fs.writeFileSync(cheminDisque, buffer);
+
+      const nowIso = new Date().toISOString();
+      const nouvellePiece = {
+        id,
+        fileName,
+        fileType: mimeType,
+        mimeType,
+        sizeBytes: buffer.length,
+        fiscalYear: String(req.body?.fiscalYear || info.comp.settings?.fiscalYearLabel || nowIso.slice(0, 4)),
+        uploadedAt: nowIso.slice(0, 10),
+        uploadedBy: info.member.name,
+        linkedEntityType,
+        linkedEntityId,
+        notes,
+        supplierName,
+        documentDate,
+        amountCents,
+        hasBinary: true,
+        storageName,
+      };
+      info.comp.attachments = [nouvellePiece, ...(info.comp.attachments || [])];
+      info.comp.auditLogs = seed.ajouterJournalAuditScelle(info.comp.auditLogs || [], {
+        id: seed.identifiantSuivantMoteur('aud'),
+        timestamp: nowIso,
+        userId: info.member.id,
+        userName: info.member.name,
+        userRole: info.member.role,
+        action: 'création',
+        entityType: 'Pièce jointe',
+        entityId: id,
+        entityLabel: fileName,
+        afterSummary: `Dépôt réel (${buffer.length} octets · ${mimeType})`,
+      });
+      sauvegarderEspaceServeur(ws);
+      res.status(201).json({ ok: true, attachment: nouvellePiece });
+    });
+
+    app.get('/api/v1/noyau/pieces-jointes/:id/telecharger/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const piece = (info.comp.attachments || []).find((a: any) => a.id === req.params.id);
+      if (!piece || !piece.storageName) {
+        res.status(404).json({ ok: false, error: 'Fichier binaire introuvable pour ce document.' });
+        return;
+      }
+      const dossierUpload = path.resolve(DATA_DIR, 'uploads', info.comp.settings.id);
+      const cheminDisque = path.resolve(dossierUpload, path.basename(String(piece.storageName)));
+      if (!cheminDisque.startsWith(dossierUpload + path.sep) || !fs.existsSync(cheminDisque)) {
+        res.status(404).json({ ok: false, error: 'Fichier introuvable sur le stockage serveur.' });
+        return;
+      }
+      const estApercu = req.query.inline === '1';
+      res.setHeader('Content-Type', piece.mimeType || 'application/octet-stream');
+      res.setHeader(
+        'Content-Disposition',
+        `${estApercu ? 'inline' : 'attachment'}; filename="${encodeURIComponent(piece.fileName || 'document')}"`
+      );
+      res.sendFile(cheminDisque);
+    });
+
+    app.delete('/api/v1/noyau/pieces-jointes/:id/', async (req: Request, res: Response) => {
+      const session = extraireSession(req);
+      if (!session) {
+        res.status(401).json({ detail: 'Authentification requise.' });
+        return;
+      }
+      const ws = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
+        return;
+      }
+      const perms = calculerPermissionsServeur(info.member.role, Boolean(session.isSuperuser));
+      if (!perms.peutGererDocuments) {
+        res.status(403).json({
+          ok: false,
+          error: 'Action refusée : votre rôle ne permet pas de supprimer un document.',
+        });
+        return;
+      }
+      const piece = (info.comp.attachments || []).find((a: any) => a.id === req.params.id);
+      if (!piece) {
+        res.status(404).json({ ok: false, error: 'Pièce jointe introuvable.' });
+        return;
+      }
+      if (piece.storageName) {
+        const dossierUpload = path.resolve(DATA_DIR, 'uploads', info.comp.settings.id);
+        const cheminDisque = path.resolve(dossierUpload, path.basename(String(piece.storageName)));
+        if (cheminDisque.startsWith(dossierUpload + path.sep) && fs.existsSync(cheminDisque)) {
+          try {
+            fs.unlinkSync(cheminDisque);
+          } catch {
+            // Ignorer erreur suppression fichier orphelin
+          }
+        }
+      }
+      info.comp.attachments = (info.comp.attachments || []).filter((a: any) => a.id !== req.params.id);
+      const seed = await obtenirSeedModule();
+      info.comp.auditLogs = seed.ajouterJournalAuditScelle(info.comp.auditLogs || [], {
+        id: seed.identifiantSuivantMoteur('aud'),
+        timestamp: new Date().toISOString(),
+        userId: info.member.id,
+        userName: info.member.name,
+        userRole: info.member.role,
+        action: 'suppression',
+        entityType: 'Pièce jointe',
+        entityId: piece.id,
+        entityLabel: piece.fileName,
+        afterSummary: 'Suppression pièce jointe',
+      });
+      sauvegarderEspaceServeur(ws);
+      res.json({ ok: true });
+    });
+
     app.get('/api/v1/noyau/plateforme/', async (_req: Request, res: Response) => {
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
@@ -2186,7 +2885,7 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
       const ws = await chargerEspaceServeur();
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(req.headers['x-company-id'] || ''));
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
       const estAdmin =
         Boolean(session.isSuperuser) ||
         Boolean(info && (info.member.role === 'Propriétaire' || info.member.role === 'Administrateur'));
@@ -2719,19 +3418,13 @@ async function demarrerServeur(): Promise<void> {
       const attachedCompaniesCount = session
         ? compterEntreprisesRattacheesUtilisateur(ws, session.userId)
         : 0;
-      const requestedCompanyId = String(
-        req.headers['x-company-id'] || req.query.entreprise || req.query.company || ''
-      ).trim();
 
       let workspacePourSession = ws;
       let roleCourant = session?.userRole;
 
       if (session) {
         const candidats: string[] = [];
-        if (requestedCompanyId && ws.companies?.[requestedCompanyId]) {
-          candidats.push(requestedCompanyId);
-        }
-        if (session.companyId && ws.companies?.[session.companyId] && !candidats.includes(session.companyId)) {
+        if (session.companyId && ws.companies?.[session.companyId]) {
           candidats.push(session.companyId);
         }
         if (ws.activeCompanyId && ws.companies?.[ws.activeCompanyId] && !candidats.includes(ws.activeCompanyId)) {
@@ -2788,6 +3481,9 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: session?.userId,
         currentUserName: session?.userName,
         currentUserRole: roleCourant,
+        permissions: session
+          ? calculerPermissionsServeur(roleCourant || 'Lecture seule', Boolean(session.isSuperuser))
+          : null,
         isSuperuser: Boolean(session?.isSuperuser),
         isStaff: Boolean(session?.isStaff),
         attachedCompaniesCount,
@@ -2807,7 +3503,7 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
       const companyId = String(
-        req.body?.companyId || req.body?.entreprise_id || req.headers['x-company-id'] || ''
+        req.body?.companyId || req.body?.entreprise_id || ''
       ).trim();
       if (!companyId) {
         res.status(400).json({ ok: false, error: "Identifiant d'entreprise manquant." });
@@ -2845,6 +3541,7 @@ async function demarrerServeur(): Promise<void> {
         ok: true,
         companyId,
         currentUserRole: roleCourant,
+        permissions: calculerPermissionsServeur(roleCourant, Boolean(session.isSuperuser)),
         attachedCompaniesCount: compterEntreprisesRattacheesUtilisateur(ws, session.userId),
       });
     });
@@ -2861,149 +3558,134 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
       const seed = await obtenirSeedModule();
-      // Préserver côté serveur la vérification téléphone ET les champs d'abonnement/paiements/tarifs
       const existant = await chargerEspaceServeur();
-      const etatVerifServeur = new Map<
-        string,
-        {
-          phoneE164?: string;
-          phoneVerified?: boolean;
-          phoneVerifiedAt?: string;
-          passwordHash?: string;
-          hasUsablePassword?: boolean;
-          mustChangePassword?: boolean;
-          passwordUpdatedAt?: string;
-        }
-      >();
-      for (const comp of Object.values(existant.companies || {}) as any[]) {
-        for (const u of comp.users || []) {
-          etatVerifServeur.set(u.id, {
-            phoneE164: u.phoneE164,
-            phoneVerified: u.phoneVerified,
-            phoneVerifiedAt: u.phoneVerifiedAt,
-            passwordHash: u.passwordHash,
-            hasUsablePassword: u.hasUsablePassword,
-            mustChangePassword: u.mustChangePassword,
-            passwordUpdatedAt: u.passwordUpdatedAt,
-          });
-        }
-      }
-      payload.plans = seed.obtenirCataloguePlans(existant.plans);
-      payload.platformSuperusers = Array.isArray(existant.platformSuperusers)
-        ? existant.platformSuperusers
-        : [];
-      for (const [compId, comp] of Object.entries(payload.companies || {}) as [string, any][]) {
-        const compExistante = existant.companies?.[compId];
-        if (compExistante) {
-          comp.subscription = compExistante.subscription;
-          comp.payments = compExistante.payments || [];
-          comp.subscriptionHistory = compExistante.subscriptionHistory || [];
-        } else {
-          // Nouvelle entreprise ajoutée par un utilisateur connecté : initialiser son forfait gratuitement côté serveur
-          const planGratuit = seed.trouverPlanParCode(payload.plans, 'gratuit_limite');
-          const devisRes = seed.calculerDevisSouscription({
-            plan: planGratuit,
-            modality: 'gratuit',
-            billingCycle: 'aucun',
-          });
-          if (devisRes.ok) {
-            const { subscription, historyEntry } = seed.creerAbonnementInitial({
-              companyId: compId,
-              plan: planGratuit,
-              devis: devisRes.devis,
-              actorUserId: session.userId,
-              actorName: session.userName,
-            });
-            comp.subscription = subscription;
-            comp.payments = [];
-            comp.subscriptionHistory = [historyEntry];
-          }
-        }
 
-        if (Array.isArray(comp.users)) {
-          const superuserIds = new Set(
-            (payload.platformSuperusers || []).map((su: any) => su.id)
-          );
-          comp.users = comp.users.map((u: any) => {
-            const ref = etatVerifServeur.get(u.id);
-            const estSu = superuserIds.has(u.id) || Boolean(
-              (compExistante?.users || []).find((cu: any) => cu.id === u.id)?.isSuperuser
-            );
-            const estStaff = estSu || Boolean(
-              (compExistante?.users || []).find((cu: any) => cu.id === u.id)?.isStaff
-            );
-            const champsSecurite = ref
-              ? {
-                  ...(ref.passwordHash ? { passwordHash: ref.passwordHash } : {}),
-                  ...(ref.hasUsablePassword !== undefined ? { hasUsablePassword: ref.hasUsablePassword } : {}),
-                  ...(ref.mustChangePassword !== undefined ? { mustChangePassword: ref.mustChangePassword } : {}),
-                  ...(ref.passwordUpdatedAt ? { passwordUpdatedAt: ref.passwordUpdatedAt } : {}),
-                }
-              : {};
-            if (!ref) {
-              return {
-                ...u,
-                phoneVerified: false,
-                phoneVerifiedAt: undefined,
-                ...(estSu ? { isSuperuser: true } : {}),
-                ...(estStaff ? { isStaff: true } : {}),
-              };
-            }
-            if (ref.phoneE164 !== u.phoneE164) {
-              return {
-                ...u,
-                ...champsSecurite,
-                phoneVerified: false,
-                phoneVerifiedAt: undefined,
-                ...(estSu ? { isSuperuser: true } : {}),
-                ...(estStaff ? { isStaff: true } : {}),
-              };
-            }
+      const sessionCompanyId = session.companyId || '';
+      const compExistante = sessionCompanyId ? existant.companies?.[sessionCompanyId] : null;
+      if (!compExistante && !session.isSuperuser) {
+        res.status(403).json({ detail: 'Aucune entreprise autorisée associée à votre session.' });
+        return;
+      }
+
+      const targetCompanyId = compExistante ? sessionCompanyId : String(payload.activeCompanyId || '');
+      const compCibleExistante = existant.companies?.[targetCompanyId];
+      if (!compCibleExistante) {
+        res.status(403).json({ detail: "Création ou accès d'entreprise non autorisé via instantané." });
+        return;
+      }
+
+      const membreServeur = (compCibleExistante.users || []).find(
+        (u: any) => u.id === session.userId && u.isActive
+      );
+      if (!membreServeur && !session.isSuperuser) {
+        res.status(403).json({ detail: "Accès refusé : vous n'êtes pas membre actif de cette entreprise." });
+        return;
+      }
+      const roleServeur = session.isSuperuser ? 'Propriétaire' : membreServeur.role;
+      const compPayload = payload.companies?.[targetCompanyId];
+      if (!compPayload || typeof compPayload !== 'object') {
+        res.status(400).json({ detail: "Données de l'entreprise active manquantes." });
+        return;
+      }
+
+      const verifMutation = verifierMutationEntrepriseServeur(
+        compCibleExistante,
+        compPayload,
+        roleServeur,
+        session
+      );
+      if (!verifMutation.ok) {
+        res.status(verifMutation.status).json({ detail: verifMutation.detail });
+        return;
+      }
+
+      // Isolation stricte multi-tenant : on ne touche JAMAIS aux autres entreprises ni aux champs serveur
+      const nextWs = structuredClone(existant);
+      const compNettoyee = structuredClone(compPayload);
+      compNettoyee.subscription = compCibleExistante.subscription;
+      compNettoyee.payments = compCibleExistante.payments || [];
+      compNettoyee.subscriptionHistory = compCibleExistante.subscriptionHistory || [];
+      compNettoyee.invitations = compCibleExistante.invitations || [];
+      compNettoyee.reportSchedules = compCibleExistante.reportSchedules || [];
+
+      const etatVerifServeur = new Map<string, any>(
+        (compCibleExistante.users || []).map((u: any) => [u.id, u])
+      );
+      if (Array.isArray(compNettoyee.users)) {
+        const superuserIds = new Set((existant.platformSuperusers || []).map((su: any) => su.id));
+        compNettoyee.users = compNettoyee.users.map((u: any) => {
+          const ref = etatVerifServeur.get(u.id);
+          const estSu = superuserIds.has(u.id) || Boolean(ref?.isSuperuser);
+          const estStaff = estSu || Boolean(ref?.isStaff);
+          const champsSecurite = ref
+            ? {
+                ...(ref.passwordHash ? { passwordHash: ref.passwordHash } : {}),
+                ...(ref.hasUsablePassword !== undefined ? { hasUsablePassword: ref.hasUsablePassword } : {}),
+                ...(ref.mustChangePassword !== undefined ? { mustChangePassword: ref.mustChangePassword } : {}),
+                ...(ref.passwordUpdatedAt ? { passwordUpdatedAt: ref.passwordUpdatedAt } : {}),
+              }
+            : {};
+          if (!ref) {
             return {
               ...u,
-              ...champsSecurite,
-              phoneVerified: Boolean(ref.phoneVerified),
-              phoneVerifiedAt: ref.phoneVerifiedAt,
+              phoneVerified: false,
+              phoneVerifiedAt: undefined,
               ...(estSu ? { isSuperuser: true } : {}),
               ...(estStaff ? { isStaff: true } : {}),
             };
-          });
-
-          if (session.isSuperuser) {
-            const uSu = comp.users.find((u: any) => u.id === session.userId);
-            if (uSu && Array.isArray(payload.platformSuperusers)) {
-              payload.platformSuperusers = payload.platformSuperusers.map((su: any) =>
-                su.id === session.userId
-                  ? {
-                      ...su,
-                      name: uSu.name || su.name,
-                      jobTitle: uSu.jobTitle,
-                      bio: uSu.bio,
-                      ...(uSu.avatarDataUrl ? { avatarDataUrl: uSu.avatarDataUrl } : { avatarDataUrl: undefined }),
-                    }
-                  : su
-              );
-            }
           }
+          if (ref.phoneE164 !== u.phoneE164) {
+            return {
+              ...u,
+              ...champsSecurite,
+              phoneVerified: false,
+              phoneVerifiedAt: undefined,
+              ...(estSu ? { isSuperuser: true } : {}),
+              ...(estStaff ? { isStaff: true } : {}),
+            };
+          }
+          return {
+            ...u,
+            ...champsSecurite,
+            phoneVerified: Boolean(ref.phoneVerified),
+            phoneVerifiedAt: ref.phoneVerifiedAt,
+            ...(estSu ? { isSuperuser: true } : {}),
+            ...(estStaff ? { isStaff: true } : {}),
+          };
+        });
 
-          const anciensActifs = new Set(
-            ((compExistante?.users || []) as any[]).filter((u) => u.isActive).map((u) => u.id)
-          );
-          const nouveauxActifs = comp.users.filter((u: any) => u.isActive && !anciensActifs.has(u.id));
-          if (nouveauxActifs.length > 0 && compExistante) {
-            const planComp = seed.trouverPlanParCode(payload.plans, comp.subscription?.planCode);
-            const maxUsers = planComp?.limits?.maxUsers ?? null;
-            const totalActifs = comp.users.filter((u: any) => u.isActive).length;
-            if (maxUsers !== null && totalActifs > maxUsers) {
-              res.status(403).json({
-                detail: `Votre forfait actuel (« ${planComp?.name || 'Gratuit limité'} ») est limité à ${maxUsers} utilisateur actif. Passez à Pro PME pour ajouter d'autres utilisateurs.`,
-              });
-              return;
-            }
+        const anciensActifs = new Set(
+          ((compCibleExistante.users || []) as any[]).filter((u) => u.isActive).map((u) => u.id)
+        );
+        const nouveauxActifs = compNettoyee.users.filter((u: any) => u.isActive && !anciensActifs.has(u.id));
+        if (nouveauxActifs.length > 0) {
+          const planComp = seed.trouverPlanParCode(nextWs.plans, compNettoyee.subscription?.planCode);
+          const maxUsers = planComp?.limits?.maxUsers ?? null;
+          const totalActifs = compNettoyee.users.filter((u: any) => u.isActive).length;
+          if (maxUsers !== null && totalActifs > maxUsers) {
+            res.status(403).json({
+              detail: `Votre forfait actuel (« ${planComp?.name || 'Gratuit limité'} ») est limité à ${maxUsers} utilisateur actif. Passez à Pro PME pour ajouter d'autres utilisateurs.`,
+            });
+            return;
           }
         }
       }
-      const usedBytes = sauvegarderEspaceServeur(payload);
+
+      // Préserver les champs serveur des pièces jointes binaires
+      const anciensAtt = new Map<string, any>(
+        (compCibleExistante.attachments || []).map((a: any) => [a.id, a])
+      );
+      if (Array.isArray(compNettoyee.attachments)) {
+        compNettoyee.attachments = compNettoyee.attachments.map((a: any) => {
+          const ref = anciensAtt.get(a.id);
+          return ref?.storageName
+            ? { ...a, hasBinary: Boolean(ref.hasBinary), storageName: ref.storageName }
+            : a;
+        });
+      }
+
+      nextWs.companies[targetCompanyId] = compNettoyee;
+      const usedBytes = sauvegarderEspaceServeur(nextWs);
       res.json({ ok: true, usedBytes, updatedAt: new Date().toISOString() });
     });
 
@@ -3013,6 +3695,20 @@ async function demarrerServeur(): Promise<void> {
         res.status(401).json({ detail: 'Authentification requise.' });
         return;
       }
+      if (IS_PRODUCTION && process.env.ALLOW_DEV_RESET !== 'true') {
+        res.status(403).json({ detail: 'Réinitialisation désactivée en production.' });
+        return;
+      }
+      const existant = await chargerEspaceServeur();
+      const info = trouverEntrepriseEtMembrePourSession(existant, session);
+      const roleActuel = info?.member?.role || session.userRole;
+      if (!session.isSuperuser && !ROLES_ADMIN_SERVEUR.has(roleActuel)) {
+        res.status(403).json({
+          detail: 'Action refusée : seuls les administrateurs ou le superutilisateur peuvent réinitialiser la démo.',
+        });
+        return;
+      }
+
       const seed = await obtenirSeedModule();
       const frais = seed.creerEspaceInitial();
       assurerSuperutilisateurPlateforme(frais);
@@ -3025,19 +3721,30 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: userFrais?.id || session.userId,
         currentUserName: userFrais?.name || session.userName,
         currentUserRole: userFrais?.role || session.userRole,
+        permissions: calculerPermissionsServeur(
+          userFrais?.role || session.userRole,
+          Boolean(session.isSuperuser)
+        ),
         workspace: frais,
         usedBytes,
       });
     });
 
     app.post('/api/v1/auth/connexion-rapide/', async (req: Request, res: Response) => {
+      if (IS_PRODUCTION && process.env.CLAIRLIVRE_ENABLE_DEMO_LOGIN !== 'true') {
+        res.status(403).json({
+          ok: false,
+          error: 'La connexion rapide de démonstration est désactivée en production.',
+        });
+        return;
+      }
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
       const comp = ws.companies[ws.activeCompanyId];
-      const utilisateurId = req.body?.utilisateurId as string | undefined;
+      const utilisateurId = typeof req.body?.utilisateurId === 'string' ? req.body.utilisateurId.trim() : '';
 
       const superuserCible =
-        !IS_PRODUCTION && utilisateurId && Array.isArray(ws.platformSuperusers)
+        utilisateurId && Array.isArray(ws.platformSuperusers)
           ? ws.platformSuperusers.find((su: any) => su.id === utilisateurId && su.isActive)
           : undefined;
 
@@ -3072,6 +3779,7 @@ async function demarrerServeur(): Promise<void> {
           currentUserId: superuserCible.id,
           currentUserName: superuserCible.name,
           currentUserRole: roleAffiche,
+          permissions: calculerPermissionsServeur('Propriétaire', true),
           isSuperuser: true,
           isStaff: true,
           attachedCompaniesCount,
@@ -3081,12 +3789,16 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
 
-      const cible =
-        (utilisateurId ? comp.users.find((u: any) => u.id === utilisateurId) : undefined) ||
-        comp.users.find((u: any) => u.isActive) ||
-        comp.users[0];
+      const cible = utilisateurId
+        ? comp.users.find((u: any) => u.id === utilisateurId && u.isActive)
+        : comp.users.find((u: any) => u.isActive);
       if (!cible) {
-        res.status(404).json({ ok: false, error: 'Aucun utilisateur disponible.' });
+        res.status(404).json({
+          ok: false,
+          error: utilisateurId
+            ? `Utilisateur « ${utilisateurId} » introuvable ou inactif dans ce dossier.`
+            : 'Aucun utilisateur actif disponible.',
+        });
         return;
       }
       const maintenant = new Date().toISOString();
@@ -3121,6 +3833,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: cible.id,
         currentUserName: cible.name,
         currentUserRole: cible.role,
+        permissions: calculerPermissionsServeur(cible.role, isSuperuser),
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
@@ -3285,6 +3998,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: utilisateurTrouve.id,
         currentUserName: utilisateurTrouve.name,
         currentUserRole: roleAffiche,
+        permissions: calculerPermissionsServeur(roleAffiche, isSuperuser),
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
@@ -3485,6 +4199,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: user.id,
         currentUserName: user.name,
         currentUserRole: roleAffiche,
+        permissions: calculerPermissionsServeur(roleAffiche, isSuperuser),
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
@@ -4012,6 +4727,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: ownerId,
         currentUserName: fullName,
         currentUserRole: 'Propriétaire',
+        permissions: calculerPermissionsServeur('Propriétaire', false),
         isSuperuser: false,
         isStaff: false,
         attachedCompaniesCount: 1,
@@ -4071,13 +4787,12 @@ async function demarrerServeur(): Promise<void> {
         return;
       }
       const ws = await chargerEspaceServeur();
-      const companyId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
-      const comp = ws.companies?.[companyId];
-      if (!comp || !verifierAccesUtilisateurEntreprise(ws, session, comp).autorise) {
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
         res.status(403).json({ detail: 'Accès refusé à cette entreprise.' });
         return;
       }
-      res.json(comp.invitations || []);
+      res.json(info.comp.invitations || []);
     });
 
     app.post('/api/v1/auth/invitations/', async (req: Request, res: Response) => {
@@ -4088,15 +4803,17 @@ async function demarrerServeur(): Promise<void> {
       }
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const companyId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
-      const comp = ws.companies?.[companyId];
-      const verif = verifierAccesUtilisateurEntreprise(ws, session, comp);
-      if (!comp || !verif.autorise) {
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
         res.status(403).json({ ok: false, error: 'Accès refusé à cette entreprise.' });
         return;
       }
-      const roleActeur = verif.user?.role || session.userRole;
-      if (!['Propriétaire', 'Administrateur'].includes(roleActeur)) {
+      const { comp, member } = info;
+      const roleActeur = member.role || session.userRole;
+      const roleInvite = String(req.body?.role || 'Employé').trim();
+      const estInvitationCabinet =
+        roleActeur === 'Comptable' && roleInvite === 'Comptable externe';
+      if (!['Propriétaire', 'Administrateur'].includes(roleActeur) && !estInvitationCabinet) {
         res.status(403).json({ ok: false, error: "Seuls les propriétaires et administrateurs peuvent inviter." });
         return;
       }
@@ -4526,6 +5243,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: nouvelId,
         currentUserName: nomFinal,
         currentUserRole: invitationCible.role,
+        permissions: calculerPermissionsServeur(invitationCible.role, isSuperuser),
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
@@ -4707,6 +5425,7 @@ async function demarrerServeur(): Promise<void> {
           currentUserId: match.id,
           currentUserName: match.name,
           currentUserRole: roleAffiche,
+          permissions: calculerPermissionsServeur(roleAffiche, isSuperuser),
           isSuperuser,
           isStaff,
           attachedCompaniesCount,
@@ -4960,6 +5679,7 @@ async function demarrerServeur(): Promise<void> {
           currentUserId: ownerId,
           currentUserName: fullName,
           currentUserRole: 'Propriétaire',
+          permissions: calculerPermissionsServeur('Propriétaire', false),
           subscription,
           pendingPayment,
           gatewayResponse,
@@ -5135,6 +5855,7 @@ async function demarrerServeur(): Promise<void> {
         currentUserId: userIdFinal,
         currentUserName: userNameFinal,
         currentUserRole: invCible.role,
+        permissions: calculerPermissionsServeur(invCible.role, isSuperuser),
         isSuperuser,
         isStaff,
         attachedCompaniesCount,
@@ -5486,13 +6207,12 @@ async function demarrerServeur(): Promise<void> {
 
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const compId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
-      const comp = ws.companies?.[compId];
-      if (!comp) {
-        res.status(404).json({ ok: false, error: 'Entreprise introuvable.' });
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ ok: false, error: 'Accès refusé à cette entreprise.' });
         return;
       }
-      const membreActeur = (comp.users || []).find((u: any) => u.id === session.userId && u.isActive);
+      const { comp, member: membreActeur } = info;
       const roleActeur = membreActeur?.role || (session.isSuperuser ? 'Superutilisateur plateforme' : '');
       if (!session.isSuperuser && !['Propriétaire', 'Administrateur'].includes(roleActeur)) {
         res.status(403).json({
@@ -5631,13 +6351,12 @@ async function demarrerServeur(): Promise<void> {
 
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const compId = String(req.headers['x-company-id'] || session.companyId || ws.activeCompanyId || '').trim();
-      const comp = ws.companies?.[compId];
-      if (!comp) {
-        res.status(404).json({ ok: false, error: 'Entreprise introuvable.' });
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
+      if (!info) {
+        res.status(403).json({ ok: false, error: 'Accès refusé à cette entreprise.' });
         return;
       }
-      const membreActeur = (comp.users || []).find((u: any) => u.id === session.userId && u.isActive);
+      const { comp, member: membreActeur } = info;
       const roleActeur = membreActeur?.role || (session.isSuperuser ? 'Superutilisateur plateforme' : '');
       if (!session.isSuperuser && !['Propriétaire', 'Administrateur'].includes(roleActeur)) {
         res.status(403).json({
@@ -5829,7 +6548,7 @@ async function demarrerServeur(): Promise<void> {
       }
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(req.headers['x-company-id'] || ''));
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
       if (!session.isSuperuser && (!info || info.member.role !== 'Propriétaire')) {
         res.status(403).json({ ok: false, error: 'Seul un propriétaire ou superutilisateur peut modifier les paramètres des forfaits.' });
         return;
@@ -5916,8 +6635,7 @@ async function demarrerServeur(): Promise<void> {
       }
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const compId = String(req.headers['x-company-id'] || req.query.entreprise || ws.activeCompanyId || '');
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, compId);
+      const info = trouverEntrepriseEtMembrePourSession(ws, session);
       if (!info) {
         res.status(403).json({ ok: false, error: "Accès refusé à l'abonnement de cette entreprise." });
         return;
@@ -5966,8 +6684,7 @@ async function demarrerServeur(): Promise<void> {
         }
       }
 
-      const compId = String(p.companyId || req.headers['x-company-id'] || ws.activeCompanyId || '');
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, compId);
+      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(p.companyId || ''));
       if (!info) {
         res.status(403).json({ ok: false, error: 'Accès refusé à cette entreprise.' });
         return;
@@ -6222,8 +6939,7 @@ async function demarrerServeur(): Promise<void> {
       }
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
-      const compId = String(req.body?.companyId || req.headers['x-company-id'] || ws.activeCompanyId || '');
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, compId);
+      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(req.body?.companyId || ''));
       if (!info || info.member.role !== 'Propriétaire') {
         res.status(403).json({ ok: false, error: 'Seul le propriétaire peut gérer le renouvellement.' });
         return;
@@ -6290,8 +7006,7 @@ async function demarrerServeur(): Promise<void> {
       const seed = await obtenirSeedModule();
       const p = req.body || {};
       const idempotencyKey = String(p.idempotencyKey || p.idempotency_key || req.headers['x-idempotency-key'] || '').trim();
-      const compId = String(p.companyId || req.headers['x-company-id'] || ws.activeCompanyId || '');
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, compId);
+      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(p.companyId || ''));
       if (!info || info.member.role !== 'Propriétaire') {
         res.status(403).json({ ok: false, error: 'Seul le propriétaire peut initier un paiement.' });
         return;
@@ -6451,8 +7166,7 @@ async function demarrerServeur(): Promise<void> {
       const ws = await chargerEspaceServeur();
       const seed = await obtenirSeedModule();
       const p = req.body || {};
-      const compId = String(p.companyId || req.headers['x-company-id'] || ws.activeCompanyId || '');
-      const info = trouverEntrepriseEtMembrePourSession(ws, session, compId);
+      const info = trouverEntrepriseEtMembrePourSession(ws, session, String(p.companyId || ''));
       if (!info || info.member.role !== 'Propriétaire') {
         res.status(403).json({ ok: false, error: 'Action réservée au propriétaire.' });
         return;
@@ -6487,6 +7201,16 @@ async function demarrerServeur(): Promise<void> {
         payment,
         subscription: info.comp.subscription,
         workspace: ws,
+      });
+    });
+  }
+
+  if (!DJANGO_API_TARGET) {
+    app.all(['/admin', '/admin/{*path}'], (_req: Request, res: Response) => {
+      res.status(503).json({
+        ok: false,
+        detail:
+          "La console d'administration Django (/admin/) nécessite l'activation de DJANGO_API_TARGET.",
       });
     });
   }

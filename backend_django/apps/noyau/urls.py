@@ -3,19 +3,20 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     CentreCoutViewSet,
     DeclarationTaxeViewSet,
+    DemandeContactView,
     EntrepotViewSet,
     EntrepriseActiveView,
     EntrepriseViewSet,
-    EspaceSnapshotView,
     EtablissementViewSet,
     GeoDefaultsView,
     IntegrationExterneViewSet,
     JournalAuditViewSet,
     PeriodeFiscaleViewSet,
+    PermissionsRoleView,
     PieceJointeViewSet,
     PlateformeConfigView,
+    RapportPlanifieViewSet,
     RegleAutomatisationViewSet,
-    ReinitialiserEspaceView,
     TauxChangeViewSet,
     TauxTaxeViewSet,
 )
@@ -37,11 +38,14 @@ router.register("taxes", TauxTaxeViewSet, basename="taxe")
 router.register("declarations-taxes", DeclarationTaxeViewSet, basename="declaration-taxe")
 router.register("journal-audit", JournalAuditViewSet, basename="journal-audit")
 router.register("pieces-jointes", PieceJointeViewSet, basename="piece-jointe")
+router.register("rapports-planifies", RapportPlanifieViewSet, basename="rapport-planifie")
 router.register("integrations", IntegrationExterneViewSet, basename="integration")
 router.register("regles-automatisation", RegleAutomatisationViewSet, basename="regle-automatisation")
 
 urlpatterns = [
     path("geo-defaults/", GeoDefaultsView.as_view(), name="noyau-geo-defaults"),
+    path("contact/", DemandeContactView.as_view(), name="noyau-contact"),
+    path("permissions/", PermissionsRoleView.as_view(), name="noyau-permissions"),
     path("plateforme/", PlateformeConfigView.as_view(), name="plateforme-config"),
     path("plateforme-admin/apercu/", PlateformeAdminApercuView.as_view(), name="plateforme-admin-apercu"),
     path(
@@ -59,8 +63,6 @@ urlpatterns = [
         PlateformeAdminMonProfilView.as_view(),
         name="plateforme-admin-mon-profil",
     ),
-    path("espace/", EspaceSnapshotView.as_view(), name="espace-snapshot"),
-    path("espace/reinitialiser/", ReinitialiserEspaceView.as_view(), name="espace-reinitialiser"),
     path("entreprise-active/", EntrepriseActiveView.as_view(), name="entreprise-active"),
     path("", include(router.urls)),
 ]

@@ -10,6 +10,7 @@ import { calculerRentabiliteProjet } from '../../moteur/moteurAvance';
 import type { Projet } from '../../types/comptabilite';
 import { dateDuJourDansFuseau, formaterDateFr, formaterMontant, formaterMontantCompact } from '../../utilitaires/monnaie';
 import { utiliserTraduction } from '../../traductions';
+import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import {
   BadgeStatut,
   BoutonPrincipal,
@@ -39,7 +40,14 @@ function obtenirLundiSemaine(dateIso: string): string {
 export function CarteFeuilleTempsHebdo() {
   const { dict } = utiliserTraduction();
   const fDict = dict.feuillesTempsEtRentabilite;
-  const { obtenirEntrepriseActive, enregistrerFeuilleTempsHebdo } = utiliserMagasinApplication();
+  const {
+    obtenirEntrepriseActive,
+    enregistrerFeuilleTempsHebdo,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const entreprise = obtenirEntrepriseActive();
 
   const [employeId, setEmployeId] = useState(entreprise.employees[0]?.id || '');
@@ -74,6 +82,10 @@ export function CarteFeuilleTempsHebdo() {
       enregistrerFeuilleTempsHebdo({ projectId: ligne.projectId, employeeId: employeId, entries });
     });
   };
+
+  if (!perms.peutSoumettreNotesFraisOuTemps) {
+    return null;
+  }
 
   return (
     <Carte
@@ -219,7 +231,16 @@ export function CarteFeuilleTempsHebdo() {
 export function SectionRentabiliteProjets() {
   const { dict, t } = utiliserTraduction();
   const fDict = dict.feuillesTempsEtRentabilite;
-  const { obtenirEntrepriseActive, facturerTempsEnFacture, ajouterTacheProjet, definirRoute } = utiliserMagasinApplication();
+  const {
+    obtenirEntrepriseActive,
+    facturerTempsEnFacture,
+    ajouterTacheProjet,
+    definirRoute,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const entreprise = obtenirEntrepriseActive();
   const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
 
@@ -227,14 +248,25 @@ export function SectionRentabiliteProjets() {
   const [titreTache, setTitreTache] = useState('');
   const [responsableTache, setResponsableTache] = useState(entreprise.employees[0]?.firstName || fDict.equipeDefaut);
   const [heuresTache, setHeuresTache] = useState('16');
+  const [erreurTache, setErreurTache] = useState('');
 
   const gererAjoutTache = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!modaleTacheProj || !titreTache.trim()) return;
+    if (!modaleTacheProj) return;
+    if (!titreTache.trim()) {
+      setErreurTache(t('feuillesTempsEtRentabilite.erreurTitreRequis', 'Le titre de la tâche est obligatoire.'));
+      return;
+    }
+    const hrs = parseFloat(heuresTache);
+    if (!Number.isFinite(hrs) || hrs <= 0) {
+      setErreurTache(t('feuillesTempsEtRentabilite.erreurHeures', 'Le nombre d’heures estimées doit être supérieur à 0.'));
+      return;
+    }
+    setErreurTache('');
     ajouterTacheProjet(modaleTacheProj.id, {
       title: titreTache.trim(),
       assigneeName: responsableTache.trim() || dict.paie.employes.roleDefaut,
-      estimatedHours: parseFloat(heuresTache) || 8,
+      estimatedHours: hrs,
       loggedHours: 0,
       status: 'à_faire',
     });
@@ -331,13 +363,18 @@ export function SectionRentabiliteProjets() {
                 <span className="font-semibold text-slate-600 dark:text-slate-300">
                   {t('feuillesTempsEtRentabilite.tachesLabel', '', { n: proj.tasks.length })}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setModaleTacheProj(proj)}
-                  className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
-                >
-                  {fDict.ajouterTacheBtn}
-                </button>
+                {perms.peutSoumettreNotesFraisOuTemps && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErreurTache('');
+                      setModaleTacheProj(proj);
+                    }}
+                    className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
+                  >
+                    {fDict.ajouterTacheBtn}
+                  </button>
+                )}
               </div>
               {proj.tasks.slice(0, 4).map((tk) => (
                 <div key={tk.id} className="flex items-center justify-between text-[11px] text-slate-500">
@@ -356,7 +393,7 @@ export function SectionRentabiliteProjets() {
                   montant: formaterMontant(rentabilite.unbilledBillableValueCents, baseCurrency),
                 })}
               </div>
-              {saisiesNonFacturees.length > 0 && (
+              {saisiesNonFacturees.length > 0 && perms.peutEcrireVentes && (
                 <BoutonPrincipal
                   onClick={() => {
                     const res = facturerTempsEnFacture(
@@ -381,13 +418,21 @@ export function SectionRentabiliteProjets() {
           title={t('feuillesTempsEtRentabilite.modaleTacheTitre', '', { nom: modaleTacheProj.name })}
           maxWidthClass="max-w-md"
         >
-          <form onSubmit={gererAjoutTache} className="space-y-3 text-xs">
+          <form noValidate onSubmit={gererAjoutTache} className="space-y-3 text-xs">
+            {erreurTache && (
+              <div role="alert" className="p-2.5 rounded-lg border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300 font-medium">
+                {erreurTache}
+              </div>
+            )}
             <div>
               <label className="block font-semibold mb-1">{fDict.titreTacheLabel}</label>
               <input
                 required
                 value={titreTache}
-                onChange={(e) => setTitreTache(e.target.value)}
+                onChange={(e) => {
+                  setTitreTache(e.target.value);
+                  if (erreurTache) setErreurTache('');
+                }}
                 placeholder={fDict.titreTachePlaceholder}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
@@ -405,9 +450,13 @@ export function SectionRentabiliteProjets() {
                 <label className="block font-semibold mb-1">{fDict.heuresEstimeesLabel}</label>
                 <input
                   type="number"
-                  min="1"
+                  min="0.25"
+                  step="0.25"
                   value={heuresTache}
-                  onChange={(e) => setHeuresTache(e.target.value)}
+                  onChange={(e) => {
+                    setHeuresTache(e.target.value);
+                    if (erreurTache) setErreurTache('');
+                  }}
                   className="w-full px-3 py-2 font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>

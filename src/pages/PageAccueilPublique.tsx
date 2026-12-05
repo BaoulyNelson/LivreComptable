@@ -368,6 +368,8 @@ export function PageAccueilPublique() {
   const [contactCourriel, setContactCourriel] = useState('');
   const [contactSecteurId, setContactSecteurId] = useState<ParametresEntreprise['sector']>('commerce');
   const [contactMessage, setContactMessage] = useState('');
+  const [contactEnCours, setContactEnCours] = useState(false);
+  const [contactErreur, setContactErreur] = useState<string | null>(null);
   const [demandeEnvoyee, setDemandeEnvoyee] = useState(false);
 
   const contactSecteurLibelle = useMemo(
@@ -1116,10 +1118,15 @@ export function PageAccueilPublique() {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const gererSoumissionContact = (e: React.FormEvent) => {
+  const gererSoumissionContact = async (e: React.FormEvent) => {
     e.preventDefault();
-    const courrielValide = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactCourriel.trim());
-    if (!contactNom.trim() || !courrielValide) {
+    setContactErreur(null);
+    const nomNet = contactNom.trim();
+    const courrielNet = contactCourriel.trim();
+    const messageNet = contactMessage.trim();
+    const courrielValide = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(courrielNet);
+    if (!nomNet || !courrielValide) {
+      setContactErreur(tr.contact.errDesc);
       afficherNotification({
         title: tr.contact.errTitre,
         description: tr.contact.errDesc,
@@ -1127,35 +1134,68 @@ export function PageAccueilPublique() {
       });
       return;
     }
-    setDemandeEnvoyee(true);
-    afficherNotification({
-      title: tr.contact.succesTitre,
-      description: t('accueil.contact.succesDesc', undefined, { nom: contactNom.trim() }),
-      variant: 'succes',
-    });
+    if (messageNet.length < 10) {
+      const msg = 'Veuillez détailler votre besoin (au moins 10 caractères).';
+      setContactErreur(msg);
+      afficherNotification({
+        title: tr.contact.errTitre,
+        description: msg,
+        variant: 'erreur',
+      });
+      return;
+    }
+
+    setContactEnCours(true);
+    try {
+      const res = await clientApi.envoyerContactPublic({
+        fullName: nomNet,
+        email: courrielNet,
+        sector: contactSecteurLibelle,
+        subject: `Demande d’informations · ${contactSecteurLibelle}`,
+        message: messageNet,
+      });
+      if (!res.ok) {
+        const msg = res.error || tr.contact.errDesc;
+        setContactErreur(msg);
+        afficherNotification({
+          title: tr.contact.errTitre,
+          description: msg,
+          variant: 'erreur',
+        });
+        return;
+      }
+      setDemandeEnvoyee(true);
+      afficherNotification({
+        title: tr.contact.succesTitre,
+        description: t('accueil.contact.succesDesc', undefined, { nom: nomNet }),
+        variant: 'succes',
+      });
+    } finally {
+      setContactEnCours(false);
+    }
   };
 
   return (
     <div
       id="haut"
-      className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+      className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip"
     >
       {/* Barre supérieure publique : contrat strict à 3 zones sur une seule ligne */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-[1320px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6">
           <a
             href="#haut"
-            className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap min-w-0 shrink"
           >
             {plateforme.logoDataUrl && (
               <img
                 src={plateforme.logoDataUrl}
                 alt={plateforme.platformName}
                 referrerPolicy="no-referrer"
-                className="h-7 w-auto max-w-[120px] object-contain"
+                className="h-6 sm:h-7 w-auto max-w-[84px] sm:max-w-[120px] object-contain shrink-0"
               />
             )}
-            <span>{plateforme.platformName}</span>
+            <span className="truncate">{plateforme.platformName}</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -1185,12 +1225,12 @@ export function PageAccueilPublique() {
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <select
               aria-label={tr.nav.langueLabel}
               value={langue}
               onChange={(e) => definirLangueInterface(e.target.value as CodeLangue)}
-              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+              className="max-w-[78px] sm:max-w-none px-1.5 sm:px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
             >
               {LANGUES_SUPPORTEES.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -1198,9 +1238,12 @@ export function PageAccueilPublique() {
                 </option>
               ))}
             </select>
-            <BoutonPrincipal onClick={gererConnexionSession}>
+            <BoutonPrincipal
+              onClick={gererConnexionSession}
+              className="whitespace-nowrap px-2.5 sm:px-3.5 text-xs sm:text-sm"
+            >
               {isAuthenticated ? tr.nav.reprendreSession : tr.nav.seConnecter}
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </BoutonPrincipal>
           </div>
         </div>
@@ -2742,7 +2785,15 @@ export function PageAccueilPublique() {
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={gererSoumissionContact} className="mt-5 space-y-3.5">
+                  <form noValidate onSubmit={gererSoumissionContact} className="mt-5 space-y-3.5">
+                    {contactErreur && (
+                      <p
+                        role="alert"
+                        className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300"
+                      >
+                        {contactErreur}
+                      </p>
+                    )}
                     <div>
                       <label htmlFor="contact-nom" className="block text-xs font-semibold mb-1">
                         {tr.contact.labelNom}
@@ -2752,7 +2803,10 @@ export function PageAccueilPublique() {
                         type="text"
                         required
                         value={contactNom}
-                        onChange={(e) => setContactNom(e.target.value)}
+                        onChange={(e) => {
+                          setContactNom(e.target.value);
+                          if (contactErreur) setContactErreur(null);
+                        }}
                         placeholder={tr.contact.placeholderNom}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
@@ -2766,7 +2820,10 @@ export function PageAccueilPublique() {
                         type="email"
                         required
                         value={contactCourriel}
-                        onChange={(e) => setContactCourriel(e.target.value)}
+                        onChange={(e) => {
+                          setContactCourriel(e.target.value);
+                          if (contactErreur) setContactErreur(null);
+                        }}
                         placeholder={dict.auth.emailPlaceholder}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
@@ -2795,15 +2852,19 @@ export function PageAccueilPublique() {
                       <textarea
                         id="contact-message"
                         rows={2}
+                        required
                         value={contactMessage}
-                        onChange={(e) => setContactMessage(e.target.value)}
+                        onChange={(e) => {
+                          setContactMessage(e.target.value);
+                          if (contactErreur) setContactErreur(null);
+                        }}
                         placeholder={tr.contact.placeholderMessage}
                         className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                     <div className="pt-1">
-                      <BoutonPrincipal type="submit" className="w-full">
-                        {tr.contact.envoyer}
+                      <BoutonPrincipal type="submit" disabled={contactEnCours} className="w-full">
+                        {contactEnCours ? 'Envoi en cours…' : tr.contact.envoyer}
                       </BoutonPrincipal>
                     </div>
                   </form>

@@ -34,6 +34,7 @@ import {
 import type { CompteComptable, NatureCompte, TypeCompte } from '../types/comptabilite';
 import { utiliserTraduction } from '../traductions';
 import { dateDuJourDansFuseau, depuisCentimes, formaterDateFr, formaterMontant, versCentimes } from '../utilitaires/monnaie';
+import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 
 export function PageComptabilite() {
   const {
@@ -48,10 +49,14 @@ export function PageComptabilite() {
     executerAmortissementImmobilisation,
     cederImmobilisation,
     ajusterStockProduit,
+    currentUserRole,
+    isSuperuser,
+    permissions,
   } = utiliserMagasinApplication();
 
   const { dict, t } = utiliserTraduction();
   const cDict = dict.comptabilitePage;
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const company = obtenirEntrepriseActive();
   const baseCurrency = company.settings.primaryCurrency || 'USD';
   const todayIso = dateDuJourDansFuseau(company.settings.timezone);
@@ -150,14 +155,16 @@ export function PageComptabilite() {
         title={cDict.titre}
         subtitle={t('comptabilitePage.sousTitre', '', { standard: accountingStandard })}
         actions={
-          <>
-            <BoutonSecondaire onClick={() => setNewAccModal(true)}>
-              <Plus className="w-4 h-4" /> {cDict.nouveauCompteBtn}
-            </BoutonSecondaire>
-            <BoutonPrincipal onClick={() => definirModaleRapide('journal')}>
-              <Plus className="w-4 h-4" /> {cDict.ecritureManuelleBtn}
-            </BoutonPrincipal>
-          </>
+          perms.peutEcrireComptabilite ? (
+            <>
+              <BoutonSecondaire onClick={() => setNewAccModal(true)}>
+                <Plus className="w-4 h-4" /> {cDict.nouveauCompteBtn}
+              </BoutonSecondaire>
+              <BoutonPrincipal onClick={() => definirModaleRapide('journal')}>
+                <Plus className="w-4 h-4" /> {cDict.ecritureManuelleBtn}
+              </BoutonPrincipal>
+            </>
+          ) : undefined
         }
       />
 
@@ -286,14 +293,18 @@ export function PageComptabilite() {
                 align: 'right',
                 render: (e) =>
                   e.status === 'validée' ? (
-                    <button
-                      type="button"
-                      onClick={() => extournerEcriture(e.id, cDict.journal.motifContrePassation)}
-                      className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
-                      title={cDict.journal.extournerTitre}
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" /> {cDict.journal.extournerBtn}
-                    </button>
+                    perms.peutEcrireComptabilite ? (
+                      <button
+                        type="button"
+                        onClick={() => extournerEcriture(e.id, cDict.journal.motifContrePassation)}
+                        className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-600 cursor-pointer"
+                        title={cDict.journal.extournerTitre}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> {cDict.journal.extournerBtn}
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-400">—</span>
+                    )
                   ) : (
                     <span className="text-[11px] text-slate-400">{cDict.journal.extournee}</span>
                   ),
@@ -384,9 +395,11 @@ export function PageComptabilite() {
                 <span className={fp.isLocked ? 'text-red-600 font-semibold' : 'text-emerald-600 font-semibold'}>
                   {fp.isLocked ? cDict.periodes.verrouilleeTexte : cDict.periodes.ouverteTexte}
                 </span>
-                <BoutonSecondaire onClick={() => basculerVerrouillagePeriode(fp.id)}>
-                  {fp.isLocked ? cDict.periodes.deverrouiller : cDict.periodes.verrouiller}
-                </BoutonSecondaire>
+                {perms.peutVerrouillerPeriodes && (
+                  <BoutonSecondaire onClick={() => basculerVerrouillagePeriode(fp.id)}>
+                    {fp.isLocked ? cDict.periodes.deverrouiller : cDict.periodes.verrouiller}
+                  </BoutonSecondaire>
+                )}
               </div>
             </Carte>
           ))}
@@ -423,20 +436,24 @@ export function PageComptabilite() {
               align: 'right',
               render: (a) =>
                 a.status === 'en_service' ? (
-                  <div className="flex items-center justify-end gap-1.5">
-                    <BoutonSecondaire onClick={() => executerAmortissementImmobilisation(a.id, todayIso)}>
-                      {cDict.immo.amortirMois}
-                    </BoutonSecondaire>
-                    <BoutonSecondaire
-                      onClick={() => {
-                        setDisposeTargetId(a.id);
-                        setDisposalAmount(String(depuisCentimes(a.acquisitionCostCents - a.accumulatedDepCents, baseCurrency)));
-                        setDisposalBankId(company.bankAccounts[0]?.id || '');
-                      }}
-                    >
-                      {cDict.immo.ceder}
-                    </BoutonSecondaire>
-                  </div>
+                  perms.peutEcrireComptabilite ? (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <BoutonSecondaire onClick={() => executerAmortissementImmobilisation(a.id, todayIso)}>
+                        {cDict.immo.amortirMois}
+                      </BoutonSecondaire>
+                      <BoutonSecondaire
+                        onClick={() => {
+                          setDisposeTargetId(a.id);
+                          setDisposalAmount(String(depuisCentimes(a.acquisitionCostCents - a.accumulatedDepCents, baseCurrency)));
+                          setDisposalBankId(company.bankAccounts[0]?.id || '');
+                        }}
+                      >
+                        {cDict.immo.ceder}
+                      </BoutonSecondaire>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400">—</span>
+                  )
                 ) : (
                   <span className="text-[11px] text-slate-400">
                     {t('comptabilitePage.immo.cedeeLe', '', { date: formaterDateFr(a.disposalDate || '') })}

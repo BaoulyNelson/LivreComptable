@@ -83,8 +83,8 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# Base de données MySQL par défaut (paramètres lus depuis les variables d'environnement)
-DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.mysql")
+# Base de données relationnelle (PostgreSQL recommandé, ou MySQL via DB_ENGINE)
+DB_ENGINE = os.environ.get("DB_ENGINE", "django.db.backends.postgresql")
 DB_OPTIONS: dict[str, object] = {"connect_timeout": 10}
 if DB_ENGINE == "django.db.backends.mysql":
     DB_OPTIONS.update(
@@ -94,14 +94,16 @@ if DB_ENGINE == "django.db.backends.mysql":
         }
     )
 
+DEFAULT_DB_PORT = "5432" if "postgresql" in DB_ENGINE else "3306"
+
 DATABASES = {
     "default": {
         "ENGINE": DB_ENGINE,
         "NAME": os.environ.get("DB_NAME", "ClairLivre"),
-        "USER": os.environ.get("DB_USER", "root"),
+        "USER": os.environ.get("DB_USER", "postgres" if "postgresql" in DB_ENGINE else "root"),
         "PASSWORD": os.environ.get("DB_PASSWORD", ""),
         "HOST": os.environ.get("DB_HOST", "127.0.0.1"),
-        "PORT": os.environ.get("DB_PORT", "3306"),
+        "PORT": os.environ.get("DB_PORT", DEFAULT_DB_PORT),
         "CONN_MAX_AGE": 60,
         "ATOMIC_REQUESTS": False,
         "OPTIONS": DB_OPTIONS,

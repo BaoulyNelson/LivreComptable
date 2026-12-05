@@ -45,6 +45,7 @@ import type {
   ParametresEntreprise,
   PieceJointe,
   PlanAbonnement,
+  PlanificationRapport,
   Produit,
   Projet,
   RegleAutomatisation,
@@ -62,6 +63,7 @@ import type {
   Client,
 } from '../types/comptabilite';
 import type { ReponseMonAbonnementApi } from '../services/clientApi';
+import type { PermissionsRole } from '../utilitaires/permissionsActions';
 
 export type TypeModaleRapide =
   | null
@@ -124,6 +126,7 @@ export interface EtatMagasinApplication {
   currentUserName: string;
   isSuperuser: boolean;
   isStaff: boolean;
+  permissions: PermissionsRole | null;
   attachedCompaniesCount: number;
   mustChangePassword: boolean;
   pendingInvitations: InvitationUtilisateur[];
@@ -646,6 +649,8 @@ export interface EtatMagasinApplication {
 
   // Automatisation, Documents, Espace comptable, Dimensions & Rapports
   ajouterPieceJointe: (piece: PieceJointe) => void;
+  supprimerPieceJointeLocal: (pieceId: string) => void;
+  definirRapportsPlanifies: (schedules: PlanificationRapport[]) => void;
   basculerIntegration: (id: string) => void;
   basculerChecklistComptable: (id: string) => void;
   ajouterCommentaireComptable: (

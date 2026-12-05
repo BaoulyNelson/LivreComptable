@@ -19,6 +19,7 @@ import {
 } from '../moteur/moteurComptable';
 import { utiliserTraduction } from '../traductions';
 import type { CodeDevise } from '../types/comptabilite';
+import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import {
   dateDuJourDansFuseau,
   formaterDateFr,
@@ -27,8 +28,15 @@ import {
 } from '../utilitaires/monnaie';
 
 export function PageMultiDevises() {
-  const { obtenirEntrepriseActive, mettreAJourTauxChange, comptabiliserEcritureManuelle } =
-    utiliserMagasinApplication();
+  const {
+    obtenirEntrepriseActive,
+    mettreAJourTauxChange,
+    comptabiliserEcritureManuelle,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { langue, dict, t } = utiliserTraduction();
   const md = dict.multiDevises;
   const company = obtenirEntrepriseActive();
@@ -107,9 +115,11 @@ export function PageMultiDevises() {
           secondaires: secondaryCurrenciesLabel,
         })}
         actions={
-          <BoutonPrincipal onClick={handlePostRevaluation} disabled={unrealized.totalUnrealizedCents === 0}>
-            <RefreshCw className="w-4 h-4" /> {md.comptabiliserReev}
-          </BoutonPrincipal>
+          perms.peutEcrireDevises ? (
+            <BoutonPrincipal onClick={handlePostRevaluation} disabled={unrealized.totalUnrealizedCents === 0}>
+              <RefreshCw className="w-4 h-4" /> {md.comptabiliserReev}
+            </BoutonPrincipal>
+          ) : undefined
         }
       />
 
@@ -164,14 +174,14 @@ export function PageMultiDevises() {
                       <input
                         type="number"
                         step="0.0001"
-                        disabled={er.currency === baseCurrency}
+                        disabled={er.currency === baseCurrency || !perms.peutEcrireDevises}
                         value={rateDrafts[er.currency] ?? String(er.rateToBase)}
                         onChange={(e) => setRateDrafts((d) => ({ ...d, [er.currency]: e.target.value }))}
                         className="w-28 px-2 py-1 text-right font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50"
                       />
                     </td>
                     <td className="py-3 text-right">
-                      {er.currency !== baseCurrency && (
+                      {er.currency !== baseCurrency && perms.peutEcrireDevises && (
                         <BoutonSecondaire
                           onClick={() =>
                             mettreAJourTauxChange(
@@ -191,7 +201,7 @@ export function PageMultiDevises() {
           </div>
         )}
 
-        {devisesDisponibles.length > 0 && (
+        {devisesDisponibles.length > 0 && perms.peutEcrireDevises && (
           <form
             onSubmit={(e) => {
               e.preventDefault();

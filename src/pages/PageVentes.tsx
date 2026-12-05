@@ -39,6 +39,7 @@ import {
   genererPdfReleveClient,
 } from '../utilitaires/exportations';
 import { obtenirDecimalesDevise } from '../configuration/devises';
+import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import {
   convertirCentimesVersBase,
   dateDuJourDansFuseau,
@@ -61,7 +62,11 @@ export function PageVentes() {
     radierCreanceIrrecouvrable,
     definirJetonFacturePublique,
     afficherNotification,
+    currentUserRole,
+    isSuperuser,
+    permissions,
   } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { dict, t } = utiliserTraduction();
   const vt = dict.ventes;
 
@@ -165,23 +170,25 @@ export function PageVentes() {
         title={vt.titre}
         subtitle={vt.sousTitre}
         actions={
-          <>
-            <BoutonSecondaire onClick={() => definirModaleRapide('sales_receipt')}>
-              <Plus className="w-4 h-4" /> {vt.recuComptoir}
-            </BoutonSecondaire>
-            <BoutonSecondaire onClick={() => definirModaleRapide('batch_entry')}>
-              {vt.saisieLots}
-            </BoutonSecondaire>
-            <BoutonSecondaire onClick={() => definirModaleRapide('quote')}>
-              <Plus className="w-4 h-4" /> {vt.nouveauDevis}
-            </BoutonSecondaire>
-            <BoutonSecondaire onClick={() => definirModaleRapide('payment_in')}>
-              {vt.encaissement}
-            </BoutonSecondaire>
-            <BoutonPrincipal onClick={() => definirModaleRapide('invoice')}>
-              <Plus className="w-4 h-4" /> {vt.nouvelleFacture}
-            </BoutonPrincipal>
-          </>
+          perms.peutEcrireVentes ? (
+            <>
+              <BoutonSecondaire onClick={() => definirModaleRapide('sales_receipt')}>
+                <Plus className="w-4 h-4" /> {vt.recuComptoir}
+              </BoutonSecondaire>
+              <BoutonSecondaire onClick={() => definirModaleRapide('batch_entry')}>
+                {vt.saisieLots}
+              </BoutonSecondaire>
+              <BoutonSecondaire onClick={() => definirModaleRapide('quote')}>
+                <Plus className="w-4 h-4" /> {vt.nouveauDevis}
+              </BoutonSecondaire>
+              <BoutonSecondaire onClick={() => definirModaleRapide('payment_in')}>
+                {vt.encaissement}
+              </BoutonSecondaire>
+              <BoutonPrincipal onClick={() => definirModaleRapide('invoice')}>
+                <Plus className="w-4 h-4" /> {vt.nouvelleFacture}
+              </BoutonPrincipal>
+            </>
+          ) : undefined
         }
       />
 
@@ -262,19 +269,23 @@ export function PageVentes() {
 
           <TableauDonnees
             data={invoices}
-            selectable
-            bulkActions={(ids, clear) => (
-              <div className="flex items-center gap-2">
-                <BoutonSecondaire
-                  onClick={() => {
-                    ids.forEach((id) => mettreAJourStatutDocumentVente(id, 'envoyée'));
-                    clear();
-                  }}
-                >
-                  <Mail className="w-3.5 h-3.5" /> {vt.envoyerSelection}
-                </BoutonSecondaire>
-              </div>
-            )}
+            selectable={perms.peutEcrireVentes}
+            bulkActions={
+              perms.peutEcrireVentes
+                ? (ids, clear) => (
+                    <div className="flex items-center gap-2">
+                      <BoutonSecondaire
+                        onClick={() => {
+                          ids.forEach((id) => mettreAJourStatutDocumentVente(id, 'envoyée'));
+                          clear();
+                        }}
+                      >
+                        <Mail className="w-3.5 h-3.5" /> {vt.envoyerSelection}
+                      </BoutonSecondaire>
+                    </div>
+                  )
+                : undefined
+            }
             searchPlaceholder={vt.searchFactures}
             searchFilter={(r, q) =>
               r.number.toLowerCase().includes(q) || getCustomerName(r.customerId).toLowerCase().includes(q)
@@ -288,8 +299,12 @@ export function PageVentes() {
                   <div>
                     <button
                       type="button"
-                      onClick={() => setEditingDoc(r)}
-                      className="font-mono font-semibold text-xs text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                      onClick={() => perms.peutEcrireVentes && setEditingDoc(r)}
+                      className={`font-mono font-semibold text-xs ${
+                        perms.peutEcrireVentes
+                          ? 'text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer'
+                          : 'text-slate-700 dark:text-slate-200 cursor-default'
+                      }`}
                     >
                       {r.number}
                     </button>
@@ -357,7 +372,7 @@ export function PageVentes() {
                   const open = Math.max(0, r.totalCents - (r.withholdingCents || 0) - r.paidCents);
                   return (
                     <div className="flex items-center justify-end gap-1">
-                      {open > 0 && r.type === 'facture' && r.status !== 'annulée' && r.status !== 'brouillon' && (
+                      {perms.peutEcrireVentes && open > 0 && r.type === 'facture' && r.status !== 'annulée' && r.status !== 'brouillon' && (
                         <button
                           type="button"
                           onClick={() => setPayTarget({ customerId: r.customerId, invoiceId: r.id })}
@@ -366,7 +381,7 @@ export function PageVentes() {
                           {vt.encaisser}
                         </button>
                       )}
-                      {r.status === 'brouillon' && (
+                      {perms.peutEcrireVentes && r.status === 'brouillon' && (
                         <button
                           type="button"
                           onClick={() => setEmailPreviewDoc(r)}
@@ -391,7 +406,7 @@ export function PageVentes() {
                       >
                         <Printer className="w-3.5 h-3.5" />
                       </button>
-                      {r.status !== 'annulée' && (
+                      {perms.peutEcrireVentes && r.status !== 'annulée' && (
                         <button
                           type="button"
                           onClick={() => mettreAJourStatutDocumentVente(r.id, 'annulée')}
@@ -413,14 +428,16 @@ export function PageVentes() {
       {/* ONGLET 2 : DEVIS, PRÉFACTURES & COMMANDES */}
       {tab === 'devis' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap justify-end gap-2">
-            <BoutonSecondaire onClick={() => definirModaleRapide('prefacture')}>
-              <Plus className="w-3.5 h-3.5" /> {vt.nouvellePrefacture}
-            </BoutonSecondaire>
-            <BoutonSecondaire onClick={() => definirModaleRapide('customer_order')}>
-              <Plus className="w-3.5 h-3.5" /> {vt.bonCommandeClient}
-            </BoutonSecondaire>
-          </div>
+          {perms.peutEcrireVentes && (
+            <div className="flex flex-wrap justify-end gap-2">
+              <BoutonSecondaire onClick={() => definirModaleRapide('prefacture')}>
+                <Plus className="w-3.5 h-3.5" /> {vt.nouvellePrefacture}
+              </BoutonSecondaire>
+              <BoutonSecondaire onClick={() => definirModaleRapide('customer_order')}>
+                <Plus className="w-3.5 h-3.5" /> {vt.bonCommandeClient}
+              </BoutonSecondaire>
+            </div>
+          )}
           <TableauDonnees
             data={quotes}
             searchPlaceholder={vt.searchDevis}
@@ -459,14 +476,16 @@ export function PageVentes() {
                         <Printer className="w-3.5 h-3.5" />
                       </button>
                       {r.status !== 'converti' ? (
-                        <BoutonPrincipal
-                          onClick={() => {
-                            const inv = convertirDevisEnFacture(r.id);
-                            if (inv) definirSousOnglet('factures');
-                          }}
-                        >
-                          <ArrowRight className="w-3.5 h-3.5" /> {vt.convertirFacture}
-                        </BoutonPrincipal>
+                        perms.peutEcrireVentes ? (
+                          <BoutonPrincipal
+                            onClick={() => {
+                              const inv = convertirDevisEnFacture(r.id);
+                              if (inv) definirSousOnglet('factures');
+                            }}
+                          >
+                            <ArrowRight className="w-3.5 h-3.5" /> {vt.convertirFacture}
+                          </BoutonPrincipal>
+                        ) : null
                       ) : (
                         <span className="text-xs text-slate-400">{vt.factureTag}</span>
                       )}
@@ -495,11 +514,13 @@ export function PageVentes() {
 
         return (
           <div className="space-y-3">
-            <div className="flex justify-end">
-              <BoutonSecondaire onClick={() => definirModaleRapide('customer_refund')}>
-                <Plus className="w-3.5 h-3.5" /> {vt.emettreRemboursement}
-              </BoutonSecondaire>
-            </div>
+            {perms.peutEcrireVentes && (
+              <div className="flex justify-end">
+                <BoutonSecondaire onClick={() => definirModaleRapide('customer_refund')}>
+                  <Plus className="w-3.5 h-3.5" /> {vt.emettreRemboursement}
+                </BoutonSecondaire>
+              </div>
+            )}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Carte title={vt.avoirsDisponibles} subtitle={vt.avoirsSousTitre}>
                 {openCredits.length === 0 ? (
@@ -543,17 +564,19 @@ export function PageVentes() {
                                   </option>
                                 ))}
                               </select>
-                              <BoutonPrincipal
-                                onClick={() =>
-                                  imputerAvoirSurFacture({
-                                    creditNoteId: cn.id,
-                                    invoiceId: targetId,
-                                    amountForeignCents: available,
-                                  })
-                                }
-                              >
-                                {vt.imputer}
-                              </BoutonPrincipal>
+                              {perms.peutEcrireVentes && (
+                                <BoutonPrincipal
+                                  onClick={() =>
+                                    imputerAvoirSurFacture({
+                                      creditNoteId: cn.id,
+                                      invoiceId: targetId,
+                                      amountForeignCents: available,
+                                    })
+                                  }
+                                >
+                                  {vt.imputer}
+                                </BoutonPrincipal>
+                              )}
                             </div>
                           )}
                         </div>
@@ -606,18 +629,20 @@ export function PageVentes() {
                                   </option>
                                 ))}
                               </select>
-                              <BoutonPrincipal
-                                onClick={() =>
-                                  imputerAcompteSurFacture({
-                                    depositPaymentId: dep.id,
-                                    invoiceId: targetId,
-                                    amountForeignCents: available,
-                                    date: todayIso,
-                                  })
-                                }
-                              >
-                                {vt.imputer}
-                              </BoutonPrincipal>
+                              {perms.peutEcrireVentes && (
+                                <BoutonPrincipal
+                                  onClick={() =>
+                                    imputerAcompteSurFacture({
+                                      depositPaymentId: dep.id,
+                                      invoiceId: targetId,
+                                      amountForeignCents: available,
+                                      date: todayIso,
+                                    })
+                                  }
+                                >
+                                  {vt.imputer}
+                                </BoutonPrincipal>
+                              )}
                             </div>
                           )}
                         </div>
@@ -634,11 +659,13 @@ export function PageVentes() {
       {/* ONGLET 3 : CLIENTS */}
       {tab === 'clients' && (
         <div className="space-y-4">
-          <div className="flex justify-end gap-2">
-            <BoutonSecondaire onClick={() => definirModaleRapide('customer')}>
-              <Plus className="w-4 h-4" /> {vt.nouveauClient}
-            </BoutonSecondaire>
-          </div>
+          {perms.peutEcrireVentes && (
+            <div className="flex justify-end gap-2">
+              <BoutonSecondaire onClick={() => definirModaleRapide('customer')}>
+                <Plus className="w-4 h-4" /> {vt.nouveauClient}
+              </BoutonSecondaire>
+            </div>
+          )}
           <TableauDonnees
             data={company.customers}
             onRowClick={(c) => setSelectedCustomerId(c.id)}
@@ -705,11 +732,13 @@ export function PageVentes() {
       {/* ONGLET 4 : PRODUITS & SERVICES */}
       {tab === 'produits' && (
         <div className="space-y-3">
-          <div className="flex justify-end">
-            <BoutonPrincipal onClick={() => definirModaleRapide('product')}>
-              <Plus className="w-4 h-4" /> {vt.nouveauProduit}
-            </BoutonPrincipal>
-          </div>
+          {perms.peutEcrireVentes && (
+            <div className="flex justify-end">
+              <BoutonPrincipal onClick={() => definirModaleRapide('product')}>
+                <Plus className="w-4 h-4" /> {vt.nouveauProduit}
+              </BoutonPrincipal>
+            </div>
+          )}
           <TableauDonnees
             data={company.products}
             searchPlaceholder={vt.searchProduits}

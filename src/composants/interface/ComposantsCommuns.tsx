@@ -113,7 +113,7 @@ export function EntetePage({
           </p>
         )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">{actions}</div>}
     </div>
   );
 }
@@ -186,7 +186,7 @@ export function OngletsSegmentes({
   onChange: (id: string) => void;
 }) {
   return (
-    <div className="flex items-center gap-1 overflow-x-auto p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+    <div className="flex items-center gap-1 overflow-x-auto max-w-full p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
       {tabs.map((onglet) => {
         const actif = onglet.id === activeTab;
         return (
@@ -505,9 +505,25 @@ export function Modale({
   children: React.ReactNode;
 }) {
   const { dict } = utiliserTraduction();
+
+  useEffect(() => {
+    if (!open) return;
+    const gererTouche = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', gererTouche);
+    return () => window.removeEventListener('keydown', gererTouche);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/60 backdrop-blur-[2px] overflow-y-auto"
       role="dialog"
       aria-modal="true"

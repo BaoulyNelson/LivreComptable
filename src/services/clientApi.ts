@@ -19,10 +19,13 @@ import type {
   ModaliteSouscription,
   PaiementAbonnement,
   ParametresEntreprise,
+  PieceJointe,
   PlanAbonnement,
+  PlanificationRapport,
   TypeRole,
   UtilisateurResumePlateforme,
 } from '../types/comptabilite';
+import type { PermissionsRole } from '../utilitaires/permissionsActions';
 import { detecterPaysParDefautNavigateur } from '../utilitaires/telephone';
 import type { InstantaneEspace } from './serviceDonnees';
 
@@ -55,6 +58,7 @@ export interface ReponseEspaceApi {
   currentUserRole?: TypeRole;
   isSuperuser?: boolean;
   isStaff?: boolean;
+  permissions?: PermissionsRole;
   attachedCompaniesCount?: number;
   mustChangePassword?: boolean;
   passwordUpdatedAt?: string | null;
@@ -97,6 +101,7 @@ export interface ReponseAuthApi {
   currentUserRole?: TypeRole;
   isSuperuser?: boolean;
   isStaff?: boolean;
+  permissions?: PermissionsRole;
   attachedCompaniesCount?: number;
   mustChangePassword?: boolean;
   passwordUpdatedAt?: string | null;
@@ -146,9 +151,7 @@ async function appelApi<T>(chemin: string, init: RequestInit = {}): Promise<{
   if (jetonSessionMemoire) {
     entetes.set('Authorization', `Bearer ${jetonSessionMemoire}`);
   }
-  if (entrepriseActiveMemoire) {
-    entetes.set('X-Company-Id', entrepriseActiveMemoire);
-  }
+  void entrepriseActiveMemoire;
 
   const reponse = await fetch(`${BASE_API}${chemin}`, {
     ...init,
@@ -221,7 +224,6 @@ export const clientApi = {
     const qs = cid ? `?entreprise=${encodeURIComponent(cid)}` : '';
     const res = await appelApi<ReponseEspaceApi>(`/api/v1/noyau/espace/${qs}`, {
       method: 'GET',
-      headers: cid ? { 'X-Company-Id': cid } : undefined,
     });
     if (res.data.workspace?.activeCompanyId) {
       entrepriseActiveMemoire = res.data.workspace.activeCompanyId;
@@ -233,14 +235,15 @@ export const clientApi = {
     ok: boolean;
     companyId?: string;
     currentUserRole?: TypeRole;
+    permissions?: PermissionsRole;
     pendingInvitations?: InvitationUtilisateur[];
     error?: string;
   }> {
-    entrepriseActiveMemoire = companyId;
     const res = await appelApi<{
       ok?: boolean;
       companyId?: string;
       currentUserRole?: TypeRole;
+      permissions?: PermissionsRole;
       pendingInvitations?: InvitationUtilisateur[];
       error?: string;
       detail?: string;
@@ -254,10 +257,12 @@ export const clientApi = {
         error: extraireMessageErreurApi(res.data, "Impossible de changer d'entreprise côté serveur."),
       };
     }
+    entrepriseActiveMemoire = res.data.companyId || companyId;
     return {
       ok: true,
       companyId: res.data.companyId || companyId,
       currentUserRole: res.data.currentUserRole,
+      permissions: res.data.permissions,
       pendingInvitations: res.data.pendingInvitations,
     };
   },
@@ -1456,6 +1461,201 @@ export const clientApi = {
     };
   },
 
+  async obtenirPermissionsServeur(): Promise<{
+    ok: boolean;
+    companyId?: string;
+    role?: TypeRole;
+    isSuperuser?: boolean;
+    permissions?: PermissionsRole;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      companyId?: string;
+      role?: TypeRole;
+      isSuperuser?: boolean;
+      permissions?: PermissionsRole;
+    }>('/api/v1/noyau/permissions/', { method: 'GET' });
+    return { ok: res.ok && Boolean(res.data.permissions), ...res.data };
+  },
+
+  async envoyerContactPublic(payload: {
+    name?: string;
+    fullName?: string;
+    email: string;
+    companyName?: string;
+    phone?: string;
+    subject?: string;
+    sector?: string;
+    message: string;
+  }): Promise<{ ok: boolean; id?: string; createdAt?: string; message?: string; error?: string }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      id?: string;
+      createdAt?: string;
+      message?: string;
+      error?: string;
+      detail?: string;
+    }>('/api/v1/noyau/contact/', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        fullName: payload.fullName || payload.name || '',
+        name: payload.name || payload.fullName || '',
+      }),
+    });
+    if (!res.ok || !res.data.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible d’envoyer votre message pour le moment.'),
+      };
+    }
+    return {
+      ok: true,
+      id: res.data.id,
+      createdAt: res.data.createdAt,
+      message: res.data.message,
+    };
+  },
+
+  async listerRapportsPlanifies(): Promise<{
+    ok: boolean;
+    schedules: PlanificationRapport[];
+    error?: string;
+  }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      schedules?: PlanificationRapport[];
+      results?: PlanificationRapport[];
+      error?: string;
+      detail?: string;
+    }>('/api/v1/noyau/rapports-planifies/', { method: 'GET' });
+    if (!res.ok) {
+      return {
+        ok: false,
+        schedules: [],
+        error: extraireMessageErreurApi(res.data, 'Impossible de charger les rapports planifiés.'),
+      };
+    }
+    return { ok: true, schedules: res.data.schedules || res.data.results || [] };
+  },
+
+  async creerRapportPlanifie(payload: {
+    reportType: string;
+    reportTitle: string;
+    recipientEmail: string;
+    frequency: 'hebdomadaire' | 'mensuel' | 'trimestriel';
+    formatExport: 'pdf' | 'csv' | 'xlsx';
+  }): Promise<{ ok: boolean; schedule?: PlanificationRapport; error?: string }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      schedule?: PlanificationRapport;
+      error?: string;
+      detail?: string;
+    }>('/api/v1/noyau/rapports-planifies/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.data.schedule) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible d’enregistrer la planification.'),
+      };
+    }
+    return { ok: true, schedule: res.data.schedule };
+  },
+
+  async supprimerRapportPlanifie(id: string): Promise<{ ok: boolean; error?: string }> {
+    const res = await appelApi<{ ok?: boolean; error?: string; detail?: string }>(
+      `/api/v1/noyau/rapports-planifies/${encodeURIComponent(id)}/`,
+      { method: 'DELETE' }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de supprimer la planification.'),
+      };
+    }
+    return { ok: true };
+  },
+
+  async televerserPieceJointe(payload: {
+    fileName: string;
+    mimeType: string;
+    contentBase64: string;
+    linkedEntityType?: string;
+    linkedEntityId?: string;
+    supplierName?: string;
+    documentDate?: string;
+    amountCents?: number;
+    fiscalYear?: string;
+    notes?: string;
+  }): Promise<{ ok: boolean; attachment?: PieceJointe; error?: string }> {
+    const res = await appelApi<{
+      ok?: boolean;
+      attachment?: PieceJointe;
+      error?: string;
+      detail?: string;
+    }>('/api/v1/noyau/pieces-jointes/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.data.attachment) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Échec du téléversement du document.'),
+      };
+    }
+    return { ok: true, attachment: res.data.attachment };
+  },
+
+  async supprimerPieceJointe(id: string): Promise<{ ok: boolean; error?: string }> {
+    const res = await appelApi<{ ok?: boolean; error?: string; detail?: string }>(
+      `/api/v1/noyau/pieces-jointes/${encodeURIComponent(id)}/`,
+      { method: 'DELETE' }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extraireMessageErreurApi(res.data, 'Impossible de supprimer la pièce jointe.'),
+      };
+    }
+    return { ok: true };
+  },
+
+  urlTelechargementPieceJointe(id: string, inline = false): string {
+    return `${BASE_API}/api/v1/noyau/pieces-jointes/${encodeURIComponent(id)}/telecharger/${inline ? '?inline=1' : ''}`;
+  },
+
+  async telechargerPieceJointeBlob(
+    id: string,
+    inline = false
+  ): Promise<{ ok: boolean; blob?: Blob; contentType?: string; error?: string }> {
+    const entetes = new Headers();
+    if (jetonSessionMemoire) {
+      entetes.set('Authorization', `Bearer ${jetonSessionMemoire}`);
+    }
+    const res = await fetch(
+      `${BASE_API}/api/v1/noyau/pieces-jointes/${encodeURIComponent(id)}/telecharger/${inline ? '?inline=1' : ''}`,
+      {
+        method: 'GET',
+        headers: entetes,
+        credentials: 'include',
+      }
+    );
+    if (!res.ok) {
+      let msg = 'Fichier binaire introuvable pour ce document.';
+      try {
+        const json = (await res.json()) as { error?: string; detail?: string };
+        msg = extraireMessageErreurApi(json, msg);
+      } catch {
+        // ignore non-JSON
+      }
+      return { ok: false, error: msg };
+    }
+    const blob = await res.blob();
+    return { ok: true, blob, contentType: res.headers.get('Content-Type') || blob.type };
+  },
+
   async deconnexion(): Promise<void> {
     try {
       await appelApi('/api/v1/auth/deconnexion/', {
@@ -1464,6 +1664,7 @@ export const clientApi = {
       });
     } finally {
       jetonSessionMemoire = null;
+      entrepriseActiveMemoire = null;
     }
   },
 };

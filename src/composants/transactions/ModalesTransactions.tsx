@@ -41,6 +41,7 @@ import {
   versCentimes,
 } from '../../utilitaires/monnaie';
 import { BoutonPrincipal, BoutonSecondaire, Modale } from '../interface/ComposantsCommuns';
+import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 
 function ajouterJoursIso(dateIso: string, jours: number): string {
   const [y, m, d] = dateIso.split('-').map(Number);
@@ -60,7 +61,18 @@ import {
 } from './ModalesComplementaires';
 
 export function ModalesCreationRapide() {
-  const { quickModal, definirModaleRapide } = utiliserMagasinApplication();
+  const {
+    quickModal,
+    definirModaleRapide,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  });
 
   if (!quickModal) return null;
 
@@ -69,7 +81,8 @@ export function ModalesCreationRapide() {
       {(quickModal === 'invoice' ||
         quickModal === 'quote' ||
         quickModal === 'prefacture' ||
-        quickModal === 'customer_order') && (
+        quickModal === 'customer_order') &&
+        perms.peutEcrireVentes && (
         <ModaleEditeurVente
           docType={
             quickModal === 'quote'
@@ -83,29 +96,54 @@ export function ModalesCreationRapide() {
           onClose={() => definirModaleRapide(null)}
         />
       )}
-      {quickModal === 'payment_in' && (
+      {quickModal === 'payment_in' && perms.peutEcrireVentes && (
         <ModaleEncaissementClient onClose={() => definirModaleRapide(null)} />
       )}
-      {quickModal === 'customer_refund' && (
+      {quickModal === 'customer_refund' && perms.peutEcrireVentes && (
         <ModaleRemboursementClient onClose={() => definirModaleRapide(null)} />
       )}
-      {(quickModal === 'expense' || quickModal === 'bill') && (
+      {(quickModal === 'expense' || quickModal === 'bill') && perms.peutEcrireAchats && (
         <ModaleEditeurAchat
           docType={quickModal === 'expense' ? 'depense' : 'facture_fournisseur'}
           onClose={() => definirModaleRapide(null)}
         />
       )}
-      {quickModal === 'customer' && <ModaleNouveauClient onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'vendor' && <ModaleNouveauFournisseur onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'product' && <ModaleNouveauProduit onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'journal' && <ModaleEcritureManuelle onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'transfer' && <ModaleVirementBancaire onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'bank_deposit' && <ModaleDepotBancaire onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'sales_receipt' && <ModaleRecuVenteComptoir onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'purchase_order' && <ModaleBonCommande onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'batch_entry' && <ModaleSaisieParLots onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'recurring_tpl' && <ModaleModeleRecurrent onClose={() => definirModaleRapide(null)} />}
-      {quickModal === 'internal_task' && <ModaleTacheInterne onClose={() => definirModaleRapide(null)} />}
+      {quickModal === 'customer' && perms.peutEcrireVentes && (
+        <ModaleNouveauClient onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'vendor' && perms.peutEcrireAchats && (
+        <ModaleNouveauFournisseur onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'product' &&
+        (perms.peutEcrireVentes || perms.peutEcrireAchats || perms.peutEcrireComptabilite) && (
+        <ModaleNouveauProduit onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'journal' && perms.peutRegulariserComptabilite && (
+        <ModaleEcritureManuelle onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'transfer' && perms.peutEcrireBanque && (
+        <ModaleVirementBancaire onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'bank_deposit' && perms.peutEcrireBanque && (
+        <ModaleDepotBancaire onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'sales_receipt' && perms.peutEcrireVentes && (
+        <ModaleRecuVenteComptoir onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'purchase_order' && perms.peutEcrireAchats && (
+        <ModaleBonCommande onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'batch_entry' &&
+        (perms.peutEcrireVentes || perms.peutEcrireAchats) && (
+        <ModaleSaisieParLots onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'recurring_tpl' &&
+        (perms.peutGererAutomatisation || perms.peutEcrireComptabilite) && (
+        <ModaleModeleRecurrent onClose={() => definirModaleRapide(null)} />
+      )}
+      {quickModal === 'internal_task' && perms.peutSoumettreNotesFraisOuTemps && (
+        <ModaleTacheInterne onClose={() => definirModaleRapide(null)} />
+      )}
     </>
   );
 }
@@ -153,6 +191,7 @@ export function ModaleEditeurVente({
   const [estRecurrente, setEstRecurrente] = useState(Boolean(initialDoc?.isRecurring));
   const [etablissementId, setEtablissementId] = useState(initialDoc?.locationId || entreprise.locations?.[0]?.id || '');
   const [champsPersonnalises, setChampsPersonnalises] = useState<Record<string, string>>(initialDoc?.customFields || {});
+  const [erreurVente, setErreurVente] = useState<string | null>(null);
 
   const [lignes, setLignes] = useState<
     {
@@ -297,11 +336,31 @@ export function ModaleEditeurVente({
     `${prefixes[typeDoc]}-${date.slice(0, 4)}-${String(entreprise.salesDocuments.length + 1).padStart(4, '0')}`;
 
   const gererSauvegarde = (validerEtComptabiliser: boolean) => {
+    setErreurVente(null);
     if (!client) {
+      setErreurVente(dict.erreurs.champObligatoire);
       afficherNotification({ title: dict.erreurs.champObligatoire, variant: 'erreur' });
       return;
     }
+    const ligneInvalide = lignes.find((l) => {
+      const q = Number(l.quantity);
+      const pu = parseFloat(l.unitPrice);
+      return !Number.isFinite(q) || q <= 0 || !Number.isFinite(pu) || pu < 0;
+    });
+    if (ligneInvalide) {
+      const msg = 'Chaque ligne doit avoir une quantité positive (> 0) et un prix unitaire positif ou nul.';
+      setErreurVente(msg);
+      afficherNotification({ title: msg, variant: 'erreur' });
+      return;
+    }
+    const fraisVal = parseFloat(fraisLivraison);
+    if (fraisLivraison.trim() !== '' && (!Number.isFinite(fraisVal) || fraisVal < 0)) {
+      const msg = 'Les frais de livraison ne peuvent pas être négatifs.';
+      setErreurVente(msg);
+      return;
+    }
     if (totalCentimes <= 0) {
+      setErreurVente(dict.erreurs.montantInvalide);
       afficherNotification({ title: dict.erreurs.montantInvalide, variant: 'erreur' });
       return;
     }
@@ -392,6 +451,14 @@ export function ModaleEditeurVente({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         {/* Colonne Gauche : Formulaire rapide */}
         <div className="xl:col-span-7 space-y-4">
+          {erreurVente && (
+            <p
+              role="alert"
+              className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300"
+            >
+              {erreurVente}
+            </p>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -900,6 +967,7 @@ export function ModaleEncaissementClient({
   const [reference, setReference] = useState('VIR-CLIENT');
   const [saisieMontant, setSaisieMontant] = useState('');
   const [facturesSelectionnees, setFacturesSelectionnees] = useState<string[]>(initialInvoiceId ? [initialInvoiceId] : []);
+  const [erreur, setErreur] = useState<string | null>(null);
 
   const facturesOuvertes = entreprise.salesDocuments.filter(
     (d) =>
@@ -924,7 +992,15 @@ export function ModaleEncaissementClient({
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    if (montantEffectifCentimes <= 0) return;
+    setErreur(null);
+    if (!clientId || !compteBancaireId) {
+      setErreur('Veuillez sélectionner un client et un compte d’encaissement.');
+      return;
+    }
+    if (montantEffectifCentimes <= 0) {
+      setErreur('Le montant encaissé doit être strictement positif (> 0).');
+      return;
+    }
 
     let restant = montantEffectifCentimes;
     const affectations = [];
@@ -952,11 +1028,17 @@ export function ModaleEncaissementClient({
       createdAt: new Date().toISOString(),
     });
     if (res.ok) onClose();
+    else if (res.error) setErreur(res.error);
   };
 
   return (
     <Modale open={true} onClose={onClose} title={dict.modalesTx.encaissement.titre} maxWidthClass="max-w-2xl">
-      <form onSubmit={gererSoumission} className="space-y-4">
+      <form noValidate onSubmit={gererSoumission} className="space-y-4">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.encaissement.clientLabel}</label>
@@ -1122,6 +1204,7 @@ export function ModaleEditeurAchat({
   const [estRefacturable, setEstRefacturable] = useState(false);
   const [clientRefacturableId, setClientRefacturableId] = useState(entreprise.customers[0]?.id || '');
   const [statutOcr, setStatutOcr] = useState<string | null>(null);
+  const [erreurAchat, setErreurAchat] = useState<string | null>(null);
 
   const fournisseur = entreprise.vendors.find((v) => v.id === fournisseurId);
   const devise = fournisseur?.currency || baseCurrency;
@@ -1168,7 +1251,17 @@ export function ModaleEditeurAchat({
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
+    setErreurAchat(null);
+    if (!fournisseurId || !compteId) {
+      setErreurAchat('Veuillez sélectionner un fournisseur et une catégorie comptable.');
+      return;
+    }
+    if (!description.trim()) {
+      setErreurAchat('Veuillez saisir une description pour cet achat.');
+      return;
+    }
     if (calc.totalCents <= 0) {
+      setErreurAchat(dict.erreurs.montantInvalide);
       afficherNotification({ title: dict.erreurs.montantInvalide, variant: 'erreur' });
       return;
     }
@@ -1186,7 +1279,7 @@ export function ModaleEditeurAchat({
       lines: [
         {
           id: identifiantSuivantMoteur('pl'),
-          description,
+          description: description.trim(),
           quantity: 1,
           unitPriceCents: versCentimes(parseFloat(saisieMontant) || 0, devise),
           discountPercent: 0,
@@ -1210,6 +1303,7 @@ export function ModaleEditeurAchat({
 
     const res = enregistrerDocumentAchat(doc, true);
     if (res.ok) onClose();
+    else if (res.error) setErreurAchat(res.error);
   };
 
   const comptesCharges = entreprise.accounts.filter((a) => a.nature === 'charges' || a.type === 'stocks');
@@ -1228,7 +1322,12 @@ export function ModaleEditeurAchat({
       subtitle={dict.modalesTx.achat.sousTitre}
       maxWidthClass="max-w-2xl"
     >
-      <form onSubmit={gererSoumission} className="space-y-4">
+      <form noValidate onSubmit={gererSoumission} className="space-y-4">
+        {erreurAchat && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreurAchat}
+          </p>
+        )}
         {docType !== 'depense' && (
           <div className="flex items-center gap-2 text-xs">
             <span className="font-semibold text-slate-500">{dict.modalesTx.achat.typePieceLabel}</span>
@@ -1424,15 +1523,25 @@ function ModaleNouveauClient({ onClose }: { onClose: () => void }) {
   const [ville, setVille] = useState(entreprise.settings.city || '');
   const [devise, setDevise] = useState<CodeDevise>(baseCurrency);
   const [nif, setNif] = useState('');
+  const [erreur, setErreur] = useState<string | null>(null);
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nom.trim()) return;
+    setErreur(null);
+    if (!nom.trim()) {
+      setErreur('Le nom ou la raison sociale du client est obligatoire.');
+      return;
+    }
+    const emailNet = courriel.trim();
+    if (emailNet && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNet)) {
+      setErreur('L’adresse courriel saisie est invalide.');
+      return;
+    }
     enregistrerClient({
       id: identifiantSuivantMoteur('cust'),
       code: `CLI-${String(entreprise.customers.length + 1).padStart(3, '0')}`,
       name: nom.trim(),
-      email: courriel.trim(),
+      email: emailNet,
       phone: telephone.trim(),
       address: ville.trim(),
       city: ville.trim(),
@@ -1449,15 +1558,20 @@ function ModaleNouveauClient({ onClose }: { onClose: () => void }) {
 
   return (
     <Modale open={true} onClose={onClose} title={dict.modalesTx.client.titre} maxWidthClass="max-w-lg">
-      <form onSubmit={gererSoumission} className="space-y-3">
+      <form noValidate onSubmit={gererSoumission} className="space-y-3">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div>
           <label className="block text-xs font-semibold mb-1">{dict.modalesTx.client.nomReq}</label>
-          <input required type="text" value={nom} onChange={(e) => setNom(e.target.value)} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+          <input required type="text" value={nom} onChange={(e) => { setNom(e.target.value); if (erreur) setErreur(null); }} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.client.courriel}</label>
-            <input type="email" value={courriel} onChange={(e) => setCourriel(e.target.value)} placeholder={dict.modalesTx.client.courrielPlaceholder} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <input type="email" value={courriel} onChange={(e) => { setCourriel(e.target.value); if (erreur) setErreur(null); }} placeholder={dict.modalesTx.client.courrielPlaceholder} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.client.telephone}</label>
@@ -1503,10 +1617,15 @@ function ModaleNouveauFournisseur({ onClose }: { onClose: () => void }) {
   const [ville, setVille] = useState(entreprise.settings.city || '');
   const [devise, setDevise] = useState<CodeDevise>(baseCurrency);
   const [cptCharge, setCptCharge] = useState('acc_6140');
+  const [erreur, setErreur] = useState<string | null>(null);
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nom.trim()) return;
+    setErreur(null);
+    if (!nom.trim()) {
+      setErreur('Le nom du fournisseur est obligatoire.');
+      return;
+    }
     enregistrerFournisseur({
       id: identifiantSuivantMoteur('vend'),
       code: `FRN-${String(entreprise.vendors.length + 1).padStart(3, '0')}`,
@@ -1528,10 +1647,15 @@ function ModaleNouveauFournisseur({ onClose }: { onClose: () => void }) {
 
   return (
     <Modale open={true} onClose={onClose} title={dict.modalesTx.fournisseur.titre} maxWidthClass="max-w-lg">
-      <form onSubmit={gererSoumission} className="space-y-3">
+      <form noValidate onSubmit={gererSoumission} className="space-y-3">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div>
           <label className="block text-xs font-semibold mb-1">{dict.modalesTx.fournisseur.nomReq}</label>
-          <input required type="text" value={nom} onChange={(e) => setNom(e.target.value)} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+          <input required type="text" value={nom} onChange={(e) => { setNom(e.target.value); if (erreur) setErreur(null); }} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -1576,10 +1700,30 @@ function ModaleNouveauProduit({ onClose }: { onClose: () => void }) {
   const [prixVente, setPrixVente] = useState('15000');
   const [prixAchat, setPrixAchat] = useState('9000');
   const [qteStock, setQteStock] = useState('10');
+  const [erreur, setErreur] = useState<string | null>(null);
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nom.trim()) return;
+    setErreur(null);
+    if (!nom.trim()) {
+      setErreur('La désignation du produit ou service est obligatoire.');
+      return;
+    }
+    const pv = parseFloat(prixVente);
+    const pa = parseFloat(prixAchat);
+    const qs = parseInt(qteStock, 10);
+    if (!Number.isFinite(pv) || pv < 0) {
+      setErreur('Le prix de vente ne peut pas être négatif.');
+      return;
+    }
+    if (type !== 'service' && (!Number.isFinite(pa) || pa < 0)) {
+      setErreur('Le coût d’achat ne peut pas être négatif.');
+      return;
+    }
+    if (type !== 'service' && (!Number.isFinite(qs) || qs < 0)) {
+      setErreur('Le stock initial ne peut pas être négatif.');
+      return;
+    }
     enregistrerProduit({
       id: identifiantSuivantMoteur('prod'),
       sku: `ART-${100 + entreprise.products.length + 1}`,
@@ -1588,14 +1732,14 @@ function ModaleNouveauProduit({ onClose }: { onClose: () => void }) {
       type,
       category: type === 'service' ? dict.modalesTx.produit.catServices : dict.modalesTx.produit.catEquipements,
       unit: type === 'service' ? dict.modalesTx.produit.unitePrestation : dict.modalesTx.produit.unitePiece,
-      salePriceCents: versCentimes(parseFloat(prixVente) || 0, baseCurrency),
-      purchaseCostCents: type === 'service' ? 0 : versCentimes(parseFloat(prixAchat) || 0, baseCurrency),
+      salePriceCents: versCentimes(pv, baseCurrency),
+      purchaseCostCents: type === 'service' ? 0 : versCentimes(pa, baseCurrency),
       taxRateId: defaultTaxId,
       salesAccountId: type === 'service' ? 'acc_4120' : 'acc_4100',
       cogsAccountId: 'acc_5100',
       inventoryAccountId: 'acc_1300',
       trackInventory: type !== 'service',
-      stockQty: type === 'service' ? 0 : parseInt(qteStock, 10) || 0,
+      stockQty: type === 'service' ? 0 : qs,
       reorderPoint: 5,
       isActive: true,
     });
@@ -1604,11 +1748,16 @@ function ModaleNouveauProduit({ onClose }: { onClose: () => void }) {
 
   return (
     <Modale open={true} onClose={onClose} title={dict.modalesTx.produit.titre} maxWidthClass="max-w-lg">
-      <form onSubmit={gererSoumission} className="space-y-3">
+      <form noValidate onSubmit={gererSoumission} className="space-y-3">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.produit.designationReq}</label>
-            <input required type="text" value={nom} onChange={(e) => setNom(e.target.value)} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <input required type="text" value={nom} onChange={(e) => { setNom(e.target.value); if (erreur) setErreur(null); }} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.produit.typeLabel}</label>
@@ -1624,17 +1773,17 @@ function ModaleNouveauProduit({ onClose }: { onClose: () => void }) {
             <label className="block text-xs font-semibold mb-1">
               {t('modalesTx.produit.prixVenteHt', { devise: baseCurrency })}
             </label>
-            <input type="number" step={baseStep} value={prixVente} onChange={(e) => setPrixVente(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
+            <input type="number" min="0" step={baseStep} value={prixVente} onChange={(e) => setPrixVente(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950" />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">
               {t('modalesTx.produit.coutAchat', { devise: baseCurrency })}
             </label>
-            <input type="number" step={baseStep} disabled={type === 'service'} value={prixAchat} onChange={(e) => setPrixAchat(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50" />
+            <input type="number" min="0" step={baseStep} disabled={type === 'service'} value={prixAchat} onChange={(e) => setPrixAchat(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50" />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.produit.stockInitial}</label>
-            <input type="number" disabled={type === 'service'} value={qteStock} onChange={(e) => setQteStock(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50" />
+            <input type="number" min="0" disabled={type === 'service'} value={qteStock} onChange={(e) => setQteStock(e.target.value)} className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-50" />
           </div>
         </div>
         <div className="flex justify-end gap-2 pt-2">
@@ -1679,12 +1828,28 @@ function ModaleEcritureManuelle({ onClose }: { onClose: () => void }) {
     };
   });
 
+  const [erreur, setErreur] = useState<string | null>(null);
   const verificationEquilibre = verifierEquilibreEcriture(lignesConstruites);
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
-    const res = comptabiliserEcritureManuelle({ date, journal, reference, memo, lines: lignesConstruites });
+    setErreur(null);
+    if (!memo.trim()) {
+      setErreur('Le libellé général de l’écriture est obligatoire.');
+      return;
+    }
+    const ligneNeg = lignes.some((l) => (parseFloat(l.debit) || 0) < 0 || (parseFloat(l.credit) || 0) < 0);
+    if (ligneNeg) {
+      setErreur('Les montants au débit et au crédit ne peuvent pas être négatifs.');
+      return;
+    }
+    if (!verificationEquilibre.balanced || verificationEquilibre.totalDebitCents <= 0) {
+      setErreur('L’écriture doit être strictement équilibrée (Débit = Crédit > 0).');
+      return;
+    }
+    const res = comptabiliserEcritureManuelle({ date, journal, reference, memo: memo.trim(), lines: lignesConstruites });
     if (res.ok) onClose();
+    else if (res.error) setErreur(res.error);
   };
 
   return (
@@ -1695,7 +1860,12 @@ function ModaleEcritureManuelle({ onClose }: { onClose: () => void }) {
       subtitle={dict.modalesTx.ecriture.sousTitre}
       maxWidthClass="max-w-3xl"
     >
-      <form onSubmit={gererSoumission} className="space-y-4">
+      <form noValidate onSubmit={gererSoumission} className="space-y-4">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs font-semibold mb-1">{dict.modalesTx.ecriture.dateLabel}</label>
@@ -1829,22 +1999,39 @@ function ModaleVirementBancaire({ onClose }: { onClose: () => void }) {
   const [montant, setMontant] = useState('50000');
   const [date, setDate] = useState(todayIso);
   const [memo, setMemo] = useState(dict.modalesTx.virement.memoDefaut);
+  const [erreur, setErreur] = useState<string | null>(null);
 
   const gererSoumission = (e: React.FormEvent) => {
     e.preventDefault();
+    setErreur(null);
+    if (!sourceId || !destId || sourceId === destId) {
+      setErreur('Veuillez choisir deux comptes distincts pour le virement.');
+      return;
+    }
+    const cents = versCentimes(parseFloat(montant) || 0, baseCurrency);
+    if (cents <= 0) {
+      setErreur('Le montant du virement doit être strictement positif (> 0).');
+      return;
+    }
     const res = creerVirementBancaire({
       fromId: sourceId,
       toId: destId,
-      amountBaseCents: versCentimes(parseFloat(montant) || 0, baseCurrency),
+      amountBaseCents: cents,
       date,
-      memo,
+      memo: memo.trim() || dict.modalesTx.virement.memoDefaut,
     });
     if (res.ok) onClose();
+    else if (res.error) setErreur(res.error);
   };
 
   return (
     <Modale open={true} onClose={onClose} title={dict.modalesTx.virement.titre} maxWidthClass="max-w-lg">
-      <form onSubmit={gererSoumission} className="space-y-3">
+      <form noValidate onSubmit={gererSoumission} className="space-y-3">
+        {erreur && (
+          <p role="alert" className="p-2.5 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {erreur}
+          </p>
+        )}
         <div>
           <label className="block text-xs font-semibold mb-1">{dict.modalesTx.virement.compteSource}</label>
           <select value={sourceId} onChange={(e) => setSourceId(e.target.value)} className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">

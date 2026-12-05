@@ -88,8 +88,10 @@ class PaieProjetsIntegriteAPITests(APITestCase):
         self.tache_b = TacheProjet.objects.create(project=self.projet_b, title="Tâche Beta")
 
     def _auth(self, user=None):
-        self.client.force_authenticate(user=user or self.comptable)
-        self.client.credentials(HTTP_X_COMPANY_ID=str(self.ent_a.id))
+        u = user or self.comptable
+        u.last_active_company = self.ent_a
+        u.save(update_fields=["last_active_company"])
+        self.client.force_authenticate(user=u, token={"company_id": str(self.ent_a.id)})
 
     def test_refus_relations_inter_entreprises_http_400_sans_creation(self):
         self._auth()

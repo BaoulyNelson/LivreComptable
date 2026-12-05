@@ -16,6 +16,7 @@ from .models import (
     PieceJointe,
     PlanAbonnement,
     PlateformeConfig,
+    RapportPlanifie,
     RegleAutomatisation,
     TauxChange,
     TauxTaxe,
@@ -148,10 +149,38 @@ class JournalAuditSerializer(serializers.ModelSerializer):
 
 
 class PieceJointeSerializer(serializers.ModelSerializer):
+    TAILLE_MAX_OCTETS = 5 * 1024 * 1024
+    TYPES_MIME_AUTORISES = {
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "text/csv",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+
     class Meta:
         model = PieceJointe
         fields = "__all__"
         read_only_fields = ["entreprise"]
+
+    def validate_size_bytes(self, value: int) -> int:
+        if value < 0 or value > self.TAILLE_MAX_OCTETS:
+            raise serializers.ValidationError("La taille du justificatif ne peut pas dépasser 5 Mo.")
+        return value
+
+    def validate_file_type(self, value: str) -> str:
+        norm = (value or "").strip().lower()
+        if norm and norm not in self.TYPES_MIME_AUTORISES:
+            raise serializers.ValidationError("Type de fichier non autorisé (PDF, PNG, JPEG, WEBP, CSV ou XLSX).")
+        return norm or "application/octet-stream"
+
+
+class RapportPlanifieSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RapportPlanifie
+        fields = "__all__"
+        read_only_fields = ["entreprise", "created_by_name", "last_sent_at"]
 
 
 class IntegrationExterneSerializer(serializers.ModelSerializer):

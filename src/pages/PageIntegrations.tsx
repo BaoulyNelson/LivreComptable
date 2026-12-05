@@ -11,10 +11,18 @@ import {
 } from '../composants/interface/ComposantsCommuns';
 import { utiliserMagasinApplication } from '../etat/magasinApplication';
 import { utiliserTraduction } from '../traductions';
+import { obtenirPermissionsDepuisEtat } from '../utilitaires/permissionsActions';
 import { formaterDateFr } from '../utilitaires/monnaie';
 
 export function PageIntegrations() {
-  const { obtenirEntrepriseActive, basculerIntegration } = utiliserMagasinApplication();
+  const {
+    obtenirEntrepriseActive,
+    basculerIntegration,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const { dict, t } = utiliserTraduction();
   const ip = dict.integrationsPage;
   const company = obtenirEntrepriseActive();
@@ -48,9 +56,11 @@ export function PageIntegrations() {
               <span className="text-[11px] text-slate-500">
                 {intg.syncLogs[0]?.message || ip.aucunJournal}
               </span>
-              <BoutonSecondaire onClick={() => basculerIntegration(intg.id)}>
-                {intg.status === 'connectée' ? ip.deconnecter : ip.connecter}
-              </BoutonSecondaire>
+              {perms.peutGererParametres && (
+                <BoutonSecondaire onClick={() => basculerIntegration(intg.id)}>
+                  {intg.status === 'connectée' ? ip.deconnecter : ip.connecter}
+                </BoutonSecondaire>
+              )}
             </div>
           </Carte>
         ))}

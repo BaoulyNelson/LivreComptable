@@ -28,6 +28,7 @@ import { clientApi } from '../../services/clientApi';
 import { utiliserTraduction } from '../../traductions';
 import type { RouteApplication } from '../../types/comptabilite';
 import { dateDuJourDansFuseau, formaterDateFr, formaterMontant } from '../../utilitaires/monnaie';
+import { obtenirPermissionsDepuisEtat } from '../../utilitaires/permissionsActions';
 import { peutAccederRoute } from '../../utilitaires/permissionsRoutes';
 import {
   BadgeStatut,
@@ -63,11 +64,25 @@ function ModalePaletteCommandes() {
     definirJetonFacturePublique,
     currentUserRole,
     isSuperuser,
+    permissions,
   } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const [requete, setRequete] = useState('');
   const entreprise = obtenirEntrepriseActive();
   const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
   const taxLabel = entreprise.settings.indirectTaxLabel || pack.indirectTaxName;
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        definirRechercheOuverte(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchOpen, definirRechercheOuverte]);
 
   const resultats = useMemo(() => {
     const terme = requete.trim().toLowerCase();
@@ -181,38 +196,46 @@ function ModalePaletteCommandes() {
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2 space-y-1">
-          <div className="px-2 py-1 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                definirRechercheOuverte(false);
-                definirModaleRapide('invoice');
-              }}
-              className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 cursor-pointer"
-            >
-              {dict.superpositions.recherche.nouvelleFacture}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                definirRechercheOuverte(false);
-                definirModaleRapide('expense');
-              }}
-              className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              {dict.superpositions.recherche.nouvelleDepense}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                definirRechercheOuverte(false);
-                definirModaleRapide('journal');
-              }}
-              className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              {dict.superpositions.recherche.ecritureManuelle}
-            </button>
-          </div>
+          {(perms.peutEcrireVentes || perms.peutEcrireAchats || perms.peutEcrireComptabilite) && (
+            <div className="px-2 py-1 flex flex-wrap gap-1.5">
+              {perms.peutEcrireVentes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    definirRechercheOuverte(false);
+                    definirModaleRapide('invoice');
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                >
+                  {dict.superpositions.recherche.nouvelleFacture}
+                </button>
+              )}
+              {perms.peutEcrireAchats && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    definirRechercheOuverte(false);
+                    definirModaleRapide('expense');
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {dict.superpositions.recherche.nouvelleDepense}
+                </button>
+              )}
+              {perms.peutEcrireComptabilite && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    definirRechercheOuverte(false);
+                    definirModaleRapide('journal');
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {dict.superpositions.recherche.ecritureManuelle}
+                </button>
+              )}
+            </div>
+          )}
 
           {resultats.map((r, i) => (
             <button
@@ -296,6 +319,18 @@ function TiroirAssistantIntelligent() {
       finListeRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [assistantOpen, messages.length, chargement]);
+
+  useEffect(() => {
+    if (!assistantOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        definirAssistantOuvert(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [assistantOpen, definirAssistantOuvert]);
 
   if (!assistantOpen) return null;
 
@@ -486,6 +521,18 @@ function TiroirDetailCompte() {
   const entreprise = obtenirEntrepriseActive();
   const baseCurrency = entreprise.settings.primaryCurrency || 'USD';
 
+  useEffect(() => {
+    if (!drillDownAccountId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        definirCompteDetailId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drillDownAccountId, definirCompteDetailId]);
+
   if (!drillDownAccountId) return null;
   const compte = entreprise.accounts.find((a) => a.id === drillDownAccountId);
   if (!compte) return null;
@@ -594,7 +641,16 @@ function TiroirDetailCompte() {
 // ----------------------------------------------------------------------------
 function ModalePortailFacturePublique() {
   const { dict, t } = utiliserTraduction();
-  const { publicInvoiceToken, definirJetonFacturePublique, obtenirEntrepriseActive, enregistrerEncaissementClient } = utiliserMagasinApplication();
+  const {
+    publicInvoiceToken,
+    definirJetonFacturePublique,
+    obtenirEntrepriseActive,
+    enregistrerEncaissementClient,
+    currentUserRole,
+    isSuperuser,
+    permissions,
+  } = utiliserMagasinApplication();
+  const perms = obtenirPermissionsDepuisEtat({ currentUserRole, isSuperuser, permissions });
   const entreprise = obtenirEntrepriseActive();
   const pack = obtenirPackPays(entreprise.settings.countryPackCode || entreprise.settings.countryCode);
   const [modePaiement, setModePaiement] = useState<'mobile_money' | 'carte' | 'virement'>('mobile_money');
@@ -683,7 +739,7 @@ function ModalePortailFacturePublique() {
           </table>
         </div>
 
-        {soldeOuvert > 0 && doc.type === 'facture' ? (
+        {soldeOuvert > 0 && doc.type === 'facture' && perms.peutEcrireVentes ? (
           <div className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 space-y-3">
             <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
               {dict.superpositions.portailFacture.reglerEnLigne}
@@ -721,6 +777,10 @@ function ModalePortailFacturePublique() {
                 })}
               </BoutonPrincipal>
             </div>
+          </div>
+        ) : soldeOuvert > 0 && doc.type === 'facture' ? (
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Consultation en lecture seule — encaissement réservé aux rôles autorisés.
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 font-semibold">

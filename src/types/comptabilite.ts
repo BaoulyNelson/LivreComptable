@@ -784,10 +784,24 @@ export interface VueRapportEnregistree {
   createdAt: string;
 }
 
+export interface PlanificationRapport {
+  id: string;
+  reportType: string;
+  reportTitle: string;
+  recipientEmail: string;
+  frequency: 'hebdomadaire' | 'mensuel' | 'trimestriel';
+  formatExport: 'pdf' | 'csv' | 'xlsx';
+  isActive: boolean;
+  nextSendDate: string;
+  createdByName: string;
+  createdAt: string;
+}
+
 export interface PieceJointe {
   id: string;
   fileName: string;
   fileType: string;
+  mimeType?: string;
   sizeBytes: number;
   fiscalYear: string;
   uploadedAt: string;
@@ -795,6 +809,13 @@ export interface PieceJointe {
   linkedType?: string;
   linkedId?: string;
   linkedLabel?: string;
+  linkedEntityType?: string;
+  linkedEntityId?: string;
+  supplierName?: string;
+  documentDate?: string;
+  amountCents?: number;
+  notes?: string;
+  hasBinary?: boolean;
   extractedVendor?: string;
   extractedDate?: string;
   extractedAmountCents?: number;
@@ -1158,6 +1179,7 @@ export interface DossierEntreprise {
   workflowRules: RegleAutomatisation[];
   expenseClaims: NoteFraisEmploye[];
   savedReports: VueRapportEnregistree[];
+  reportSchedules?: PlanificationRapport[];
   attachments: PieceJointe[];
   integrations: IntegrationExterne[];
   users: CompteUtilisateur[];

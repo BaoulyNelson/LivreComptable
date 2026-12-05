@@ -47,6 +47,7 @@ import {
   validerNomUtilisateur,
 } from '../utilitaires/telephone';
 import { evaluerRobustesseMotDePasse } from '../utilitaires/validationMotDePasse';
+import { peutAccederRoute } from '../utilitaires/permissionsRoutes';
 
 function decomposerTelephoneInitial(
   brut?: string,
@@ -73,11 +74,11 @@ export function PageProfil() {
   const {
     workspace,
     currentUserId,
+    currentUserRole,
     isSuperuser,
     attachedCompaniesCount,
     obtenirEntrepriseActive,
     obtenirUtilisateurConnecte,
-    changerUtilisateurConnecte,
     mettreAJourProfilUtilisateur,
     majProfilSuperuserPlateforme,
     demanderVerificationTelephoneProfil,
@@ -804,24 +805,14 @@ export function PageProfil() {
         subtitle={pr.sousTitre}
         actions={
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="select-utilisateur-connecte" className="text-slate-500 dark:text-slate-400">
-              {pr.utilisateurConnecte}
-            </label>
-            <select
-              id="select-utilisateur-connecte"
-              value={utilisateur.id}
-              onChange={(e) => changerUtilisateurConnecte(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold text-slate-900 dark:text-slate-100"
-            >
-              {entreprise.users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({roles[u.role] || u.role})
-                </option>
-              ))}
-            </select>
-            <BoutonSecondaire onClick={() => definirRoute('utilisateurs')}>
-              <Shield className="w-3.5 h-3.5" /> {pr.rolesEtAudit}
-            </BoutonSecondaire>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-700 dark:text-slate-200">
+              {utilisateur.name} · {roles[utilisateur.role] || utilisateur.role}
+            </span>
+            {peutAccederRoute(currentUserRole, 'utilisateurs', isSuperuser) && (
+              <BoutonSecondaire onClick={() => definirRoute('utilisateurs')}>
+                <Shield className="w-3.5 h-3.5" /> {pr.rolesEtAudit}
+              </BoutonSecondaire>
+            )}
             <button
               type="button"
               onClick={() => definirModaleDeconnexionOuverte(true)}
